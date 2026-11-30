@@ -55,12 +55,19 @@ import {
 } from '../../types';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { ProofDocumentViewerModal } from '../common/ProofDocumentViewerModal';
+import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentViewerModal';
 import { MemberDigitalCardModal } from '../common/MemberDigitalCardModal';
 import {
   downloadDocumentFile,
+  formatAttachmentSize,
   getDocumentPreviewKind,
   processProofFile,
 } from '../../utils/fileUpload';
+import {
+  getMemberReadConfirmedAt,
+  hasMemberConfirmedRead,
+  isMemberMessageRecipient,
+} from '../../utils/messageUtils';
 import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
 import { MemberReconfirmationForm } from '../members/MemberReconfirmationForm';
 import { evaluateEnrollmentAvailability } from '../../services/enrollmentService';
@@ -199,20 +206,17 @@ export const MemberPortalModule: React.FC = () => {
       )
     : null;
 
-  const myMessages = (state.messages || []).filter((msg) => {
-    if (!member) return false;
-    if (msg.recipientType === 'all') return true;
-    if (msg.recipientType === 'member' && msg.recipientId === member.id) return true;
-    if (msg.recipientType === 'unit' && member.unitOrTeam && msg.recipientId.toLowerCase() === member.unitOrTeam.toLowerCase()) return true;
-    if (msg.recipientType === 'category' && msg.recipientId.toLowerCase() === member.category.toLowerCase()) return true;
-    return false;
-  });
+  const myMessages = (state.messages || [])
+    .filter((msg) => (member ? isMemberMessageRecipient(msg, member) : false))
+    .slice()
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   const unreadMessagesCount = member
-    ? myMessages.filter(m => !(m.readBy && m.readBy.includes(member.id))).length
+    ? myMessages.filter((m) => !hasMemberConfirmedRead(m, member.id)).length
     : 0;
   const [replyInputMap, setReplyInputMap] = useState<Record<string, string>>({});
   const [replyFeedback, setReplyFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [viewingMessageAttachment, setViewingMessageAttachment] = useState<ViewingDocumentPayload | null>(null);
 
 
   const selectableInstitutionalFees = getSelectableInstitutionalFees(state.fees, state.settings);
@@ -359,9 +363,9 @@ export const MemberPortalModule: React.FC = () => {
 
   React.useEffect(() => {
     if (activePortalTab === 'mensagens' && member) {
-      myMessages.forEach(msg => {
-        const isUnread = !(msg.readBy && msg.readBy.includes(member.id));
-        if (isUnread) {
+      myMessages.forEach((msg) => {
+        // Mensagens que não exigem confirmação explícita são marcadas automaticamente ao abrir a caixa
+        if (msg.requireReadConfirmation === false && !hasMemberConfirmedRead(msg, member.id)) {
           markMessageAsRead(msg.id, member.id);
         }
       });
@@ -2887,26 +2891,89 @@ export const MemberPortalModule: React.FC = () => {
               Nenhuma mensagem ou comunicado recebido no momento.
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 space-y-4">
+            <div className="space-y-4">
               {myMessages.map(msg => {
-                const isUnread = !(msg.readBy && msg.readBy.includes(member.id));
+                const isConfirmed = hasMemberConfirmedRead(msg, member.id);
+                const confirmedAt = getMemberReadConfirmedAt(msg, member.id);
+                const isUnread = !isConfirmed;
 
                 return (
                   <div key={msg.id} className={`p-4 rounded-xl border transition-colors space-y-3 ${isUnread ? 'bg-blue-50/40 border-blue-200' : 'bg-white border-slate-200'}`}>
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        {isUnread && <span className="w-2.5 h-2.5 rounded-full bg-blue-600 animate-pulse"></span>}
+                      <div className="min-w-0">
                         <h3 className="font-bold text-sm text-slate-900">{msg.subject}</h3>
-                        <span className="text-[10px] font-mono px-2 py-0.5 bg-slate-100 text-slate-600 rounded">
-                          {msg.recipientType === 'all' ? 'Broadcast' : msg.recipientType.toUpperCase()}
-                        </span>
+                        <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <span>{msg.recipientSummaryLabel || (msg.recipientType === 'all' ? 'Todo o Clube' : msg.recipientType.toUpperCase())}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatDateAO(msg.createdAt)}</span>
+                        </div>
                       </div>
-                      <span className="text-[11px] text-slate-400">{formatDateAO(msg.createdAt)}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {isConfirmed ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>
+                              Leitura confirmada{confirmedAt ? ` · ${formatDateTimeAO(confirmedAt)}` : ''}
+                            </span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => markMessageAsRead(msg.id, member.id)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-900 hover:bg-blue-800 text-white text-[11px] font-bold rounded-lg shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Confirmar Leitura</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    <p className="text-xs text-slate-700 leading-relaxed bg-white p-3 rounded-lg border border-slate-100">
+                    <p className="text-xs text-slate-700 leading-relaxed bg-white p-3 rounded-lg border border-slate-100 whitespace-pre-line">
                       {msg.content}
                     </p>
+
+                    {msg.attachments && msg.attachments.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {msg.attachments.map((att) => (
+                          <div
+                            key={att.id}
+                            className="inline-flex items-center gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px]"
+                          >
+                            <Paperclip className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                            <span className="font-medium text-slate-800 max-w-[180px] truncate">
+                              {att.fileName}
+                            </span>
+                            <span className="text-[10px] text-slate-400 tabular-nums">
+                              {formatAttachmentSize(att.sizeBytes)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setViewingMessageAttachment({
+                                  title: msg.subject,
+                                  subtitle: `Anexo de ${msg.senderName}`,
+                                  fileName: att.fileName,
+                                  base64: att.base64,
+                                })
+                              }
+                              className="p-1 text-blue-900 hover:bg-blue-100 rounded cursor-pointer"
+                              title="Visualizar anexo"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => downloadDocumentFile(att.base64, att.fileName)}
+                              className="p-1 text-slate-600 hover:bg-slate-200 rounded cursor-pointer"
+                              title="Baixar anexo"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
                       <span className="font-semibold text-slate-800">Remetente: {msg.senderName}</span>
@@ -2914,7 +2981,7 @@ export const MemberPortalModule: React.FC = () => {
 
                     {/* Fio de Respostas */}
                     {msg.replies && msg.replies.length > 0 && (
-                      <div className="pl-4 border-l-2 border-blue-900 space-y-2 pt-2">
+                      <div className="pl-4 border-l border-slate-300 space-y-2 pt-2">
                         <div className="font-bold text-[11px] text-blue-900">Respostas e Esclarecimentos:</div>
                         {msg.replies.map(rep => (
                           <div key={rep.id} className="p-2.5 bg-slate-50 rounded-lg border border-slate-200 text-[11px]">
@@ -2959,6 +3026,11 @@ export const MemberPortalModule: React.FC = () => {
           )}
         </div>
       )}
+
+      <DocumentViewerModal
+        documentItem={viewingMessageAttachment}
+        onClose={() => setViewingMessageAttachment(null)}
+      />
 
       {/* Visualização de Comprovativo Enviado */}
       <ProofDocumentViewerModal

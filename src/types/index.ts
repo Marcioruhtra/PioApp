@@ -731,17 +731,34 @@ export interface MessageReply {
   createdAt: string;
 }
 
+export interface MessageAttachment {
+  id: string;
+  fileName: string;
+  mimeType?: string;
+  sizeBytes: number;
+  base64: string;
+}
+
 export interface Message {
   id: string;
   senderId: string;
   senderName: string;
   recipientId: string;
-  recipientType: 'member' | 'unit' | 'category' | 'all';
+  recipientType: 'member' | 'unit' | 'category' | 'all' | 'custom';
+  recipientIds?: string[];
+  recipientUnitNames?: string[];
+  recipientCategories?: MemberCategory[];
+  targetStatusFilter?: 'todos' | 'ativo' | 'inativo';
+  resolvedRecipientMemberIds?: string[];
+  recipientSummaryLabel?: string;
+  requireReadConfirmation?: boolean;
   subject: string;
   content: string;
   createdAt: string;
   read: boolean;
   readBy?: string[];
+  readReceipts?: Record<string, string>;
+  attachments?: MessageAttachment[];
   replies?: MessageReply[];
 }
 

@@ -39,6 +39,7 @@ import {
   Paperclip,
   Image as ImageIcon,
   Gift,
+  Printer,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import {
@@ -58,6 +59,7 @@ import {
   generateManualNumber,
   getCurrentWeekWindow,
   getExpiredIdentityCardMembers,
+  getExpiringIdentityCardMembers,
   getTodayISODate,
   getWeeklyBirthdayMembers,
 } from '../../utils/date';
@@ -70,6 +72,7 @@ import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentV
 import { MemberDossierModal } from '../members/MemberDossierModal';
 import { MemberRegistrationForm } from '../members/MemberRegistrationForm';
 import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
+import { BatchMemberPrintModal } from '../members/BatchMemberPrintModal';
 import {
   EnrollmentReconfirmationExportType,
   MemberRegistrationFormData,
@@ -124,8 +127,12 @@ export const MembersModule: React.FC = () => {
     updateUnit,
     deleteUnit,
     assignMemberToUnit,
+    batchAssignMembersToUnit,
     deleteMember,
     updateMemberCategory,
+    batchUpdateMembersCategory,
+    batchUpdateMembersDocumentationStatus,
+    batchRenewMembersAnnual,
     requestMemberOperation,
     decideMemberOperationRequest,
     executeApprovedMemberOperation,
@@ -205,6 +212,21 @@ export const MembersModule: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<string>('ativo');
   const [documentationFilter, setDocumentationFilter] = useState<'todas' | MemberDocumentationStatus>('todas');
   const [onlyExpiredBIFilter, setOnlyExpiredBIFilter] = useState(false);
+  const [onlyExpiringBIFilter, setOnlyExpiringBIFilter] = useState(false);
+
+  // Seleção Múltipla e Ações/Impressão em Lote
+  const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
+  const [batchPrintState, setBatchPrintState] = useState<{
+    members: Member[];
+    defaultMode: 'cards' | 'sheets';
+  } | null>(null);
+  const [batchActionModal, setBatchActionModal] = useState<
+    'unit' | 'category' | 'documentation' | null
+  >(null);
+  const [batchUnitValue, setBatchUnitValue] = useState<string>('');
+  const [batchCategoryValue, setBatchCategoryValue] = useState<MemberCategory>('embaixador');
+  const [batchDocStatus, setBatchDocStatus] = useState<MemberDocumentationStatus>('regularizado');
+  const [batchDocNote, setBatchDocNote] = useState<string>('');
 
   // Modais de Operação e Listas Rápidas
   const [isPendingReconfModalOpen, setIsPendingReconfModalOpen] = useState(false);
@@ -302,6 +324,11 @@ export const MembersModule: React.FC = () => {
 
   const expiredBiMembers = useMemo(
     () => getExpiredIdentityCardMembers(state.members, nowTick),
+    [state.members, nowTick]
+  );
+
+  const expiringBiMembers = useMemo(
+    () => getExpiringIdentityCardMembers(state.members, nowTick, 30),
     [state.members, nowTick]
   );
 
@@ -602,9 +629,54 @@ export const MembersModule: React.FC = () => {
           m.status !== 'transferido' &&
           evaluateIdentityCardValidity(m.identityCardExpiryDate, nowTick).isExpired);
 
-      return matchSearch && matchCategory && matchStatus && matchDoc && matchExpiredBI;
+      const matchExpiringBI =
+        !onlyExpiringBIFilter ||
+        (m.status !== 'arquivado' &&
+          m.status !== 'transferido' &&
+          evaluateIdentityCardValidity(m.identityCardExpiryDate, nowTick).isExpiringSoon);
+
+      return matchSearch && matchCategory && matchStatus && matchDoc && matchExpiredBI && matchExpiringBI;
     });
-  }, [state.members, searchQuery, categoryFilter, statusFilter, documentationFilter, onlyExpiredBIFilter, nowTick]);
+  }, [
+    state.members,
+    searchQuery,
+    categoryFilter,
+    statusFilter,
+    documentationFilter,
+    onlyExpiredBIFilter,
+    onlyExpiringBIFilter,
+    nowTick,
+  ]);
+
+  const validSelectedMemberIds = useMemo(() => {
+    const existingIds = new Set(state.members.map((m) => m.id));
+    return selectedMemberIds.filter((id) => existingIds.has(id));
+  }, [selectedMemberIds, state.members]);
+
+  const selectedMembersList = useMemo(() => {
+    const idSet = new Set(validSelectedMemberIds);
+    return state.members.filter((m) => idSet.has(m.id));
+  }, [validSelectedMemberIds, state.members]);
+
+  const allFilteredSelected =
+    filteredMembers.length > 0 &&
+    filteredMembers.every((m) => validSelectedMemberIds.includes(m.id));
+
+  const toggleSelectMember = (memberId: string) => {
+    setSelectedMemberIds((prev) =>
+      prev.includes(memberId) ? prev.filter((id) => id !== memberId) : [...prev, memberId]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    const filteredIds = filteredMembers.map((m) => m.id);
+    if (allFilteredSelected) {
+      const filteredSet = new Set(filteredIds);
+      setSelectedMemberIds((prev) => prev.filter((id) => !filteredSet.has(id)));
+    } else {
+      setSelectedMemberIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
 
   const pendingAuthCount = useMemo(() => {
     return (state.deletionRequests || []).filter((r) => r.status === 'pendente').length;
@@ -932,18 +1004,92 @@ export const MembersModule: React.FC = () => {
     }
   };
 
-  // Renovação Anual em Lote
+  // Renovação Anual em Lote (Global)
   const handleBatchRenewalConfirm = () => {
     const currentYear = state.settings.currentYear;
-    let renewedCount = 0;
-    state.members.forEach((m) => {
-      if (m.status === 'ativo' && m.annualRenewalYear < currentYear) {
-        renewMemberAnnual(m.id, currentYear);
-        renewedCount++;
-      }
-    });
+    const eligibleIds = state.members
+      .filter((m) => m.status === 'ativo' && m.annualRenewalYear < currentYear)
+      .map((m) => m.id);
+    const res = batchRenewMembersAnnual(eligibleIds, currentYear);
     setIsBatchRenewalOpen(false);
-    showFeedback('success', `Processo concluído: ${renewedCount} membros renovados para o ano ${currentYear}.`);
+    if (res.success) {
+      showFeedback(
+        'success',
+        `Processo concluído: ${res.updatedCount || 0} membro(s) renovado(s) para o ano ${currentYear}.`
+      );
+    } else {
+      showFeedback('error', res.error || 'Erro ao executar renovação em lote.');
+    }
+  };
+
+  // Handlers de Ações em Lote para Seleção Múltipla
+  const handleBatchAssignUnitSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = batchAssignMembersToUnit(validSelectedMemberIds, batchUnitValue || undefined);
+    if (res.success) {
+      setBatchActionModal(null);
+      const skippedText = res.skippedCount
+        ? ` (${res.skippedCount} ignorado(s): já atribuído ou Direção)`
+        : '';
+      showFeedback(
+        'success',
+        `${res.updatedCount || 0} membro(s) atualizado(s) quanto à equipa.${skippedText}`
+      );
+    } else {
+      showFeedback('error', res.error || 'Erro ao atribuir equipa em lote.');
+    }
+  };
+
+  const handleBatchUpdateCategorySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = batchUpdateMembersCategory(validSelectedMemberIds, batchCategoryValue);
+    if (res.success) {
+      setBatchActionModal(null);
+      showFeedback(
+        'success',
+        `Categoria atualizada em ${res.updatedCount || 0} membro(s).`
+      );
+    } else {
+      showFeedback('error', res.error || 'Erro ao atualizar categorias em lote.');
+    }
+  };
+
+  const handleBatchUpdateDocumentationSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (batchDocStatus === 'falta_documento' && batchDocNote.trim().length < 3) {
+      showFeedback('error', 'Indique o documento em falta (mínimo 3 caracteres).');
+      return;
+    }
+    const res = batchUpdateMembersDocumentationStatus(
+      validSelectedMemberIds,
+      batchDocStatus,
+      batchDocNote
+    );
+    if (res.success) {
+      setBatchActionModal(null);
+      showFeedback(
+        'success',
+        `Situação documental atualizada para ${res.updatedCount || 0} membro(s).`
+      );
+    } else {
+      showFeedback('error', res.error || 'Erro ao atualizar documentação em lote.');
+    }
+  };
+
+  const handleBatchRenewSelected = () => {
+    const currentYear = state.settings.currentYear;
+    const res = batchRenewMembersAnnual(validSelectedMemberIds, currentYear);
+    if (res.success) {
+      const skippedText = res.skippedCount
+        ? ` (${res.skippedCount} já renovado(s) ou inativo(s))`
+        : '';
+      showFeedback(
+        'success',
+        `${res.updatedCount || 0} membro(s) selecionado(s) renovado(s) para ${currentYear}.${skippedText}`
+      );
+    } else {
+      showFeedback('error', res.error || 'Erro ao renovar selecionados.');
+    }
   };
 
   return (
@@ -1027,10 +1173,39 @@ export const MembersModule: React.FC = () => {
               </button>
             )}
 
+          {(filteredMembers.length > 0 || selectedMembersList.length > 0) && (
+            <button
+              type="button"
+              onClick={() =>
+                setBatchPrintState({
+                  members: selectedMembersList.length > 0 ? selectedMembersList : filteredMembers,
+                  defaultMode: 'cards',
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title={
+                selectedMembersList.length > 0
+                  ? `Imprimir cartões ou fichas dos ${selectedMembersList.length} membro(s) selecionado(s)`
+                  : `Imprimir cartões ou fichas dos ${filteredMembers.length} membro(s) filtrados`
+              }
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>
+                Impressão em Lote (
+                <span className="tabular-nums">
+                  {selectedMembersList.length > 0
+                    ? selectedMembersList.length
+                    : filteredMembers.length}
+                </span>
+                )
+              </span>
+            </button>
+          )}
+
           {can('members', 'ADMIN') && (
             <button
               onClick={() => setIsBatchRenewalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
               title="Renovação de Matrícula para o Ano Corrente"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -1209,7 +1384,7 @@ export const MembersModule: React.FC = () => {
               <div className="flex items-center gap-2 text-rose-900">
                 <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
                 <span>
-                  <strong>{expiredBiMembers.length}</strong>{' '}
+                  <strong className="tabular-nums">{expiredBiMembers.length}</strong>{' '}
                   {expiredBiMembers.length === 1 ? 'membro está com o' : 'membros estão com o'}{' '}
                   <strong>Bilhete de Identidade (B.I.) expirado</strong>.
                 </span>
@@ -1220,10 +1395,11 @@ export const MembersModule: React.FC = () => {
                   const next = !onlyExpiredBIFilter;
                   setOnlyExpiredBIFilter(next);
                   if (next) {
+                    setOnlyExpiringBIFilter(false);
                     setStatusFilter('todas');
                   }
                 }}
-                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   onlyExpiredBIFilter
                     ? 'bg-rose-700 text-white border-rose-700 hover:bg-rose-800'
                     : 'bg-white text-rose-800 border-rose-300 hover:bg-rose-100'
@@ -1231,6 +1407,139 @@ export const MembersModule: React.FC = () => {
               >
                 {onlyExpiredBIFilter ? 'Mostrar Todos os Membros' : `Filtrar B.I. Expirados (${expiredBiMembers.length})`}
               </button>
+            </div>
+          )}
+
+          {expiringBiMembers.length > 0 && (
+            <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/80 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 text-amber-900">
+                <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  <strong className="tabular-nums">{expiringBiMembers.length}</strong>{' '}
+                  {expiringBiMembers.length === 1
+                    ? 'membro tem o B.I. a expirar nos próximos'
+                    : 'membros têm o B.I. a expirar nos próximos'}{' '}
+                  <strong>30 dias</strong>
+                  {expiringBiMembers[0]
+                    ? ` (mais próximo: ${expiringBiMembers[0].member.fullName} — ${expiringBiMembers[0].validity.label})`
+                    : ''}.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !onlyExpiringBIFilter;
+                  setOnlyExpiringBIFilter(next);
+                  if (next) {
+                    setOnlyExpiredBIFilter(false);
+                    setStatusFilter('todas');
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  onlyExpiringBIFilter
+                    ? 'bg-amber-700 text-white border-amber-700 hover:bg-amber-800'
+                    : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-100'
+                }`}
+              >
+                {onlyExpiringBIFilter
+                  ? 'Mostrar Todos os Membros'
+                  : `Filtrar B.I. a Expirar 30d (${expiringBiMembers.length})`}
+              </button>
+            </div>
+          )}
+
+          {/* Barra Flutuante / Destacada de Ações em Lote (Seleção Múltipla) */}
+          {validSelectedMemberIds.length > 0 && (
+            <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/90 flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs">
+              <div className="flex items-center gap-2 text-blue-950 font-bold">
+                <span className="px-2 py-0.5 rounded-md bg-blue-900 text-white text-[11px] font-black tabular-nums">
+                  {validSelectedMemberIds.length}
+                </span>
+                <span>
+                  {validSelectedMemberIds.length === 1
+                    ? 'membro selecionado para ação em lote'
+                    : 'membros selecionados para ações em lote'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {(canManageTeams || canEdit) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBatchUnitValue('');
+                      setBatchActionModal('unit');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-100 text-blue-900 border border-blue-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Building className="w-3.5 h-3.5" />
+                    <span>Atribuir Equipa</span>
+                  </button>
+                )}
+
+                {canEditCategory && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBatchCategoryValue('embaixador');
+                      setBatchActionModal('category');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-100 text-blue-900 border border-blue-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>Alterar Categoria</span>
+                  </button>
+                )}
+
+                {(isSecretary || canEdit) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBatchDocStatus('regularizado');
+                      setBatchDocNote('');
+                      setBatchActionModal('documentation');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-100 text-blue-900 border border-blue-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <FileCheck className="w-3.5 h-3.5" />
+                    <span>Situação Documental</span>
+                  </button>
+                )}
+
+                {(can('members', 'ADMIN') || canEdit) && (
+                  <button
+                    type="button"
+                    onClick={handleBatchRenewSelected}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Renovar Ano {state.settings.currentYear}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBatchPrintState({
+                      members: selectedMembersList,
+                      defaultMode: 'cards',
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Imprimir Cartões / Fichas</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedMemberIds([])}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white/70 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Limpar</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -1246,9 +1555,18 @@ export const MembersModule: React.FC = () => {
               />
             ) : (
               <div className="overflow-x-auto w-full max-w-full min-w-0">
-                <table className="w-full min-w-[900px] text-left text-xs border-collapse">
+                <table className="w-full min-w-[940px] text-left text-xs border-collapse">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[10px]">
+                      <th className="py-3 px-3 w-10 text-center">
+                        <input
+                          type="checkbox"
+                          checked={allFilteredSelected}
+                          onChange={toggleSelectAllFiltered}
+                          aria-label="Selecionar todos os membros filtrados"
+                          className="w-4 h-4 rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer"
+                        />
+                      </th>
                       <th className="py-3 px-4">Identificador</th>
                       <th className="py-3 px-4">Nome Completo</th>
                       <th className="py-3 px-4">Categoria / Equipa</th>
@@ -1262,8 +1580,23 @@ export const MembersModule: React.FC = () => {
                   <tbody className="divide-y divide-slate-100 text-slate-700">
                     {filteredMembers.map((member) => {
                       const docStatus = resolveMemberDocumentationStatus(member);
+                      const isRowSelected = validSelectedMemberIds.includes(member.id);
                       return (
-                      <tr key={member.id} className="hover:bg-slate-50/80 transition-colors">
+                      <tr
+                        key={member.id}
+                        className={`transition-colors ${
+                          isRowSelected ? 'bg-blue-50/50 hover:bg-blue-50/80' : 'hover:bg-slate-50/80'
+                        }`}
+                      >
+                        <td className="py-3 px-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isRowSelected}
+                            onChange={() => toggleSelectMember(member.id)}
+                            aria-label={`Selecionar ${member.fullName}`}
+                            className="w-4 h-4 rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer"
+                          />
+                        </td>
                         <td className="py-3 px-4">
                           <div className="font-mono font-bold text-slate-900">{member.id}</div>
                           <div className="text-[10px] text-slate-500">Nº {member.manualNumber}</div>
@@ -5057,6 +5390,160 @@ export const MembersModule: React.FC = () => {
           </Modal>
         );
       })()}
+
+      {/* MODAL: Ações em Lote sobre Membros Selecionados */}
+      {batchActionModal && (
+        <Modal
+          isOpen={Boolean(batchActionModal)}
+          onClose={() => setBatchActionModal(null)}
+          title={
+            batchActionModal === 'unit'
+              ? `Atribuir Equipa em Lote (${validSelectedMemberIds.length})`
+              : batchActionModal === 'category'
+              ? `Alterar Categoria em Lote (${validSelectedMemberIds.length})`
+              : `Situação Documental em Lote (${validSelectedMemberIds.length})`
+          }
+          description="A operação será aplicada de forma simultânea aos membros selecionados."
+          maxWidth="md"
+        >
+          {batchActionModal === 'unit' && (
+            <form onSubmit={handleBatchAssignUnitSubmit} className="space-y-4 text-xs">
+              <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-blue-900">
+                Membros pertencentes à Direção (Diretor, Diretor-associado e Secretário) são protegidos e não são inseridos em equipas.
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Equipa de Destino
+                </label>
+                <select
+                  value={batchUnitValue}
+                  onChange={(e) => setBatchUnitValue(e.target.value)}
+                  className="w-full p-2.5 border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-900"
+                >
+                  <option value="">Sem equipa (Remover vínculo atual)</option>
+                  {(state.settings.units || [])
+                    .filter((u) => u.active !== false)
+                    .map((unit) => (
+                      <option key={unit.id} value={unit.name}>
+                        {unit.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setBatchActionModal(null)}
+                  className="px-3.5 py-2 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white font-bold rounded-lg cursor-pointer"
+                >
+                  Aplicar Equipa
+                </button>
+              </div>
+            </form>
+          )}
+
+          {batchActionModal === 'category' && (
+            <form onSubmit={handleBatchUpdateCategorySubmit} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Nova Categoria Institucional
+                </label>
+                <select
+                  value={batchCategoryValue}
+                  onChange={(e) => setBatchCategoryValue(e.target.value as MemberCategory)}
+                  className="w-full p-2.5 border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-900"
+                >
+                  <option value="aspirante">Aspirante</option>
+                  <option value="embaixador">Embaixador</option>
+                  <option value="lider">Líder</option>
+                </select>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setBatchActionModal(null)}
+                  className="px-3.5 py-2 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white font-bold rounded-lg cursor-pointer"
+                >
+                  Atualizar Categoria
+                </button>
+              </div>
+            </form>
+          )}
+
+          {batchActionModal === 'documentation' && (
+            <form onSubmit={handleBatchUpdateDocumentationSubmit} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Estado Documental
+                </label>
+                <select
+                  value={batchDocStatus}
+                  onChange={(e) =>
+                    setBatchDocStatus(e.target.value as MemberDocumentationStatus)
+                  }
+                  className="w-full p-2.5 border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-900"
+                >
+                  <option value="regularizado">Regularizado</option>
+                  <option value="falta_documento">Falta de Documento</option>
+                </select>
+              </div>
+
+              {batchDocStatus === 'falta_documento' && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Documento em Falta / Observação *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={batchDocNote}
+                    onChange={(e) => setBatchDocNote(e.target.value)}
+                    placeholder="Ex.: Falta cópia do B.I. atualizado e fotografia tipo passe"
+                    className="w-full p-2.5 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900"
+                  />
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setBatchActionModal(null)}
+                  className="px-3.5 py-2 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white font-bold rounded-lg cursor-pointer"
+                >
+                  Guardar Situação
+                </button>
+              </div>
+            </form>
+          )}
+        </Modal>
+      )}
+
+      {/* MODAL: Impressão em Lote de Cartões Digitais e Fichas de Membros */}
+      {batchPrintState && (
+        <BatchMemberPrintModal
+          members={batchPrintState.members}
+          defaultMode={batchPrintState.defaultMode}
+          onClose={() => setBatchPrintState(null)}
+        />
+      )}
     </div>
   );
 };

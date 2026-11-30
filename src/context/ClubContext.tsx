@@ -100,6 +100,19 @@ import {
   isDirectionChatMonitor,
 } from '../utils/teamUtils';
 import {
+  resolveMessageRecipients,
+  buildMessageRecipientSummary,
+  isMemberMessageRecipient,
+  hasMemberConfirmedRead,
+} from '../utils/messageUtils';
+import {
+  applyBatchAssignMembersToUnit,
+  applyBatchUpdateMembersCategory,
+  applyBatchUpdateMembersDocumentationStatus,
+  applyBatchRenewMembersAnnual,
+} from '../utils/batchMemberUtils';
+import { validateMessageAttachmentSize } from '../utils/fileUpload';
+import {
   MemberRegistrationFormData,
   MemberReconfirmationInput,
   EnrollmentReconfirmationExportType,
@@ -515,9 +528,26 @@ interface ClubContextValue {
   updateUnit: (id: string, name: string, leaderUserId?: string) => { success: boolean; error?: string };
   deleteUnit: (id: string) => { success: boolean; error?: string };
   assignMemberToUnit: (memberId: string, unitOrTeam?: string) => { success: boolean; error?: string };
+  batchAssignMembersToUnit: (
+    memberIds: string[],
+    unitOrTeam?: string
+  ) => { success: boolean; updatedCount?: number; skippedCount?: number; error?: string };
   deleteMember: (id: string, directionAuthorized?: boolean, reason?: string) => { success: boolean; error?: string };
   selfResetPassword: (newPassword: string) => { success: boolean; error?: string; nextAllowedDate?: string; daysRemaining?: number };
   updateMemberCategory: (memberId: string, category: MemberCategory) => { success: boolean; error?: string };
+  batchUpdateMembersCategory: (
+    memberIds: string[],
+    category: MemberCategory
+  ) => { success: boolean; updatedCount?: number; skippedCount?: number; error?: string };
+  batchUpdateMembersDocumentationStatus: (
+    memberIds: string[],
+    documentationStatus: MemberDocumentationStatus,
+    missingDocumentsNote?: string
+  ) => { success: boolean; updatedCount?: number; skippedCount?: number; error?: string };
+  batchRenewMembersAnnual: (
+    memberIds: string[],
+    year: number
+  ) => { success: boolean; updatedCount?: number; skippedCount?: number; error?: string };
   createTreasuryAccount: (data: Omit<TreasuryAccount, 'id' | 'currentBalanceInCents' | 'active'>) => { success: boolean; id?: string; error?: string };
   deleteTreasuryAccount: (id: string) => { success: boolean; error?: string };
   deleteFeeDefinition: (id: string) => { success: boolean; error?: string };
@@ -3010,14 +3040,75 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!cleanSubject || !cleanContent) {
       return { success: false, error: 'O assunto e o conteúdo da mensagem são obrigatórios.' };
     }
-    if (data.recipientType !== 'all' && !data.recipientId) {
+
+    if (
+      data.recipientType !== 'all' &&
+      data.recipientType !== 'custom' &&
+      !data.recipientId &&
+      !(data.recipientIds && data.recipientIds.length > 0) &&
+      !(data.recipientUnitNames && data.recipientUnitNames.length > 0) &&
+      !(data.recipientCategories && data.recipientCategories.length > 0)
+    ) {
       return { success: false, error: 'Selecione o destinatário da mensagem.' };
     }
+
+    if (data.attachments && data.attachments.length > 0) {
+      for (const att of data.attachments) {
+        const sizeCheck = validateMessageAttachmentSize(att.sizeBytes || 0);
+        if (!sizeCheck.valid) {
+          return {
+            success: false,
+            error: sizeCheck.error || `O ficheiro "${att.fileName}" excede o limite de 3 MB.`,
+          };
+        }
+      }
+    }
+
+    const live = stateRef.current;
+    const resolvedRecipients = resolveMessageRecipients(
+      {
+        recipientType: data.recipientType,
+        recipientId: data.recipientId,
+        recipientIds: data.recipientIds,
+        recipientUnitNames: data.recipientUnitNames,
+        recipientCategories: data.recipientCategories,
+        targetStatusFilter: data.targetStatusFilter || 'ativo',
+      },
+      live.members
+    );
+
+    if (data.recipientType !== 'all' && resolvedRecipients.length === 0) {
+      return {
+        success: false,
+        error: 'Nenhum membro elegível encontrado para os destinatários selecionados.',
+      };
+    }
+
+    const recipientSummaryLabel =
+      data.recipientSummaryLabel?.trim() ||
+      buildMessageRecipientSummary(
+        {
+          recipientType: data.recipientType,
+          recipientId: data.recipientId,
+          recipientIds: data.recipientIds,
+          recipientUnitNames: data.recipientUnitNames,
+          recipientCategories: data.recipientCategories,
+          targetStatusFilter: data.targetStatusFilter || 'ativo',
+        },
+        resolvedRecipients
+      );
 
     const now = getNowISOString();
     const newMessage: Message = {
       id: `MSG-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       ...data,
+      recipientId: data.recipientId || (data.recipientType === 'all' ? 'all' : data.recipientType),
+      recipientSummaryLabel,
+      resolvedRecipientMemberIds: resolvedRecipients.map((m) => m.id),
+      requireReadConfirmation: data.requireReadConfirmation !== false,
+      readBy: [],
+      readReceipts: {},
+      attachments: data.attachments && data.attachments.length > 0 ? data.attachments : undefined,
       subject: cleanSubject,
       content: cleanContent,
       createdAt: now,
@@ -3030,7 +3121,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUser.role,
       'messaging',
       'ENVIO_MENSAGEM',
-      `Mensagem enviada (${data.recipientType}): "${cleanSubject}"`,
+      `Mensagem enviada (${recipientSummaryLabel}): "${cleanSubject}"${newMessage.attachments?.length ? ` · ${newMessage.attachments.length} anexo(s)` : ''}`,
       newMessage.id,
       cleanSubject
     );
@@ -3052,6 +3143,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const linked = getStrictLinkedMember(currentUser, live.members);
     if (!linked || linked.id !== memberId) return;
 
+    const target = (live.messages || []).find((m) => m.id === messageId);
+    if (!target || !isMemberMessageRecipient(target, linked)) return;
+    if (hasMemberConfirmedRead(target, linked.id)) return;
+
     const now = getNowISOString();
     commitState(
       (prev) => ({
@@ -3060,9 +3155,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         messages: (prev.messages || []).map((m) => {
           if (m.id === messageId) {
             const readBy = m.readBy || [];
-            if (!readBy.includes(linked.id)) {
-              return { ...m, read: true, readBy: [...readBy, linked.id] };
-            }
+            const nextReadBy = readBy.includes(linked.id) ? readBy : [...readBy, linked.id];
+            const nextReceipts = {
+              ...(m.readReceipts || {}),
+              [linked.id]: m.readReceipts?.[linked.id] || now,
+            };
+            return { ...m, read: true, readBy: nextReadBy, readReceipts: nextReceipts };
           }
           return m;
         }),
@@ -3083,14 +3181,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!targetMessage) {
       return { success: false, error: 'Mensagem não encontrada.' };
     }
-    const isRecipient =
-      targetMessage.recipientType === 'all' ||
-      (targetMessage.recipientType === 'member' && targetMessage.recipientId === linked.id) ||
-      (targetMessage.recipientType === 'unit' &&
-        Boolean(linked.unitOrTeam) &&
-        targetMessage.recipientId.toLowerCase() === linked.unitOrTeam!.toLowerCase()) ||
-      (targetMessage.recipientType === 'category' &&
-        targetMessage.recipientId.toLowerCase() === linked.category.toLowerCase());
+    const isRecipient = isMemberMessageRecipient(targetMessage, linked);
 
     if (!isRecipient) {
       return { success: false, error: 'Só pode responder a mensagens destinadas ao seu registo.' };
@@ -3109,9 +3200,22 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (prev) => ({
         ...prev,
         updatedAt: now,
-        messages: (prev.messages || []).map((m) =>
-          m.id === messageId ? { ...m, replies: [...(m.replies || []), reply] } : m
-        ),
+        messages: (prev.messages || []).map((m) => {
+          if (m.id !== messageId) return m;
+          const readBy = m.readBy || [];
+          const nextReadBy = readBy.includes(linked.id) ? readBy : [...readBy, linked.id];
+          const nextReceipts = {
+            ...(m.readReceipts || {}),
+            [linked.id]: m.readReceipts?.[linked.id] || now,
+          };
+          return {
+            ...m,
+            read: true,
+            readBy: nextReadBy,
+            readReceipts: nextReceipts,
+            replies: [...(m.replies || []), reply],
+          };
+        }),
       }),
       { saveLocal: true, pushCloud: true }
     );
@@ -7068,6 +7172,217 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
+  const batchAssignMembersToUnit = (memberIds: string[], unitOrTeam?: string) => {
+    const isAllowed =
+      currentUser.role === 'secretario' ||
+      currentUser.role === 'diretor' ||
+      currentUser.role === 'diretor_associado' ||
+      currentUser.role === 'admin_tecnico' ||
+      can('members', 'EDIT') ||
+      can('associate_director', 'EDIT');
+    if (!isAllowed) {
+      return { success: false, error: 'Sem permissão para alocar membros em equipas em lote.' };
+    }
+    if (!memberIds || memberIds.length === 0) {
+      return { success: false, error: 'Selecione pelo menos um membro.' };
+    }
+
+    const live = stateRef.current;
+    const now = getNowISOString();
+    const result = applyBatchAssignMembersToUnit(live.members, live.users, memberIds, unitOrTeam, now);
+    if (result.updatedCount === 0) {
+      return {
+        success: false,
+        error:
+          result.skippedCount > 0
+            ? 'Os membros selecionados já pertencem a esta equipa ou integram a Direção do Clube.'
+            : 'Nenhum membro elegível encontrado.',
+      };
+    }
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'ALOCACAO_EQUIPA_LOTE',
+      `Alocação em lote à equipa "${unitOrTeam?.trim() || 'Sem Equipa'}": ${result.updatedCount} atualizado(s)${result.skippedCount ? `, ${result.skippedCount} ignorado(s)` : ''}.`,
+      undefined,
+      unitOrTeam?.trim() || 'Sem Equipa'
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        members: applyBatchAssignMembersToUnit(prev.members, prev.users, memberIds, unitOrTeam, now).updatedMembers,
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+    return { success: true, updatedCount: result.updatedCount, skippedCount: result.skippedCount };
+  };
+
+  const batchUpdateMembersCategory = (memberIds: string[], category: MemberCategory) => {
+    const isAllowed =
+      currentUser.role === 'admin_tecnico' ||
+      currentUser.role === 'secretario' ||
+      currentUser.role === 'diretor' ||
+      currentUser.role === 'diretor_associado' ||
+      can('members', 'EDIT') ||
+      can('associate_director', 'EDIT');
+    if (!isAllowed) {
+      return { success: false, error: 'Sem permissão para alterar categorias em lote.' };
+    }
+    if (!memberIds || memberIds.length === 0) {
+      return { success: false, error: 'Selecione pelo menos um membro.' };
+    }
+
+    const live = stateRef.current;
+    const now = getNowISOString();
+    const result = applyBatchUpdateMembersCategory(live.members, memberIds, category, now);
+    if (result.updatedCount === 0) {
+      return { success: false, error: 'Todos os membros selecionados já possuem esta categoria.' };
+    }
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'ALTERACAO_CATEGORIA_LOTE',
+      `Categoria alterada em lote para "${category}": ${result.updatedCount} membro(s) atualizado(s).`,
+      undefined,
+      category
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        members: applyBatchUpdateMembersCategory(prev.members, memberIds, category, now).updatedMembers,
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+    return { success: true, updatedCount: result.updatedCount, skippedCount: result.skippedCount };
+  };
+
+  const batchUpdateMembersDocumentationStatus = (
+    memberIds: string[],
+    documentationStatus: MemberDocumentationStatus,
+    missingDocumentsNote?: string
+  ) => {
+    const isAllowed =
+      currentUser.role === 'secretario' ||
+      currentUser.role === 'admin_tecnico' ||
+      can('members', 'EDIT') ||
+      currentUser.role === 'diretor' ||
+      currentUser.role === 'diretor_associado';
+    if (!isAllowed) {
+      return { success: false, error: 'Sem autorização para definir a situação documental em lote.' };
+    }
+    if (!memberIds || memberIds.length === 0) {
+      return { success: false, error: 'Selecione pelo menos um membro.' };
+    }
+    const cleanNote = (missingDocumentsNote || '').trim();
+    if (documentationStatus === 'falta_documento' && cleanNote.length < 3) {
+      return {
+        success: false,
+        error: 'Indique qual ou quais documentos estão em falta (mínimo 3 caracteres).',
+      };
+    }
+
+    const live = stateRef.current;
+    const now = getNowISOString();
+    const result = applyBatchUpdateMembersDocumentationStatus(
+      live.members,
+      memberIds,
+      documentationStatus,
+      cleanNote,
+      currentUser,
+      now
+    );
+    if (result.updatedCount === 0) {
+      return { success: false, error: 'Nenhum membro selecionado encontrado.' };
+    }
+
+    const statusDesc =
+      documentationStatus === 'regularizado'
+        ? 'Regularizado (documentação completa)'
+        : `Falta de Documento (${cleanNote})`;
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'SITUACAO_DOCUMENTAL_LOTE',
+      `Situação documental em lote definida como "${statusDesc}" para ${result.updatedCount} membro(s).`,
+      undefined,
+      statusDesc
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        members: applyBatchUpdateMembersDocumentationStatus(
+          prev.members,
+          memberIds,
+          documentationStatus,
+          cleanNote,
+          currentUser,
+          now
+        ).updatedMembers,
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+    return { success: true, updatedCount: result.updatedCount, skippedCount: result.skippedCount };
+  };
+
+  const batchRenewMembersAnnual = (memberIds: string[], year: number) => {
+    if (!can('members', 'ADMIN')) {
+      return { success: false, error: 'Apenas a Direção ou Secretaria podem validar a renovação anual.' };
+    }
+    if (!memberIds || memberIds.length === 0) {
+      return { success: false, error: 'Selecione pelo menos um membro.' };
+    }
+
+    const live = stateRef.current;
+    const now = getNowISOString();
+    const result = applyBatchRenewMembersAnnual(live.members, memberIds, year, now);
+    if (result.updatedCount === 0) {
+      return {
+        success: false,
+        error: `Nenhum membro ativo selecionado está elegível para renovação para o ano ${year}.`,
+      };
+    }
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'RENOVACAO_ANUAL_LOTE',
+      `Renovação anual em lote para o ano ${year}: ${result.updatedCount} membro(s) atualizado(s).`,
+      undefined,
+      `Ano ${year}`
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        members: applyBatchRenewMembersAnnual(prev.members, memberIds, year, now).updatedMembers,
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+    return { success: true, updatedCount: result.updatedCount, skippedCount: result.skippedCount };
+  };
+
   const deleteMember = (id: string, directionAuthorized?: boolean, reason?: string) => {
     // 1. Verificação na grelha de permissões (members: DELETE ou members: ADMIN)
     // Contas vinculadas são eliminadas automaticamente sem necessidade de autorização prévia do Administrador Técnico (audit: ADMIN)
@@ -10059,8 +10374,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateUnit,
         deleteUnit,
         assignMemberToUnit,
+        batchAssignMembersToUnit,
         deleteMember,
         updateMemberCategory,
+        batchUpdateMembersCategory,
+        batchUpdateMembersDocumentationStatus,
+        batchRenewMembersAnnual,
         updateUserRole,
         updateUserAccount,
         sendMessage,

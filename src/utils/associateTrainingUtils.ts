@@ -431,3 +431,32 @@ export function buildMemberAttendanceHistory(
     attendancePct,
   };
 }
+
+/**
+ * Separa registos de formação em:
+ * - active: em curso ou aguardando homologação final (!finalAuthorizedApproval)
+ * - history: investidura / conclusão já homologada oficialmente (finalAuthorizedApproval === true)
+ */
+export function partitionTrainingProgress(
+  progressList: MemberTrainingProgress[],
+  type?: 'classe' | 'especialidade'
+): {
+  active: MemberTrainingProgress[];
+  history: MemberTrainingProgress[];
+} {
+  const scoped = type
+    ? (progressList || []).filter((p) => p.type === type)
+    : (progressList || []);
+
+  const active = scoped.filter((p) => !p.finalAuthorizedApproval);
+  const history = scoped
+    .filter((p) => Boolean(p.finalAuthorizedApproval))
+    .slice()
+    .sort((a, b) =>
+      String(b.approvedAt || b.updatedAt || '').localeCompare(
+        String(a.approvedAt || a.updatedAt || '')
+      )
+    );
+
+  return { active, history };
+}

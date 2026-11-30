@@ -5,6 +5,7 @@
  */
 
 export const MAX_UPLOAD_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_MESSAGE_ATTACHMENT_BYTES = 3 * 1024 * 1024; // 3 MB para anexos de mensagens
 
 export function validateUploadFileSize(file: File): { valid: boolean; error?: string } {
   if (file.size > MAX_UPLOAD_FILE_BYTES) {
@@ -14,6 +15,128 @@ export function validateUploadFileSize(file: File): { valid: boolean; error?: st
     };
   }
   return { valid: true };
+}
+
+export function validateMessageAttachmentSize(
+  fileOrSizeBytes: Pick<File, 'size'> | number
+): { valid: boolean; error?: string } {
+  const sizeBytes = typeof fileOrSizeBytes === 'number' ? fileOrSizeBytes : fileOrSizeBytes.size;
+  if (sizeBytes > MAX_MESSAGE_ATTACHMENT_BYTES) {
+    return {
+      valid: false,
+      error: 'O anexo excede o limite máximo de 3 MB por ficheiro.',
+    };
+  }
+  return { valid: true };
+}
+
+export function formatAttachmentSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2).replace('.', ',')} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+export interface ProcessedMessageAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  base64: string;
+}
+
+export async function processMessageAttachmentFile(file: File): Promise<ProcessedMessageAttachment> {
+  const check = validateMessageAttachmentSize(file);
+  if (!check.valid) {
+    throw new Error(check.error || 'O anexo excede o limite máximo de 3 MB.');
+  }
+
+  const isImage = file.type.startsWith('image/');
+
+  if (isImage) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Falha ao ler a imagem selecionada.'));
+      reader.onload = (e) => {
+        const rawDataUrl = e.target?.result as string;
+        const img = new Image();
+        img.onerror = () =>
+          resolve({
+            id: `ATT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            fileName: file.name,
+            mimeType: file.type || 'image/jpeg',
+            sizeBytes: file.size,
+            base64: rawDataUrl,
+          });
+        img.onload = () => {
+          try {
+            const MAX_DIM = 1200;
+            let width = img.width;
+            let height = img.height;
+            if (width > height && width > MAX_DIM) {
+              height = Math.round((height * MAX_DIM) / width);
+              width = MAX_DIM;
+            } else if (height >= width && height > MAX_DIM) {
+              width = Math.round((width * MAX_DIM) / height);
+              height = MAX_DIM;
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve({
+                id: `ATT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                fileName: file.name,
+                mimeType: file.type || 'image/jpeg',
+                sizeBytes: file.size,
+                base64: rawDataUrl,
+              });
+              return;
+            }
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, width, height);
+            ctx.drawImage(img, 0, 0, width, height);
+            const compressedBase64 = canvas.toDataURL('image/jpeg', 0.78);
+            const compressedSizeBytes = Math.round((compressedBase64.length * 3) / 4);
+            resolve({
+              id: `ATT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              fileName: file.name.replace(/\.[^/.]+$/, '') + '.jpg',
+              mimeType: 'image/jpeg',
+              sizeBytes: Math.min(file.size, compressedSizeBytes),
+              base64: compressedBase64,
+            });
+          } catch {
+            resolve({
+              id: `ATT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              fileName: file.name,
+              mimeType: file.type || 'image/jpeg',
+              sizeBytes: file.size,
+              base64: rawDataUrl,
+            });
+          }
+        };
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Falha ao ler o ficheiro anexo.'));
+    reader.onload = (e) => {
+      resolve({
+        id: `ATT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size,
+        base64: e.target?.result as string,
+      });
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 export interface ProcessedFile {

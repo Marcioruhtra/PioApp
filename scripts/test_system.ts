@@ -85,10 +85,18 @@ import {
   evaluateIdentityCardValidity,
   getWeeklyBirthdayMembers,
   getExpiredIdentityCardMembers,
+  getExpiringIdentityCardMembers,
 } from '../src/utils/date';
 import { INACTIVITY_TIMEOUT_MS, isSessionInactive, getRemainingInactivityMs } from '../src/utils/inactivity';
 import { buildMemberDossierData } from '../src/utils/memberDossier';
-import { getDocumentPreviewKind, dataUrlToBlob, MAX_UPLOAD_FILE_BYTES, validateUploadFileSize } from '../src/utils/fileUpload';
+import {
+  getDocumentPreviewKind,
+  dataUrlToBlob,
+  MAX_UPLOAD_FILE_BYTES,
+  MAX_MESSAGE_ATTACHMENT_BYTES,
+  validateUploadFileSize,
+  validateMessageAttachmentSize,
+} from '../src/utils/fileUpload';
 import { resolveMinuteOfficers } from '../src/utils/documentSigner';
 import {
   getActivityTypeLabel,
@@ -160,7 +168,27 @@ import {
   shouldSkipIncomingSnapshot,
   getReconnectDelayMs,
 } from '../src/services/realtimeSyncService';
-import { Member, PaymentReceipt, ExpenseRequest, ClubActivity, TrainingClass, SpecialtyHonor, DeletionRequest, UserAccount, QuotaConfig, QuotaDebtWaiver, FeeDefinition, EnrollmentScheduleConfig, MonthlyClosing, TreasuryAccount, PaymentProofReport, MusicItem, MemberTrainingProgress, ClubSettings } from '../src/types';
+import {
+  Member,
+  PaymentReceipt,
+  ExpenseRequest,
+  ClubActivity,
+  TrainingClass,
+  SpecialtyHonor,
+  DeletionRequest,
+  UserAccount,
+  QuotaConfig,
+  QuotaDebtWaiver,
+  FeeDefinition,
+  EnrollmentScheduleConfig,
+  MonthlyClosing,
+  TreasuryAccount,
+  PaymentProofReport,
+  MusicItem,
+  MemberTrainingProgress,
+  ClubSettings,
+  Message,
+} from '../src/types';
 import {
   isDirectionChatMonitor,
   getAccessibleTeamsForUser,
@@ -181,7 +209,22 @@ import {
   getModuleMedalStudySessions,
   applyBatchTrainingRequirementUpdate,
   buildMemberAttendanceHistory,
+  partitionTrainingProgress,
 } from '../src/utils/associateTrainingUtils';
+import {
+  resolveMessageRecipients,
+  buildMessageRecipientSummary,
+  isMemberMessageRecipient,
+  hasMemberConfirmedRead,
+  getMemberReadConfirmedAt,
+  computeMessageReadStats,
+} from '../src/utils/messageUtils';
+import {
+  applyBatchAssignMembersToUnit,
+  applyBatchUpdateMembersCategory,
+  applyBatchUpdateMembersDocumentationStatus,
+  applyBatchRenewMembersAnnual,
+} from '../src/utils/batchMemberUtils';
 
 function runTests() {
   console.log("=== INICIANDO BATERIA COMPLETA DE TESTES DO SISTEMA ===");
@@ -6539,6 +6582,349 @@ function runTests() {
       reconfAuto73.updatedUsers?.[0]?.deactivatedByArchive === undefined &&
       reconfManualAttempt73.success === false,
     "Reconfirmação reativa ficha e conta de login de membro arquivado automaticamente, enquanto bloqueia arquivamento manual"
+  );
+
+  // ============================================================================
+  console.log("\n[TESTE 74] Módulos e Medalhas: Separação entre Ativos/Histórico e Inscrição em Lote...");
+  // ============================================================================
+  const tpActive1: MemberTrainingProgress = {
+    id: 'TP-74-1',
+    memberId: members72[0].id,
+    type: 'classe',
+    targetId: 'CLS-01',
+    targetTitle: 'Embaixador Júnior',
+    completedRequirements: [1, 2],
+    totalRequirements: 5,
+    instructorUserId: 'U-72-LEADER-A',
+    instructorName: 'Líder Águias',
+    instructorValidated: false,
+    finalAuthorizedApproval: false,
+    updatedAt: '2026-06-01T10:00:00.000Z',
+  };
+  const tpHistoryOld: MemberTrainingProgress = {
+    id: 'TP-74-2',
+    memberId: members72[0].id,
+    type: 'classe',
+    targetId: 'CLS-00',
+    targetTitle: 'Aspirante Inicial',
+    completedRequirements: [1, 2, 3],
+    totalRequirements: 3,
+    instructorUserId: 'U-72-LEADER-A',
+    instructorName: 'Líder Águias',
+    instructorValidated: true,
+    finalAuthorizedApproval: true,
+    approvedAt: '2025-11-15T10:00:00.000Z',
+    updatedAt: '2025-11-15T10:00:00.000Z',
+  };
+  const tpHistoryNew: MemberTrainingProgress = {
+    id: 'TP-74-3',
+    memberId: members72[1].id,
+    type: 'classe',
+    targetId: 'CLS-01',
+    targetTitle: 'Embaixador Júnior',
+    completedRequirements: [1, 2, 3, 4, 5],
+    totalRequirements: 5,
+    instructorUserId: 'U-72-LEADER-B',
+    instructorName: 'Líder Leões',
+    instructorValidated: true,
+    finalAuthorizedApproval: true,
+    approvedAt: '2026-05-20T15:00:00.000Z',
+    updatedAt: '2026-05-20T15:00:00.000Z',
+  };
+  const tpSpecialtyActive: MemberTrainingProgress = {
+    id: 'TP-74-4',
+    memberId: members72[1].id,
+    type: 'especialidade',
+    targetId: 'ESP-01',
+    targetTitle: 'Primeiros Socorros',
+    completedRequirements: [1],
+    totalRequirements: 4,
+    instructorUserId: 'U-72-LEADER-B',
+    instructorName: 'Líder Leões',
+    instructorValidated: false,
+    finalAuthorizedApproval: false,
+    updatedAt: '2026-06-05T10:00:00.000Z',
+  };
+
+  const partitionedClasses74 = partitionTrainingProgress(
+    [tpActive1, tpHistoryOld, tpHistoryNew, tpSpecialtyActive],
+    'classe'
+  );
+  const partitionedAll74 = partitionTrainingProgress([
+    tpActive1,
+    tpHistoryOld,
+    tpHistoryNew,
+    tpSpecialtyActive,
+  ]);
+
+  assert(
+    partitionedClasses74.active.length === 1 &&
+      partitionedClasses74.active[0].id === 'TP-74-1' &&
+      partitionedClasses74.history.length === 2 &&
+      partitionedClasses74.history[0].id === 'TP-74-3' &&
+      partitionedClasses74.history[1].id === 'TP-74-2' &&
+      partitionedAll74.active.length === 2 &&
+      partitionedAll74.history.length === 2,
+    "partitionTrainingProgress separa corretamente registos em curso dos homologados e ordena o histórico do mais recente para o mais antigo"
+  );
+
+  // ============================================================================
+  console.log("\n[TESTE 75] Mensagens: Anexos até 3 MB, Seleção Avançada e Confirmação/Taxa de Leitura...");
+  // ============================================================================
+  assert(
+    MAX_UPLOAD_FILE_BYTES === 2 * 1024 * 1024 &&
+      MAX_MESSAGE_ATTACHMENT_BYTES === 3 * 1024 * 1024 &&
+      validateMessageAttachmentSize(3 * 1024 * 1024).valid === true &&
+      validateMessageAttachmentSize(3 * 1024 * 1024 + 1).valid === false,
+    "Anexos de mensagens aceitam até 3 MB preservando o limite padrão de 2 MB para restantes uploads"
+  );
+
+  const msgMembers75: Member[] = [
+    members72[0], // Equipa Águias, embaixador, ativo
+    members72[1], // Equipa Leões, lider, ativo
+    {
+      ...members72[0],
+      id: 'M-75-C',
+      manualNumber: 'ASP-753',
+      fullName: 'Carlos Aspirante',
+      email: 'carlos75@club.ao',
+      category: 'aspirante',
+      unitOrTeam: 'Equipa Águias',
+      status: 'ativo',
+    },
+    {
+      ...members72[0],
+      id: 'M-75-INACT',
+      manualNumber: 'EMB-754',
+      fullName: 'Pedro Inativo',
+      email: 'pedro75@club.ao',
+      category: 'embaixador',
+      unitOrTeam: 'Equipa Águias',
+      status: 'inativo',
+    },
+    {
+      ...members72[0],
+      id: 'M-75-ARCH',
+      manualNumber: 'EMB-755',
+      fullName: 'Rita Arquivada',
+      email: 'rita75@club.ao',
+      category: 'embaixador',
+      unitOrTeam: 'Equipa Águias',
+      status: 'arquivado',
+    },
+  ];
+
+  // Seleção Avançada ('custom'): união de Equipa Leões + categoria 'aspirante' + membro M-75-A1 sem duplicar
+  const customRecipients75 = resolveMessageRecipients(
+    {
+      recipientType: 'custom',
+      recipientIds: [members72[0].id, members72[1].id],
+      recipientUnitNames: ['Equipa Leões'],
+      recipientCategories: ['aspirante'],
+      targetStatusFilter: 'ativo',
+    },
+    msgMembers75
+  );
+  const customSummary75 = buildMessageRecipientSummary(
+    {
+      recipientType: 'custom',
+      recipientIds: [members72[0].id, members72[1].id],
+      recipientUnitNames: ['Equipa Leões'],
+      recipientCategories: ['aspirante'],
+      targetStatusFilter: 'ativo',
+    },
+    customRecipients75
+  );
+
+  assert(
+    customRecipients75.length === 3 &&
+      customRecipients75.some((m) => m.id === members72[0].id) &&
+      customRecipients75.some((m) => m.id === members72[1].id) &&
+      customRecipients75.some((m) => m.id === 'M-75-C') &&
+      !customRecipients75.some((m) => m.id === 'M-75-INACT') &&
+      !customRecipients75.some((m) => m.id === 'M-75-ARCH') &&
+      customSummary75.includes('3 dest.'),
+    "Seleção Avançada de destinatários une equipas, categorias e membros selecionados sem duplicados e respeita filtro de estado"
+  );
+
+  const testMsg75: Message = {
+    id: 'MSG-75-1',
+    senderId: 'U-72-SEC',
+    senderName: 'Secretário',
+    recipientType: 'custom',
+    recipientId: members72[0].id,
+    recipientIds: [members72[0].id],
+    recipientUnitNames: ['Equipa Leões'],
+    recipientCategories: ['aspirante'],
+    targetStatusFilter: 'ativo',
+    resolvedRecipientMemberIds: customRecipients75.map((m) => m.id),
+    recipientSummaryLabel: customSummary75,
+    subject: 'Convocatória Oficial',
+    content: 'Reunião extraordinária sábado.',
+    createdAt: '2026-06-10T09:00:00.000Z',
+    read: false,
+    requireReadConfirmation: true,
+    readBy: [members72[0].id, 'M-75-C'],
+    readReceipts: {
+      [members72[0].id]: '2026-06-10T10:15:00.000Z',
+      'M-75-C': '2026-06-10T11:30:00.000Z',
+    },
+    attachments: [
+      {
+        id: 'ATT-75-1',
+        fileName: 'convocatoria.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 2500000,
+        base64: 'data:application/pdf;base64,JVBERi0xLjQK',
+      },
+    ],
+  };
+
+  const readStats75 = computeMessageReadStats(testMsg75, msgMembers75);
+  assert(
+    isMemberMessageRecipient(testMsg75, members72[1]) === true &&
+      isMemberMessageRecipient(testMsg75, msgMembers75[3]) === false &&
+      hasMemberConfirmedRead(testMsg75, members72[0].id) === true &&
+      hasMemberConfirmedRead(testMsg75, members72[1].id) === false &&
+      getMemberReadConfirmedAt(testMsg75, 'M-75-C') === '2026-06-10T11:30:00.000Z' &&
+      readStats75.totalRecipients === 3 &&
+      readStats75.readCount === 2 &&
+      readStats75.unreadCount === 1 &&
+      readStats75.readRatePct === 67 &&
+      readStats75.unreadMembers[0].id === members72[1].id,
+    "Confirmação e Taxa de Leitura calculam leituras confirmadas, pendentes, datas e percentagem de leitura corretamente"
+  );
+
+  // ============================================================================
+  console.log("\n[TESTE 76] Gestão de Membros: Alerta de B.I. a Expirar (30 dias) e Ações em Lote...");
+  // ============================================================================
+  const refDate76 = new Date(2026, 5, 1, 12, 0, 0); // 2026-06-01
+  const biMembers76: Member[] = [
+    {
+      ...members72[0],
+      id: 'M-76-EXPIRING-10',
+      fullName: 'A Expirar 10 Dias',
+      identityCardExpiryDate: '2026-06-11',
+      status: 'ativo',
+    },
+    {
+      ...members72[0],
+      id: 'M-76-EXPIRING-30',
+      fullName: 'A Expirar 30 Dias',
+      identityCardExpiryDate: '2026-07-01',
+      status: 'inativo',
+    },
+    {
+      ...members72[0],
+      id: 'M-76-SAFE-45',
+      fullName: 'Válido 45 Dias',
+      identityCardExpiryDate: '2026-07-16',
+      status: 'ativo',
+    },
+    {
+      ...members72[0],
+      id: 'M-76-EXPIRED',
+      fullName: 'Já Expirado',
+      identityCardExpiryDate: '2026-05-20',
+      status: 'ativo',
+    },
+    {
+      ...members72[0],
+      id: 'M-76-ARCH-EXPIRING',
+      fullName: 'Arquivado Expirando',
+      identityCardExpiryDate: '2026-06-05',
+      status: 'arquivado',
+    },
+  ];
+
+  const expiringList76 = getExpiringIdentityCardMembers(biMembers76, refDate76, 30);
+  const expiredList76 = getExpiredIdentityCardMembers(biMembers76, refDate76);
+
+  assert(
+    expiringList76.length === 2 &&
+      expiringList76[0].member.id === 'M-76-EXPIRING-10' &&
+      expiringList76[1].member.id === 'M-76-EXPIRING-30' &&
+      expiredList76.length === 1 &&
+      expiredList76[0].member.id === 'M-76-EXPIRED',
+    "getExpiringIdentityCardMembers deteta B.I. a expirar nos próximos 30 dias ordenados pelo mais urgente e exclui expirados/arquivados"
+  );
+
+  const dirLinkedMember76: Member = {
+    ...members72[1],
+    id: 'M-76-DIR',
+    manualNumber: 'DIR-76',
+    fullName: 'Membro da Direção',
+    email: 'dir@club.ao',
+    unitOrTeam: undefined,
+    annualRenewalYear: 2025,
+    status: 'ativo',
+  };
+  const regularMember76A: Member = {
+    ...members72[0],
+    id: 'M-76-A',
+    manualNumber: 'EMB-76A',
+    fullName: 'Membro A Lote',
+    email: 'memA76@club.ao',
+    unitOrTeam: 'Equipa Águias',
+    category: 'aspirante',
+    annualRenewalYear: 2025,
+    status: 'ativo',
+  };
+  const regularMember76B: Member = {
+    ...members72[0],
+    id: 'M-76-B',
+    manualNumber: 'EMB-76B',
+    fullName: 'Membro B Lote',
+    email: 'memB76@club.ao',
+    unitOrTeam: 'Equipa Leões',
+    category: 'embaixador',
+    annualRenewalYear: 2026,
+    status: 'inativo',
+  };
+
+  const batchUnitRes76 = applyBatchAssignMembersToUnit(
+    [dirLinkedMember76, regularMember76A, regularMember76B],
+    [userDirector72],
+    ['M-76-DIR', 'M-76-A', 'M-76-B'],
+    'Equipa Leões',
+    '2026-06-01T12:00:00.000Z'
+  );
+  const batchCatRes76 = applyBatchUpdateMembersCategory(
+    batchUnitRes76.updatedMembers,
+    ['M-76-A', 'M-76-B'],
+    'lider',
+    '2026-06-01T12:05:00.000Z'
+  );
+  const batchDocRes76 = applyBatchUpdateMembersDocumentationStatus(
+    batchCatRes76.updatedMembers,
+    ['M-76-A', 'M-76-B'],
+    'falta_documento',
+    'Falta cópia do B.I.',
+    { name: 'Secretário', role: 'secretario' },
+    '2026-06-01T12:10:00.000Z'
+  );
+  const batchRenewRes76 = applyBatchRenewMembersAnnual(
+    batchDocRes76.updatedMembers,
+    ['M-76-DIR', 'M-76-A', 'M-76-B'],
+    2026,
+    '2026-06-01T12:15:00.000Z'
+  );
+
+  assert(
+    batchUnitRes76.updatedCount === 1 &&
+      batchUnitRes76.skippedCount === 2 &&
+      batchUnitRes76.updatedMembers.find((m) => m.id === 'M-76-DIR')?.unitOrTeam === undefined &&
+      batchUnitRes76.updatedMembers.find((m) => m.id === 'M-76-A')?.unitOrTeam === 'Equipa Leões' &&
+      batchCatRes76.updatedCount === 2 &&
+      batchCatRes76.updatedMembers.find((m) => m.id === 'M-76-A')?.category === 'lider' &&
+      batchDocRes76.updatedCount === 2 &&
+      batchDocRes76.updatedMembers.find((m) => m.id === 'M-76-B')?.documentationStatus === 'falta_documento' &&
+      batchDocRes76.updatedMembers.find((m) => m.id === 'M-76-B')?.missingDocumentsNote === 'Falta cópia do B.I.' &&
+      batchRenewRes76.updatedCount === 2 &&
+      batchRenewRes76.skippedCount === 1 &&
+      batchRenewRes76.updatedMembers.find((m) => m.id === 'M-76-A')?.annualRenewalYear === 2026 &&
+      batchRenewRes76.updatedMembers.find((m) => m.id === 'M-76-B')?.annualRenewalYear === 2026,
+    "Ações em lote em Gestão de Membros respeitam proteção da Direção, atualizam categoria/documentação e renovam apenas elegíveis"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

@@ -351,3 +351,36 @@ export function getExpiredIdentityCardMembers<
   });
 }
 
+/**
+ * Retorna os membros (não arquivados nem transferidos) cujo Bilhete de Identidade (B.I.)
+ * expira dentro dos próximos N dias (predefinição: 30 dias).
+ */
+export function getExpiringIdentityCardMembers<
+  T extends { identityCardExpiryDate?: string; fullName: string; status?: string }
+>(
+  members: T[],
+  referenceDate: Date = new Date(),
+  withinDays: number = 30
+): Array<{ member: T; validity: IdentityCardValidityResult }> {
+  const expiring: Array<{ member: T; validity: IdentityCardValidityResult }> = [];
+  for (const member of members || []) {
+    if (!member) continue;
+    if (member.status === 'arquivado' || member.status === 'transferido') continue;
+    const validity = evaluateIdentityCardValidity(member.identityCardExpiryDate, referenceDate);
+    if (
+      !validity.isExpired &&
+      validity.daysRemaining !== null &&
+      validity.daysRemaining >= 0 &&
+      validity.daysRemaining <= withinDays
+    ) {
+      expiring.push({ member, validity });
+    }
+  }
+  return expiring.sort((a, b) => {
+    const da = a.validity.daysRemaining ?? 0;
+    const db = b.validity.daysRemaining ?? 0;
+    if (da !== db) return da - db; // Mais próximo de expirar primeiro
+    return String(a.member.fullName || '').localeCompare(String(b.member.fullName || ''), 'pt');
+  });
+}
+

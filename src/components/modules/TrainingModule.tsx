@@ -17,12 +17,18 @@ import {
   PlusCircle,
   Check,
   Sparkles,
+  Users,
+  Search,
+  History,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { MemberTrainingProgress, TrainingClass, SpecialtyHonor } from '../../types';
 import { formatDateAO } from '../../utils/date';
 import { Modal } from '../common/Modal';
-import { resolveCatalogRequirementsForProgress } from '../../utils/associateTrainingUtils';
+import {
+  partitionTrainingProgress,
+  resolveCatalogRequirementsForProgress,
+} from '../../utils/associateTrainingUtils';
 import { getMemberTeamLabel } from '../../services/accountSyncService';
 
 
@@ -43,6 +49,7 @@ export const TrainingModule: React.FC = () => {
     currentUser,
     updateTrainingProgress,
     createTrainingProgress,
+    batchEnrollTrainingProgress,
     batchUpdateTrainingRequirements,
     approveFinalTraining,
     revokeTrainingApproval,
@@ -77,8 +84,21 @@ export const TrainingModule: React.FC = () => {
     currentUser.role === 'instrutor';
 
   const [activeTab, setActiveTab] = useState<'classes' | 'specialties' | 'manage_catalog'>('classes');
+  const [progressStageFilter, setProgressStageFilter] = useState<'ativos' | 'historico'>('ativos');
+  const [progressSearch, setProgressSearch] = useState('');
   const [selectedProgressId, setSelectedProgressId] = useState<string>('');
   const [isEnrollModalOpen, setIsEnrollModalOpen] = useState(false);
+
+  // --- MODAL: INSCRIÇÃO EM LOTE POR EQUIPA OU SELEÇÃO ---
+  const [isBatchEnrollModalOpen, setIsBatchEnrollModalOpen] = useState(false);
+  const [batchEnrollType, setBatchEnrollType] = useState<'classe' | 'especialidade'>('classe');
+  const [batchEnrollTargetId, setBatchEnrollTargetId] = useState<string>('');
+  const [batchEnrollScope, setBatchEnrollScope] = useState<'unit' | 'manual'>('unit');
+  const [batchEnrollUnitName, setBatchEnrollUnitName] = useState<string>('');
+  const [batchEnrollTeamFilter, setBatchEnrollTeamFilter] = useState<string>('todas');
+  const [batchEnrollSearch, setBatchEnrollSearch] = useState<string>('');
+  const [batchEnrollSelectedIds, setBatchEnrollSelectedIds] = useState<string[]>([]);
+  const [batchEnrollInstructorId, setBatchEnrollInstructorId] = useState<string>('');
 
   // --- MODAL: CHAMADA CURRICULAR / CONCLUSÃO EM LOTE ---
   const [isBatchReqModalOpen, setIsBatchReqModalOpen] = useState(false);
@@ -380,10 +400,139 @@ export const TrainingModule: React.FC = () => {
     setDeleteTarget({ type: 'especialidade', id, title });
   };
 
-  const activeList = state.trainingProgress.filter(
-    (p) => p.type === (activeTab === 'classes' ? 'classe' : 'especialidade')
+  const { active: activeStageList, history: historyStageList } = partitionTrainingProgress(
+    state.trainingProgress,
+    activeTab === 'classes' ? 'classe' : 'especialidade'
   );
+  const stageBaseList = progressStageFilter === 'ativos' ? activeStageList : historyStageList;
+  const activeList = stageBaseList.filter((item) => {
+    const q = progressSearch.trim().toLowerCase();
+    if (!q) return true;
+    const member = state.members.find((m) => m.id === item.memberId);
+    return (
+      (member?.fullName || '').toLowerCase().includes(q) ||
+      (member?.manualNumber || '').toLowerCase().includes(q) ||
+      item.targetTitle.toLowerCase().includes(q)
+    );
+  });
   const currentItem = activeList.find((p) => p.id === selectedProgressId) || activeList[0] || null;
+
+  const eligibleInstructors = state.users.filter(
+    (u) =>
+      u.active &&
+      u.role !== 'admin_tecnico' &&
+      (u.role === 'instrutor' || u.role === 'diretor' || u.role === 'diretor_associado')
+  );
+
+  const openBatchEnrollModal = () => {
+    const initialType: 'classe' | 'especialidade' =
+      activeTab === 'specialties' ? 'especialidade' : 'classe';
+    const firstTarget =
+      initialType === 'classe' ? state.classes[0]?.id || '' : state.specialties[0]?.id || '';
+    const firstUnit = state.settings.units[0]?.name || '';
+    const defaultInstr =
+      eligibleInstructors.find((u) => u.id === currentUser.id)?.id ||
+      eligibleInstructors[0]?.id ||
+      '';
+
+    setBatchEnrollType(initialType);
+    setBatchEnrollTargetId(firstTarget);
+    setBatchEnrollScope(firstUnit ? 'unit' : 'manual');
+    setBatchEnrollUnitName(firstUnit);
+    setBatchEnrollTeamFilter('todas');
+    setBatchEnrollSearch('');
+    setBatchEnrollSelectedIds([]);
+    setBatchEnrollInstructorId(defaultInstr);
+    setIsBatchEnrollModalOpen(true);
+  };
+
+  const batchEnrollCatalogItems = batchEnrollType === 'classe' ? state.classes : state.specialties;
+  const selectedBatchEnrollItem = batchEnrollCatalogItems.find(
+    (item) => item.id === batchEnrollTargetId || item.code === batchEnrollTargetId
+  );
+
+  const alreadyEnrolledInBatchTargetIds = new Set(
+    state.trainingProgress
+      .filter(
+        (tp) =>
+          tp.type === batchEnrollType &&
+          Boolean(batchEnrollTargetId) &&
+          (tp.targetId === batchEnrollTargetId ||
+            (selectedBatchEnrollItem &&
+              (tp.targetId === selectedBatchEnrollItem.code ||
+                tp.targetTitle.trim().toLowerCase() ===
+                  selectedBatchEnrollItem.title.trim().toLowerCase())))
+      )
+      .map((tp) => tp.memberId)
+  );
+
+  const activeClubMembers = state.members.filter((m) => m.status === 'ativo');
+
+  const batchEnrollTeamMembers = activeClubMembers.filter(
+    (m) => Boolean(batchEnrollUnitName) && (m.unitOrTeam || '') === batchEnrollUnitName
+  );
+
+  const batchEnrollManualCandidates = activeClubMembers.filter((m) => {
+    if (batchEnrollTeamFilter !== 'todas' && (m.unitOrTeam || '') !== batchEnrollTeamFilter) {
+      return false;
+    }
+    const q = batchEnrollSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      m.fullName.toLowerCase().includes(q) ||
+      m.manualNumber.toLowerCase().includes(q) ||
+      getMemberTeamLabel(m, state.users).toLowerCase().includes(q)
+    );
+  });
+
+  const resolvedBatchEnrollMemberIds =
+    batchEnrollScope === 'unit'
+      ? batchEnrollTeamMembers
+          .filter((m) => !alreadyEnrolledInBatchTargetIds.has(m.id))
+          .map((m) => m.id)
+      : batchEnrollSelectedIds.filter((id) => !alreadyEnrolledInBatchTargetIds.has(id));
+
+  const handleBatchEnrollSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBatchEnrollItem) {
+      showFeedback('error', 'Selecione um módulo ou medalha do catálogo.');
+      return;
+    }
+    if (resolvedBatchEnrollMemberIds.length === 0) {
+      showFeedback('error', 'Não há membros elegíveis (ou ainda não inscritos) para matricular.');
+      return;
+    }
+
+    const totalReqs =
+      selectedBatchEnrollItem.requirements?.length ||
+      selectedBatchEnrollItem.requirementsCount ||
+      (batchEnrollType === 'classe' ? 8 : 6);
+    const chosenInstructor = state.users.find((u) => u.id === batchEnrollInstructorId);
+
+    const res = batchEnrollTrainingProgress({
+      memberIds: resolvedBatchEnrollMemberIds,
+      type: batchEnrollType,
+      targetId: selectedBatchEnrollItem.id,
+      targetTitle: selectedBatchEnrollItem.title,
+      totalRequirements: totalReqs,
+      instructorUserId: chosenInstructor?.id || (currentUser.role !== 'admin_tecnico' ? currentUser.id : undefined),
+      instructorName: chosenInstructor?.name || (currentUser.role !== 'admin_tecnico' ? currentUser.name : 'Instrução do Clube'),
+    });
+
+    if (res.success) {
+      setIsBatchEnrollModalOpen(false);
+      setActiveTab(batchEnrollType === 'classe' ? 'classes' : 'specialties');
+      setProgressStageFilter('ativos');
+      showFeedback(
+        'success',
+        `Inscrição em lote concluída em "${selectedBatchEnrollItem.title}": ${res.createdCount} membro(s) inscrito(s)${
+          res.skippedCount ? ` (${res.skippedCount} já matriculado(s))` : ''
+        }.`
+      );
+    } else {
+      showFeedback('error', res.error || 'Erro ao efetuar inscrição em lote.');
+    }
+  };
 
   const openBatchReqModal = () => {
     const initialType: 'classe' | 'especialidade' =
@@ -571,13 +720,25 @@ export const TrainingModule: React.FC = () => {
           )}
 
           {can('training', 'CREATE') && (
-            <button
-              onClick={() => setIsEnrollModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Inscrever Membro</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={openBatchEnrollModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title="Inscrever toda uma equipa ou vários membros de uma só vez"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Inscrição em Lote</span>
+              </button>
+
+              <button
+                onClick={() => setIsEnrollModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Inscrever Membro</span>
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -835,58 +996,110 @@ export const TrainingModule: React.FC = () => {
       ) : activeTab !== 'manage_catalog' ? (
         /* Grid Principal de Progresso */
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Coluna da Esquerda: Lista de Membros e Progresso */}
+          {/* Coluna da Esquerda: Separação Ativos vs Histórico */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden h-fit">
-            <div className="px-5 py-3 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                Registos de Formação ({activeList.length})
-              </h3>
-              {canManageTrainingCatalog && (
+            <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  {progressStageFilter === 'ativos'
+                    ? `Em Formação (${activeStageList.length})`
+                    : `Histórico Homologado (${historyStageList.length})`}
+                </h3>
+                {canManageTrainingCatalog && (
+                  <button
+                    onClick={() => setActiveTab('manage_catalog')}
+                    className="text-[11px] font-semibold text-blue-900 hover:underline flex items-center gap-1 whitespace-nowrap shrink-0"
+                    title="Configurar nomes e requisitos"
+                  >
+                    <Settings className="w-3 h-3" />
+                    <span>Gerir Catálogo</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Segmentação Ativos vs Histórico */}
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-200/70 rounded-lg text-[11px]">
                 <button
-                  onClick={() => setActiveTab('manage_catalog')}
-                  className="text-[11px] font-semibold text-blue-900 hover:underline flex items-center gap-1"
-                  title="Configurar nomes e requisitos"
+                  type="button"
+                  onClick={() => {
+                    setProgressStageFilter('ativos');
+                    setSelectedProgressId('');
+                  }}
+                  className={`px-2.5 py-1.5 rounded-md font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                    progressStageFilter === 'ativos'
+                      ? 'bg-white text-blue-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  <Settings className="w-3 h-3" />
-                  <span>Gerir Catálogo</span>
+                  <Clock className="w-3 h-3 shrink-0" />
+                  <span className="tabular-nums">Ativos ({activeStageList.length})</span>
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProgressStageFilter('historico');
+                    setSelectedProgressId('');
+                  }}
+                  className={`px-2.5 py-1.5 rounded-md font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                    progressStageFilter === 'historico'
+                      ? 'bg-white text-emerald-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <History className="w-3 h-3 shrink-0" />
+                  <span className="tabular-nums">Histórico ({historyStageList.length})</span>
+                </button>
+              </div>
+
+              {/* Pesquisa rápida */}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={progressSearch}
+                  onChange={(e) => setProgressSearch(e.target.value)}
+                  placeholder="Filtrar por membro ou título..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-900"
+                />
+              </div>
             </div>
 
             <div className="divide-y divide-slate-100 max-h-[500px] overflow-y-auto">
               {activeList.map((item) => {
                 const member = state.members.find((m) => m.id === item.memberId);
-                const pct = Math.round((item.completedRequirements.length / item.totalRequirements) * 100);
+                const totalReqs = item.totalRequirements > 0 ? item.totalRequirements : 1;
+                const pct = Math.min(100, Math.round((item.completedRequirements.length / totalReqs) * 100));
+                const isSelected = currentItem?.id === item.id;
 
                 return (
                   <button
                     key={item.id}
                     onClick={() => setSelectedProgressId(item.id)}
-                    className={`w-full text-left p-4 transition-colors flex items-start justify-between ${
-                      currentItem?.id === item.id
-                        ? 'bg-blue-50/70 border-l-4 border-blue-900'
+                    className={`w-full text-left p-4 transition-colors flex items-start justify-between cursor-pointer ${
+                      isSelected
+                        ? 'bg-blue-50/80 ring-1 ring-inset ring-blue-200'
                         : 'hover:bg-slate-50'
                     }`}
                   >
-                    <div>
-                      <h4 className="text-xs font-bold text-slate-900">
+                    <div className="min-w-0 flex-1 pr-2">
+                      <h4 className="text-xs font-bold text-slate-900 truncate">
                         {member?.fullName || item.memberId}
                       </h4>
-                      <p className="text-[11px] text-blue-900 font-semibold mt-0.5">
+                      <p className="text-[11px] text-blue-900 font-semibold mt-0.5 truncate">
                         {item.targetTitle}
                       </p>
-                      <div className="text-[10px] text-slate-500 mt-1 flex items-center gap-2">
+                      <div className="text-[10px] text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap tabular-nums">
                         <span>{pct}% concluído</span>
-                        <span>·</span>
-                        <span
-                          className={
-                            item.finalAuthorizedApproval
-                              ? 'text-emerald-700 font-bold'
-                              : 'text-amber-700 font-medium'
-                          }
-                        >
-                          {item.finalAuthorizedApproval ? 'Investidura Aprovada' : 'Em Curso'}
-                        </span>
+                        <span aria-hidden="true">·</span>
+                        {item.finalAuthorizedApproval ? (
+                          <span className="text-emerald-700 font-bold">
+                            Homologado{item.approvedAt ? ` · ${formatDateAO(item.approvedAt)}` : ''}
+                          </span>
+                        ) : pct >= 100 ? (
+                          <span className="text-blue-800 font-semibold">Pronto p/ Validação</span>
+                        ) : (
+                          <span className="text-amber-700 font-medium">Em Curso</span>
+                        )}
                       </div>
                     </div>
                     <ChevronRight className="w-4 h-4 text-slate-400 mt-1 shrink-0" />
@@ -895,8 +1108,17 @@ export const TrainingModule: React.FC = () => {
               })}
 
               {activeList.length === 0 && (
-                <div className="p-6 text-center text-xs text-slate-500">
-                  Nenhum membro inscrito nesta categoria ainda.
+                <div className="p-6 text-center text-xs text-slate-500 space-y-1">
+                  <p className="font-semibold text-slate-700">
+                    {progressStageFilter === 'ativos'
+                      ? 'Nenhum registo ativo em curso.'
+                      : 'Nenhum registo concluído no histórico.'}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    {progressStageFilter === 'ativos'
+                      ? 'Inscreva membros individualmente ou em lote para iniciar o acompanhamento.'
+                      : 'As investiduras autorizadas pela Direção aparecem automaticamente aqui.'}
+                  </p>
                 </div>
               )}
             </div>
@@ -2040,6 +2262,295 @@ export const TrainingModule: React.FC = () => {
                 className="px-4 py-2 font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs cursor-pointer"
               >
                 {batchReqAction === 'complete' ? 'Confirmar Conclusão em Lote' : 'Reabrir em Lote'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      {/* MODAL: Inscrição em Lote por Equipa ou por Seleção */}
+      <Modal
+        isOpen={isBatchEnrollModalOpen}
+        onClose={() => setIsBatchEnrollModalOpen(false)}
+        title="Inscrição em Lote — Módulos e Medalhas"
+        description="Matricule toda uma equipa ou selecione vários membros de uma só vez sem duplicar registos já existentes."
+        maxWidth="2xl"
+      >
+        <form onSubmit={handleBatchEnrollSubmit} className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Tipo Curricular</label>
+              <select
+                value={batchEnrollType}
+                onChange={(e) => {
+                  const nextType = e.target.value as 'classe' | 'especialidade';
+                  const firstId =
+                    nextType === 'classe' ? state.classes[0]?.id || '' : state.specialties[0]?.id || '';
+                  setBatchEnrollType(nextType);
+                  setBatchEnrollTargetId(firstId);
+                  setBatchEnrollSelectedIds([]);
+                }}
+                className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="classe">Módulo Oficial</option>
+                <option value="especialidade">Medalha</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                {batchEnrollType === 'classe' ? 'Selecionar Módulo *' : 'Selecionar Medalha *'}
+              </label>
+              <select
+                value={batchEnrollTargetId}
+                onChange={(e) => {
+                  setBatchEnrollTargetId(e.target.value);
+                  setBatchEnrollSelectedIds([]);
+                }}
+                className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                required
+              >
+                {batchEnrollCatalogItems.length === 0 ? (
+                  <option value="">Sem itens disponíveis</option>
+                ) : (
+                  batchEnrollCatalogItems.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.title} ({item.requirements?.length || item.requirementsCount} reqs)
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Instrutor Responsável</label>
+              <select
+                value={batchEnrollInstructorId}
+                onChange={(e) => setBatchEnrollInstructorId(e.target.value)}
+                className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="">Instrutor padrão ({currentUser.role === 'admin_tecnico' ? 'Instrução do Clube' : currentUser.name})</option>
+                {eligibleInstructors.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Modo de Seleção: Por Equipa vs Seleção Múltipla */}
+          <div className="space-y-2">
+            <label className="block font-semibold text-slate-700">Modo de Seleção</label>
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setBatchEnrollScope('unit')}
+                className={`px-3 py-2 rounded-md font-semibold transition-colors cursor-pointer ${
+                  batchEnrollScope === 'unit'
+                    ? 'bg-white text-blue-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Por Equipa Completa
+              </button>
+              <button
+                type="button"
+                onClick={() => setBatchEnrollScope('manual')}
+                className={`px-3 py-2 rounded-md font-semibold transition-colors cursor-pointer ${
+                  batchEnrollScope === 'manual'
+                    ? 'bg-white text-blue-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Por Seleção Múltipla
+              </button>
+            </div>
+          </div>
+
+          {batchEnrollScope === 'unit' ? (
+            <div className="space-y-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Equipa *</label>
+                <select
+                  value={batchEnrollUnitName}
+                  onChange={(e) => setBatchEnrollUnitName(e.target.value)}
+                  className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="">-- Selecione a equipa --</option>
+                  {state.settings.units.map((u) => (
+                    <option key={u.id} value={u.name}>
+                      {u.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="border border-slate-200 rounded-lg max-h-56 overflow-y-auto divide-y divide-slate-100">
+                {!batchEnrollUnitName ? (
+                  <div className="p-5 text-center text-slate-500">
+                    Selecione uma equipa acima para pré-visualizar os membros ativos elegíveis.
+                  </div>
+                ) : batchEnrollTeamMembers.length === 0 ? (
+                  <div className="p-5 text-center text-slate-500">
+                    Esta equipa não possui membros ativos registados neste momento.
+                  </div>
+                ) : (
+                  batchEnrollTeamMembers.map((m) => {
+                    const isEnrolled = alreadyEnrolledInBatchTargetIds.has(m.id);
+                    return (
+                      <div
+                        key={m.id}
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 truncate">{m.fullName}</p>
+                          <p className="text-[11px] text-slate-500 font-mono">
+                            Nº {m.manualNumber} · {m.category}
+                          </p>
+                        </div>
+                        <span
+                          className={`text-[11px] font-semibold shrink-0 ${
+                            isEnrolled ? 'text-slate-400' : 'text-emerald-700'
+                          }`}
+                        >
+                          {isEnrolled ? 'Já inscrito (ignorado)' : 'Será inscrito'}
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 flex-1">
+                  <div className="relative flex-1 min-w-[160px]">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={batchEnrollSearch}
+                      onChange={(e) => setBatchEnrollSearch(e.target.value)}
+                      placeholder="Pesquisar membro..."
+                      className="w-full pl-8 pr-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                    />
+                  </div>
+                  <select
+                    value={batchEnrollTeamFilter}
+                    onChange={(e) => setBatchEnrollTeamFilter(e.target.value)}
+                    className="px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white text-slate-700"
+                  >
+                    <option value="todas">Todas as equipas</option>
+                    {state.settings.units.map((u) => (
+                      <option key={u.id} value={u.name}>
+                        {u.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const availableIds = batchEnrollManualCandidates
+                        .filter((m) => !alreadyEnrolledInBatchTargetIds.has(m.id))
+                        .map((m) => m.id);
+                      setBatchEnrollSelectedIds((prev) =>
+                        Array.from(new Set([...prev, ...availableIds]))
+                      );
+                    }}
+                    className="px-2.5 py-1 font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded border border-blue-200 cursor-pointer"
+                  >
+                    Selecionar Filtrados
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBatchEnrollSelectedIds([])}
+                    className="px-2.5 py-1 font-semibold text-slate-600 bg-white hover:bg-slate-100 rounded border border-slate-200 cursor-pointer"
+                  >
+                    Limpar
+                  </button>
+                </div>
+              </div>
+
+              <div className="border border-slate-200 rounded-lg max-h-56 overflow-y-auto divide-y divide-slate-100">
+                {batchEnrollManualCandidates.length === 0 ? (
+                  <div className="p-5 text-center text-slate-500">
+                    Nenhum membro ativo corresponde aos filtros aplicados.
+                  </div>
+                ) : (
+                  batchEnrollManualCandidates.map((m) => {
+                    const isEnrolled = alreadyEnrolledInBatchTargetIds.has(m.id);
+                    const checked = !isEnrolled && batchEnrollSelectedIds.includes(m.id);
+                    return (
+                      <label
+                        key={m.id}
+                        className={`px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                          isEnrolled
+                            ? 'bg-slate-50/70 opacity-60 cursor-not-allowed'
+                            : checked
+                            ? 'bg-blue-50/60 cursor-pointer'
+                            : 'hover:bg-slate-50 cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            disabled={isEnrolled}
+                            checked={checked}
+                            onChange={() => {
+                              if (isEnrolled) return;
+                              setBatchEnrollSelectedIds((prev) =>
+                                prev.includes(m.id)
+                                  ? prev.filter((id) => id !== m.id)
+                                  : [...prev, m.id]
+                              );
+                            }}
+                            className="rounded border-slate-300 text-blue-900 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">{m.fullName}</p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              Nº {m.manualNumber} · {getMemberTeamLabel(m, state.users)} · {m.category}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span
+                          className={`text-[11px] font-semibold shrink-0 ${
+                            isEnrolled ? 'text-slate-500' : 'text-blue-900'
+                          }`}
+                        >
+                          {isEnrolled ? 'Já inscrito' : checked ? 'Selecionado' : 'Disponível'}
+                        </span>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
+            <span className="text-[11px] text-slate-600 font-medium tabular-nums">
+              <strong>{resolvedBatchEnrollMemberIds.length}</strong> membro(s) pronto(s) para inscrição
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsBatchEnrollModalOpen(false)}
+                className="px-3.5 py-2 text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={resolvedBatchEnrollMemberIds.length === 0 || !selectedBatchEnrollItem}
+                className="px-4 py-2 font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs cursor-pointer"
+              >
+                Confirmar Inscrição em Lote
               </button>
             </div>
           </div>
