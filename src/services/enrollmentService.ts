@@ -1282,6 +1282,16 @@ export interface MemberReconfirmationInput {
   }>;
 }
 
+export const AUTO_ARCHIVE_NO_RECONFIRMATION_REASON =
+  'Não efetuou a reconfirmação obrigatória de dados no período estipulado';
+
+export function isAutoArchivedForNonReconfirmation(
+  member?: Pick<Member, 'status' | 'archiveReason'> | null
+): boolean {
+  if (!member || member.status !== 'arquivado') return false;
+  return String(member.archiveReason || '').trim() === AUTO_ARCHIVE_NO_RECONFIRMATION_REASON;
+}
+
 export function findMemberForReconfirmation(
   members: Member[],
   identityCardOrManualNumber: string,
@@ -1316,7 +1326,7 @@ export function findMemberForReconfirmation(
     };
   }
 
-  if (matched.status === 'arquivado') {
+  if (matched.status === 'arquivado' && !isAutoArchivedForNonReconfirmation(matched)) {
     return {
       found: false,
       archived: true,
@@ -1350,10 +1360,11 @@ export function applyMemberReconfirmation(params: {
   const { member, existingMembers, data, periodId, users } = params;
   const nowISO = params.nowISO || getNowISOString();
 
-  if (!member || member.status === 'arquivado' || member.status === 'transferido') {
+  const isAutoArchived = isAutoArchivedForNonReconfirmation(member);
+  if (!member || member.status === 'transferido' || (member.status === 'arquivado' && !isAutoArchived)) {
     return {
       success: false,
-      error: 'Apenas membros registados ativos ou inativos não arquivados podem realizar reconfirmação.',
+      error: 'Apenas membros registados ativos, inativos ou arquivados automaticamente por falta de reconfirmação podem realizar reconfirmação.',
     };
   }
 
@@ -1484,6 +1495,8 @@ export function applyMemberReconfirmation(params: {
     photoUrl: nextPhotoUrl,
     attachedDocuments: mergedAttachments,
     status: 'ativo',
+    archiveReason: undefined,
+    archivedAt: undefined,
     annualRenewalYear: Math.max(member.annualRenewalYear || 0, Number.isFinite(currentYear) ? currentYear : 2026),
     lastReconfirmedPeriodId: periodId || member.lastReconfirmedPeriodId,
     lastReconfirmedAt: nowISO,
@@ -1615,11 +1628,10 @@ export function finalizeEndedEnrollmentPeriod(params: {
     return {
       ...m,
       status: 'arquivado' as const,
-      archiveReason: 'Não efetuou a reconfirmação obrigatória de dados no período estipulado',
+      archiveReason: AUTO_ARCHIVE_NO_RECONFIRMATION_REASON,
       archivedAt: nowISO,
       updatedAt: nowISO,
     };
-    return m;
   });
 
   const summary = {
@@ -1741,7 +1753,7 @@ export function getPendingReconfirmationMembers(
   return (members || [])
     .filter(
       (m) =>
-        (m.status === 'ativo' || m.status === 'inativo') &&
+        (m.status === 'ativo' || m.status === 'inativo' || isAutoArchivedForNonReconfirmation(m)) &&
         m.lastReconfirmedPeriodId !== periodId &&
         m.enrolledPeriodId !== periodId
     )
@@ -1844,7 +1856,7 @@ export function getNonReconfirmedMembersForExport(
       if (
         isPeriodFinalized &&
         m.status === 'arquivado' &&
-        m.archiveReason === 'Não efetuou a reconfirmação obrigatória de dados no período estipulado'
+        m.archiveReason === AUTO_ARCHIVE_NO_RECONFIRMATION_REASON
       ) {
         const archivedMs = m.archivedAt ? Date.parse(m.archivedAt) : NaN;
         if (Number.isFinite(openedAtMs) && Number.isFinite(archivedMs)) {

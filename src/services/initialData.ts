@@ -1028,9 +1028,9 @@ export const INITIAL_SETTINGS: ClubSettings = {
     { id: 'DEP-4', name: 'Logística e Acampamento', leader: 'Bruno Catumbela', active: true },
   ],
   units: [
-    { id: 'UNT-1', name: 'Equipa Águias', category: 'mista', leaderUserId: 'USR-MEM1', active: true },
-    { id: 'UNT-2', name: 'Equipa Antílopes', category: 'mista', leaderUserId: 'USR-MEM2', active: true },
-    { id: 'UNT-3', name: 'Equipa Alvorada', category: 'embaixador', leaderUserId: 'USR-MEM1', active: true },
+    { id: 'UNT-1', name: 'Equipa Águias', leaderUserId: 'USR-MEM1', active: true },
+    { id: 'UNT-2', name: 'Equipa Antílopes', leaderUserId: 'USR-MEM2', active: true },
+    { id: 'UNT-3', name: 'Equipa Alvorada', leaderUserId: 'USR-MEM1', active: true },
   ],
   memberCategories: {
     embaixador: 'Embaixador',

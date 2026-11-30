@@ -65,11 +65,10 @@ const DIRECTIVE_STATUS_LABELS: Record<AssociateDirectiveStatus, string> = {
   validado: 'Validada',
 };
 
-const CATEGORY_LABELS: Record<MemberCategory | 'mista', string> = {
+const CATEGORY_LABELS: Record<MemberCategory, string> = {
   embaixador: 'Embaixadores',
   lider: 'Liderança',
   aspirante: 'Aspirantes',
-  mista: 'Mista',
 };
 
 export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = ({ onNavigate }) => {
@@ -125,7 +124,6 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
   const [editingUnitId, setEditingUnitId] = useState<string | null>(null);
   const [unitForm, setUnitForm] = useState({
     name: '',
-    category: 'mista' as MemberCategory | 'mista',
     leaderUserId: '',
   });
   const [unassignedSearch, setUnassignedSearch] = useState('');
@@ -427,9 +425,9 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
       return;
     }
 
-    let csv = '\uFEFFEquipa;Categoria;Lider;Efetivo;Progresso_Formacao_%;Participacao_Agregada_%;Ultima_Avaliacao_%;Indice_Global_%;Diretivas_Abertas\n';
+    let csv = '\uFEFFEquipa;Lider;Efetivo;Progresso_Formacao_%;Participacao_Agregada_%;Ultima_Avaliacao_%;Indice_Global_%;Diretivas_Abertas\n';
     teamMetrics.forEach((tm) => {
-      csv += `"${tm.unit.name}";"${CATEGORY_LABELS[tm.unit.category]}";"${tm.leaderName}";${tm.memberCount};${tm.avgTrainingPct};${tm.aggregateParticipationPct};${tm.evaluationPct !== null ? tm.evaluationPct : 'N/A'};${tm.overallPct};${tm.openDirectivesCount}\n`;
+      csv += `"${tm.unit.name}";"${tm.leaderName}";${tm.memberCount};${tm.avgTrainingPct};${tm.aggregateParticipationPct};${tm.evaluationPct !== null ? tm.evaluationPct : 'N/A'};${tm.overallPct};${tm.openDirectivesCount}\n`;
     });
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -447,7 +445,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
   // Handlers CRUD de Equipas
   const openCreateUnitModal = () => {
     setEditingUnitId(null);
-    setUnitForm({ name: '', category: 'mista', leaderUserId: '' });
+    setUnitForm({ name: '', leaderUserId: '' });
     setUnitModalOpen(true);
   };
 
@@ -457,7 +455,6 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
     setEditingUnitId(unit.id);
     setUnitForm({
       name: unit.name,
-      category: unit.category,
       leaderUserId: unit.leaderUserId || '',
     });
     setUnitModalOpen(true);
@@ -470,8 +467,8 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
       return;
     }
     const res = editingUnitId
-      ? updateUnit(editingUnitId, unitForm.name, unitForm.category, unitForm.leaderUserId || undefined)
-      : addUnit(unitForm.name, unitForm.category, unitForm.leaderUserId || undefined);
+      ? updateUnit(editingUnitId, unitForm.name, unitForm.leaderUserId || undefined)
+      : addUnit(unitForm.name, unitForm.leaderUserId || undefined);
 
     if (res.success) {
       setUnitModalOpen(false);
@@ -1201,7 +1198,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
                               {tm.unit.name}
                             </div>
                             <div className="text-[11px] text-slate-500 mt-0.5">
-                              {CATEGORY_LABELS[tm.unit.category]} · Líder: {tm.leaderName}
+                              Líder: {tm.leaderName}
                             </div>
                           </td>
                           <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-slate-800">
@@ -1287,7 +1284,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
                           <div className="min-w-0">
                             <h3 className="text-xs font-bold text-slate-900 truncate">{tm.unit.name}</h3>
                             <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-                              {CATEGORY_LABELS[tm.unit.category]} · Líder: {tm.leaderName}
+                              Líder: {tm.leaderName}
                             </p>
                           </div>
                           {canEdit && (
@@ -2339,7 +2336,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
         isOpen={unitModalOpen}
         onClose={() => setUnitModalOpen(false)}
         title={editingUnitId ? 'Editar Equipa / Unidade' : 'Registar Nova Equipa / Unidade'}
-        description="Configure o nome da equipa, categoria alvo e o líder responsável."
+        description="Configure o nome da equipa e o líder responsável. Todas as equipas acolhem Aspirantes, Líderes e Embaixadores (exceto Direção)."
       >
         <form onSubmit={handleSaveUnit} className="space-y-4 text-xs">
           <div>
@@ -2352,20 +2349,6 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
               placeholder="Ex.: Unidade Águias, Patrulha Leões"
               className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20"
             />
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Categoria *</label>
-            <select
-              value={unitForm.category}
-              onChange={(e) => setUnitForm({ ...unitForm, category: e.target.value as MemberCategory | 'mista' })}
-              className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
-            >
-              <option value="mista">Mista (Todas categorias)</option>
-              <option value="embaixador">Embaixador</option>
-              <option value="lider">Líder</option>
-              <option value="aspirante">Aspirante</option>
-            </select>
           </div>
 
           <div>

@@ -558,9 +558,6 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
                               <h4 className="text-xs font-black text-slate-900 truncate">{tm.unit.name}</h4>
-                              <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700">
-                                {tm.unit.category === 'mista' ? 'Mista' : tm.unit.category}
-                              </span>
                             </div>
                             <p className="text-[11px] text-slate-500 truncate mt-0.5">
                               Líder: <strong className="text-slate-700">{tm.leaderName}</strong>

@@ -61,6 +61,9 @@ import {
   startEnrollmentReview,
   getEnrollmentPhaseInfo,
   lookupEnrollmentStatusByIdentity,
+  lookupMemberOrEnrollmentStatus,
+  AUTO_ARCHIVE_NO_RECONFIRMATION_REASON,
+  isAutoArchivedForNonReconfirmation,
   removeEnrollmentRequestsForDeletedMember,
   reconcileApprovedEnrollmentsWithMembers,
   validateEnrollmentScheduleInput,
@@ -6144,9 +6147,9 @@ function runTests() {
   // -------------------------------------------------------------------------
   console.log("\n=== TESTE 72: MINHA EQUIPA, PRIVACIDADE & CHAT INTERNO POR EQUIPA ===");
   const testUnits72: ClubSettings['units'] = [
-    { id: 'UNT-72-A', name: 'Equipa Águias', category: 'embaixador', leaderUserId: 'U-72-LEADER-A', active: true },
-    { id: 'UNT-72-B', name: 'Equipa Leões', category: 'lider', leaderUserId: 'U-72-LEADER-B', active: true },
-    { id: 'UNT-72-INACTIVE', name: 'Equipa Antiga', category: 'mista', active: false },
+    { id: 'UNT-72-A', name: 'Equipa Águias', leaderUserId: 'U-72-LEADER-A', active: true },
+    { id: 'UNT-72-B', name: 'Equipa Leões', leaderUserId: 'U-72-LEADER-B', active: true },
+    { id: 'UNT-72-INACTIVE', name: 'Equipa Antiga', active: false },
   ];
 
   const userDirector72: UserAccount = {
@@ -6342,6 +6345,200 @@ function runTests() {
       overview72.rankingPosition === 1 &&
       overview72.averageOverallScore === 90,
     "buildTeamOverviewData oculta dados sensíveis dos colegas (B.I., telefone, endereço, saúde) e calcula ranking e média de avaliações"
+  );
+
+  const mixedRankOverview = buildTeamOverviewData({
+    unit: testUnits72[0],
+    allUnits: testUnits72,
+    members: [
+      members72[0],
+      {
+        ...members72[0],
+        id: 'M-72-ASP',
+        manualNumber: 'ASP-723',
+        fullName: 'Pedro Aspirante',
+        email: 'asp72@club.ao',
+        category: 'aspirante',
+        unitOrTeam: 'Equipa Águias',
+      },
+      {
+        ...members72[1],
+        id: 'M-72-LID-A',
+        manualNumber: 'LID-724',
+        fullName: 'Ana Líder',
+        email: 'lid72@club.ao',
+        category: 'lider',
+        unitOrTeam: 'Equipa Águias',
+      },
+    ],
+    users: [userDirector72, userSecretario72, userAssoc72, userLeaderA72, userMemberA72],
+    activities: [],
+    trainingProgress: [],
+    teamEvaluations: [],
+    associateDirectives: [],
+    messages: [],
+  });
+
+  const dirAttemptReconcile = reconcileUsersAndMembers(
+    [
+      { ...userDirector72, linkedMemberId: 'M-72-DIR' },
+      { ...userAssoc72, linkedMemberId: 'M-72-ASSOC' },
+      { ...userSecretario72, linkedMemberId: 'M-72-SEC' },
+    ],
+    [
+      { ...members72[0], id: 'M-72-DIR', manualNumber: 'DIR-1', email: 'dir@club.ao', unitOrTeam: 'Equipa Águias' },
+      { ...members72[0], id: 'M-72-ASSOC', manualNumber: 'ASS-1', email: 'assoc@club.ao', unitOrTeam: 'Equipa Águias' },
+      { ...members72[0], id: 'M-72-SEC', manualNumber: 'SEC-1', email: 'sec@club.ao', unitOrTeam: 'Equipa Águias' },
+    ]
+  );
+
+  assert(
+    !('category' in testUnits72[0]) &&
+      mixedRankOverview.teammates.length === 3 &&
+      mixedRankOverview.teammates.some((t) => t.category === 'aspirante') &&
+      mixedRankOverview.teammates.some((t) => t.category === 'lider') &&
+      mixedRankOverview.teammates.some((t) => t.category === 'embaixador') &&
+      dirAttemptReconcile.members.every((m) => m.unitOrTeam === undefined),
+    "Equipas não possuem categoria e acolhem igualmente Aspirantes, Líderes e Embaixadores (com exceção da Direção: Diretor, Diretor-associado e Secretário)"
+  );
+
+  // ============================================================================
+  console.log("\n[TESTE 73] Consulta de Estado e Reconfirmação para Membros Arquivados Automaticamente por Falta de Reconfirmação...");
+  // ============================================================================
+  const autoArchivedMember73 = {
+    ...members72[0],
+    id: 'M-73-AUTO',
+    manualNumber: 'EBX-7301',
+    fullName: 'Mateus Arquivado Automatico',
+    birthDate: '2007-04-15',
+    identityCardNumber: '007301001LA040',
+    identityCardExpiryDate: '2030-01-01',
+    email: 'mateus73@club.ao',
+    status: 'arquivado' as const,
+    archiveReason: AUTO_ARCHIVE_NO_RECONFIRMATION_REASON,
+    archivedAt: '2026-04-25T18:00:00.000Z',
+    lastReconfirmedPeriodId: 'PER-OLD',
+  };
+
+  const manualArchivedMember73 = {
+    ...members72[1],
+    id: 'M-73-MANUAL',
+    manualNumber: 'EBX-7302',
+    fullName: 'Joana Arquivada Manual',
+    birthDate: '2008-08-20',
+    identityCardNumber: '007302002LA040',
+    identityCardExpiryDate: '2030-01-01',
+    email: 'joana73@club.ao',
+    status: 'arquivado' as const,
+    archiveReason: 'Arquivamento administrativo pela Direção',
+    archivedAt: '2026-04-26T10:00:00.000Z',
+  };
+
+  const linkedUserAuto73 = {
+    id: 'USR-73-AUTO',
+    name: autoArchivedMember73.fullName,
+    email: autoArchivedMember73.email,
+    manualNumber: autoArchivedMember73.manualNumber,
+    linkedMemberId: autoArchivedMember73.id,
+    role: 'membro' as const,
+    active: false,
+    deactivatedByArchive: true,
+    createdAt: '2025-01-10T10:00:00.000Z',
+  };
+
+  const statusLookupAuto73 = lookupMemberOrEnrollmentStatus(
+    [autoArchivedMember73, manualArchivedMember73],
+    [],
+    autoArchivedMember73.identityCardNumber,
+    autoArchivedMember73.birthDate
+  );
+
+  assert(
+    statusLookupAuto73?.kind === 'registered_member' &&
+      statusLookupAuto73.member?.status === 'arquivado' &&
+      isAutoArchivedForNonReconfirmation(statusLookupAuto73.member) === true &&
+      isAutoArchivedForNonReconfirmation(manualArchivedMember73) === false,
+    "Membro arquivado automaticamente pode consultar o estado da inscrição mostrando estado arquivado/não ativo"
+  );
+
+  const findAuto73 = findMemberForReconfirmation(
+    [autoArchivedMember73, manualArchivedMember73],
+    autoArchivedMember73.manualNumber,
+    autoArchivedMember73.birthDate
+  );
+  const findManual73 = findMemberForReconfirmation(
+    [autoArchivedMember73, manualArchivedMember73],
+    manualArchivedMember73.manualNumber,
+    manualArchivedMember73.birthDate
+  );
+
+  assert(
+    findAuto73.found === true &&
+      findAuto73.member.id === autoArchivedMember73.id &&
+      findManual73.found === false &&
+      findManual73.archived === true,
+    "findMemberForReconfirmation permite reconfirmação para arquivado automático e mantém bloqueio para arquivamento manual"
+  );
+
+  const pendingWithAuto73 = getPendingReconfirmationMembers(
+    [autoArchivedMember73, manualArchivedMember73],
+    { isOpen: true, periodId: 'PER-NEW-73', enableReconfirmation: true, enableEnrollments: false }
+  );
+  assert(
+    pendingWithAuto73.length === 1 && pendingWithAuto73[0].id === autoArchivedMember73.id,
+    "getPendingReconfirmationMembers inclui membro arquivado automaticamente quando novo período está aberto e exclui arquivamento manual"
+  );
+
+  const reconfAuto73 = applyMemberReconfirmation({
+    member: autoArchivedMember73,
+    existingMembers: [autoArchivedMember73, manualArchivedMember73],
+    periodId: 'PER-NEW-73',
+    users: [linkedUserAuto73],
+    nowISO: '2026-06-02T12:00:00.000Z',
+    data: {
+      fullName: autoArchivedMember73.fullName,
+      birthDate: autoArchivedMember73.birthDate,
+      gender: autoArchivedMember73.gender,
+      identityCardNumber: autoArchivedMember73.identityCardNumber,
+      identityCardExpiryDate: autoArchivedMember73.identityCardExpiryDate!,
+      phone: autoArchivedMember73.phone,
+      email: autoArchivedMember73.email,
+      address: autoArchivedMember73.address,
+      allergiesOrMedicalNotes: 'Nenhuma',
+      investitureDate: autoArchivedMember73.investitureDate || '2025-05-01',
+    },
+  });
+
+  const reconfManualAttempt73 = applyMemberReconfirmation({
+    member: manualArchivedMember73,
+    existingMembers: [autoArchivedMember73, manualArchivedMember73],
+    periodId: 'PER-NEW-73',
+    users: [linkedUserAuto73],
+    nowISO: '2026-06-02T12:00:00.000Z',
+    data: {
+      fullName: manualArchivedMember73.fullName,
+      birthDate: manualArchivedMember73.birthDate,
+      gender: manualArchivedMember73.gender,
+      identityCardNumber: manualArchivedMember73.identityCardNumber,
+      identityCardExpiryDate: manualArchivedMember73.identityCardExpiryDate!,
+      phone: manualArchivedMember73.phone,
+      email: manualArchivedMember73.email,
+      address: manualArchivedMember73.address,
+      allergiesOrMedicalNotes: 'Nenhuma',
+      investitureDate: manualArchivedMember73.investitureDate || '2025-05-01',
+    },
+  });
+
+  assert(
+    reconfAuto73.success === true &&
+      reconfAuto73.updatedMember?.status === 'ativo' &&
+      reconfAuto73.updatedMember?.archiveReason === undefined &&
+      reconfAuto73.updatedMember?.archivedAt === undefined &&
+      reconfAuto73.updatedMember?.lastReconfirmedPeriodId === 'PER-NEW-73' &&
+      reconfAuto73.updatedUsers?.[0]?.active === true &&
+      reconfAuto73.updatedUsers?.[0]?.deactivatedByArchive === undefined &&
+      reconfManualAttempt73.success === false,
+    "Reconfirmação reativa ficha e conta de login de membro arquivado automaticamente, enquanto bloqueia arquivamento manual"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

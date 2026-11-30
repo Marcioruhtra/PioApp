@@ -236,9 +236,6 @@ export const MyTeamModule: React.FC = () => {
     }
   };
 
-  const categoryLabel =
-    TEAM_CATEGORY_LABELS[selectedUnit.category] || selectedUnit.category;
-
   return (
     <div className="space-y-5 w-full max-w-full min-w-0">
       {/* Cabeçalho Institucional do Módulo */}
@@ -263,7 +260,7 @@ export const MyTeamModule: React.FC = () => {
             )}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {selectedUnit.name} · {categoryLabel} · Líder: <strong className="text-slate-700 dark:text-slate-200">{teamOverview.leaderName}</strong>
+            {selectedUnit.name} · Líder: <strong className="text-slate-700 dark:text-slate-200">{teamOverview.leaderName}</strong>
           </p>
         </div>
 

@@ -28,7 +28,6 @@ import {
 interface UnitOption {
   id: string;
   name: string;
-  category: MemberCategory | 'mista';
   leaderUserId?: string;
   active: boolean;
 }
@@ -442,7 +441,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                   <option value="">Selecione a equipa...</option>
                   {units.map((u) => (
                     <option key={u.id} value={u.name}>
-                      {u.name} ({u.category})
+                      {u.name}
                     </option>
                   ))}
                 </select>

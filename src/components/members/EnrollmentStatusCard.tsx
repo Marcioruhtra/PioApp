@@ -22,6 +22,7 @@ import { Member, MemberEnrollmentRequest, UserAccount } from '../../types';
 import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO } from '../../utils/date';
 import {
   getEnrollmentPhaseInfo,
+  isAutoArchivedForNonReconfirmation,
   resolveMemberDocumentationStatus,
 } from '../../services/enrollmentService';
 import { ROLE_LABELS } from '../../services/permissionService';
@@ -140,28 +141,129 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
               </p>
             </div>
 
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold border ${
-                docStatus === 'falta_documento'
-                  ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-800'
-                  : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
-              }`}
-            >
-              {docStatus === 'falta_documento' ? (
-                <>
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
-                  <span>Em Falta de Documento</span>
-                </>
-              ) : (
-                <>
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                  <span>Regularizado</span>
-                </>
-              )}
-            </span>
+            {(() => {
+              const isAutoArchived = isAutoArchivedForNonReconfirmation(registeredMember);
+              if (registeredMember.status === 'arquivado') {
+                return (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold border bg-rose-50 dark:bg-rose-950/60 text-rose-900 dark:text-rose-200 border-rose-300 dark:border-rose-800">
+                    <XCircle className="w-3.5 h-3.5 text-rose-700 dark:text-rose-400" />
+                    <span>{isAutoArchived ? 'Não Ativo · Arquivado (Sem Reconfirmação)' : 'Não Ativo · Arquivado'}</span>
+                  </span>
+                );
+              }
+              if (registeredMember.status === 'inativo') {
+                return (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold border bg-rose-50 dark:bg-rose-950/60 text-rose-900 dark:text-rose-200 border-rose-300 dark:border-rose-800">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-700 dark:text-rose-400" />
+                    <span>Não Ativo · Inativo</span>
+                  </span>
+                );
+              }
+              if (registeredMember.status === 'transferido') {
+                return (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold border bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-300 dark:border-slate-700">
+                    <Lock className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" />
+                    <span>Não Ativo · Transferido</span>
+                  </span>
+                );
+              }
+              return (
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold border ${
+                    docStatus === 'falta_documento'
+                      ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-800'
+                      : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
+                  }`}
+                >
+                  {docStatus === 'falta_documento' ? (
+                    <>
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                      <span>Em Falta de Documento</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                      <span>Ativo · Regularizado</span>
+                    </>
+                  )}
+                </span>
+              );
+            })()}
           </div>
 
-          {docStatus === 'falta_documento' ? (
+          {registeredMember.status !== 'ativo' ? (
+            <div className="space-y-2.5">
+              {isAutoArchivedForNonReconfirmation(registeredMember) ? (
+                <div className="p-3.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-950 dark:text-rose-200 space-y-1.5">
+                  <div className="font-bold text-rose-900 dark:text-rose-200 flex items-center gap-1.5">
+                    <XCircle className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0" />
+                    <span>Estado da Inscrição: Não se encontra ativo (Arquivado automaticamente)</span>
+                  </div>
+                  <p>
+                    A sua ficha foi arquivada automaticamente pelo sistema porque{' '}
+                    <strong>não efetuou a reconfirmação obrigatória de dados no período estipulado</strong>.
+                    {registeredMember.archivedAt
+                      ? ` Data do arquivamento: ${formatDateTimeAO(registeredMember.archivedAt)}.`
+                      : ''}
+                  </p>
+                  <p className="text-[11px] text-rose-900/90 dark:text-rose-300">
+                    {reconfirmationInfo?.isReconfirmationOpen
+                      ? 'O período de reconfirmações está atualmente aberto. Clique em "Fazer Reconfirmação e Reativar" abaixo para atualizar os seus dados e tornar-se Ativo novamente.'
+                      : 'Quando um novo período de reconfirmações for aberto pela Direção, poderá reconfirmar os seus dados aqui para voltar ao estado Ativo.'}
+                  </p>
+                </div>
+              ) : registeredMember.status === 'arquivado' ? (
+                <div className="p-3.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-950 dark:text-rose-200 space-y-1.5">
+                  <div className="font-bold text-rose-900 dark:text-rose-200 flex items-center gap-1.5">
+                    <Lock className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0" />
+                    <span>Estado da Inscrição: Não se encontra ativo (Ficha Arquivada)</span>
+                  </div>
+                  <p>
+                    {registeredMember.archiveReason?.trim()
+                      ? `Motivo registado: ${registeredMember.archiveReason.trim()}.`
+                      : 'A sua ficha de membro encontra-se arquivada na Secretaria.'}
+                  </p>
+                  <p className="text-[11px] text-rose-900/90 dark:text-rose-300">
+                    Contacte a Secretaria ou a Direção do Clube para regularização da sua situação.
+                  </p>
+                </div>
+              ) : registeredMember.status === 'transferido' ? (
+                <div className="p-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <Lock className="w-4 h-4 shrink-0" />
+                    <span>Estado da Inscrição: Não se encontra ativo (Transferido)</span>
+                  </div>
+                  <p>A sua ficha encontra-se registada com estado Transferido.</p>
+                </div>
+              ) : (
+                <div className="p-3.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                    <span>Estado da Inscrição: Não se encontra ativo (Inativo)</span>
+                  </div>
+                  <p>
+                    {reconfirmationInfo?.isReconfirmationOpen
+                      ? 'A sua ficha encontra-se inativa. Realize a reconfirmação de dados abaixo para voltar ao estado Ativo.'
+                      : 'A sua ficha encontra-se atualmente inativa. Contacte a Secretaria ou aguarde a abertura da reconfirmação de dados.'}
+                  </p>
+                </div>
+              )}
+
+              {docStatus === 'falta_documento' && (
+                <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 space-y-1">
+                  <div className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
+                    <span>Observação Documental: Falta de Documento</span>
+                  </div>
+                  <p className="text-[11px]">
+                    <strong>Documento(s) em falta:</strong>{' '}
+                    {registeredMember.missingDocumentsNote?.trim() ||
+                      'Regularização documental pendente na Secretaria.'}
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : docStatus === 'falta_documento' ? (
             <div className="p-3.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 space-y-1.5">
               <div className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
                 <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
@@ -219,7 +321,7 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                 className={
                   registeredMember.status === 'ativo'
                     ? 'text-emerald-700 dark:text-emerald-400'
-                    : registeredMember.status === 'inativo'
+                    : registeredMember.status === 'inativo' || registeredMember.status === 'arquivado'
                     ? 'text-rose-700 dark:text-rose-400'
                     : 'text-slate-700 dark:text-slate-300'
                 }
@@ -227,10 +329,12 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                 {registeredMember.status === 'ativo'
                   ? 'Ativo'
                   : registeredMember.status === 'inativo'
-                  ? 'Inativo (Sem Reconfirmação)'
+                  ? 'Não Ativo (Inativo · Sem Reconfirmação)'
+                  : isAutoArchivedForNonReconfirmation(registeredMember)
+                  ? 'Não Ativo · Arquivado (Sem Reconfirmação)'
                   : registeredMember.status === 'arquivado'
-                  ? 'Arquivado'
-                  : 'Transferido'}
+                  ? 'Não Ativo · Arquivado'
+                  : 'Não Ativo · Transferido'}
               </strong>
             </div>
             {registeredMember.lastReconfirmedAt && (
@@ -281,22 +385,26 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
           )}
 
           {reconfirmationInfo?.isReconfirmationOpen &&
-            registeredMember.status !== 'arquivado' &&
-            registeredMember.status !== 'transferido' && (
+            registeredMember.status !== 'transferido' &&
+            (registeredMember.status !== 'arquivado' || isAutoArchivedForNonReconfirmation(registeredMember)) && (
               <div className="p-3 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/40 flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
                   <div className="font-bold text-blue-950 dark:text-blue-200 flex items-center gap-1.5">
                     <RefreshCw className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
                     <span>
-                      {reconfirmationInfo.periodId &&
-                      registeredMember.lastReconfirmedPeriodId === reconfirmationInfo.periodId
+                      {isAutoArchivedForNonReconfirmation(registeredMember)
+                        ? 'Reconfirmação Aberta · Reativação Disponível'
+                        : reconfirmationInfo.periodId &&
+                          registeredMember.lastReconfirmedPeriodId === reconfirmationInfo.periodId
                         ? 'Reconfirmação já concluída neste período'
                         : 'Reconfirmação de Dados Aberta'}
                     </span>
                   </div>
                   <p className="text-[11px] text-blue-900/90 dark:text-blue-300">
-                    {reconfirmationInfo.periodId &&
-                    registeredMember.lastReconfirmedPeriodId === reconfirmationInfo.periodId
+                    {isAutoArchivedForNonReconfirmation(registeredMember)
+                      ? 'Reconfirme e atualize os seus dados para reativar imediatamente a sua ficha de membro e a sua conta de acesso.'
+                      : reconfirmationInfo.periodId &&
+                        registeredMember.lastReconfirmedPeriodId === reconfirmationInfo.periodId
                       ? 'Pode atualizar novamente os seus dados e documentos enquanto o período estiver aberto.'
                       : 'Confirme e atualize os seus dados e documentos para manter o seu estado Ativo após o encerramento.'}
                   </p>
@@ -309,8 +417,10 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>
-                      {reconfirmationInfo.periodId &&
-                      registeredMember.lastReconfirmedPeriodId === reconfirmationInfo.periodId
+                      {isAutoArchivedForNonReconfirmation(registeredMember)
+                        ? 'Fazer Reconfirmação e Reativar'
+                        : reconfirmationInfo.periodId &&
+                          registeredMember.lastReconfirmedPeriodId === reconfirmationInfo.periodId
                         ? 'Atualizar Dados'
                         : 'Fazer Reconfirmação'}
                     </span>
@@ -379,7 +489,11 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                   Conta de Login vinculada (Desativada)
                 </h5>
                 <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                  {accountEligibility.reason}
+                  {isAutoArchivedForNonReconfirmation(registeredMember)
+                    ? reconfirmationInfo?.isReconfirmationOpen
+                      ? 'A sua conta de login foi desativada automaticamente por falta de reconfirmação no período anterior. Ao concluir a reconfirmação acima, a conta será reativada automaticamente.'
+                      : 'A sua conta de login foi desativada automaticamente porque não efetuou a reconfirmação de dados no período estipulado. Será reativada automaticamente quando realizar a reconfirmação no próximo período aberto.'
+                    : accountEligibility.reason}
                 </p>
               </div>
             </div>

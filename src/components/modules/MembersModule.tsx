@@ -218,7 +218,6 @@ export const MembersModule: React.FC = () => {
   const [unitFeedback, setUnitFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [unitForm, setUnitForm] = useState({
     name: '',
-    category: 'mista' as MemberCategory | 'mista',
     leaderUserId: '',
   });
   const [selectedMember, setSelectedMember] = useState<Member | null>(null);
@@ -1057,7 +1056,7 @@ export const MembersModule: React.FC = () => {
                 setEditingUnitId(null);
                 setExpandedUnitId(null);
                 setUnitFeedback(null);
-                setUnitForm({ name: '', category: 'mista', leaderUserId: '' });
+                setUnitForm({ name: '', leaderUserId: '' });
                 setIsUnitsModalOpen(true);
               }}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors shadow-xs"
@@ -3555,7 +3554,7 @@ export const MembersModule: React.FC = () => {
         isOpen={isUnitsModalOpen}
         onClose={() => setIsUnitsModalOpen(false)}
         title="Gestão de Equipas e Inserção de Membros"
-        description="O Secretário e o Diretor podem criar equipas (compostas por uma mistura de Embaixadores, Líderes e Aspirantes), editar nomes, vincular líderes e inserir membros nas equipas."
+        description="Todas as equipas são iguais e podem acolher Aspirantes, Líderes e Embaixadores (com exceção da Direção do Clube: Diretor, Diretor-associado e Secretário)."
         maxWidth="2xl"
       >
         <div className="space-y-6 text-xs">
@@ -3596,18 +3595,18 @@ export const MembersModule: React.FC = () => {
               }
 
               if (editingUnitId) {
-                const res = updateUnit(editingUnitId, unitForm.name, unitForm.category, unitForm.leaderUserId || undefined);
+                const res = updateUnit(editingUnitId, unitForm.name, unitForm.leaderUserId || undefined);
                 if (res.success) {
                   setEditingUnitId(null);
-                  setUnitForm({ name: '', category: 'mista', leaderUserId: '' });
+                  setUnitForm({ name: '', leaderUserId: '' });
                   setUnitFeedback({ type: 'success', message: 'Equipa atualizada com sucesso!' });
                 } else {
                   setUnitFeedback({ type: 'error', message: res.error || 'Erro ao atualizar equipa.' });
                 }
               } else {
-                const res = addUnit(unitForm.name, unitForm.category, unitForm.leaderUserId || undefined);
+                const res = addUnit(unitForm.name, unitForm.leaderUserId || undefined);
                 if (res.success) {
-                  setUnitForm({ name: '', category: 'mista', leaderUserId: '' });
+                  setUnitForm({ name: '', leaderUserId: '' });
                   setUnitFeedback({ type: 'success', message: 'Nova equipa criada com sucesso no Clube de Embaixadores!' });
                 } else {
                   setUnitFeedback({ type: 'error', message: res.error || 'Erro ao criar equipa.' });
@@ -3621,7 +3620,7 @@ export const MembersModule: React.FC = () => {
               <span>{editingUnitId ? 'Editar Equipa Existente' : 'Criar Nova Equipa'}</span>
             </h4>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-slate-700 font-semibold mb-1">Nome da Equipa</label>
                 <input
@@ -3635,20 +3634,6 @@ export const MembersModule: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-slate-700 font-semibold mb-1">Categoria da Equipa</label>
-                <select
-                  value={unitForm.category}
-                  onChange={(e) => setUnitForm({ ...unitForm, category: e.target.value as MemberCategory | 'mista' })}
-                  className="w-full p-2 border border-slate-200 rounded bg-white focus:ring-1 focus:ring-blue-900 font-medium"
-                >
-                  <option value="mista">Mista (Embaixadores, Líderes e Aspirantes)</option>
-                  <option value="embaixador">Embaixadores</option>
-                  <option value="lider">Líderes</option>
-                  <option value="aspirante">Aspirantes</option>
-                </select>
-              </div>
-
-              <div>
                 <label className="block text-slate-700 font-semibold mb-1">Líder Vinculado (Conta Ativa)</label>
                 <select
                   value={unitForm.leaderUserId}
@@ -3657,7 +3642,7 @@ export const MembersModule: React.FC = () => {
                 >
                   <option value="">Sem líder atribuído</option>
                   {state.users
-                    .filter((u) => u.active)
+                    .filter((u) => u.active && u.role !== 'admin_tecnico')
                     .map((usr) => (
                       <option key={usr.id} value={usr.id}>
                         {usr.name} ({ROLE_LABELS[usr.role]?.label || usr.role})
@@ -3676,7 +3661,7 @@ export const MembersModule: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setEditingUnitId(null);
-                    setUnitForm({ name: '', category: 'mista', leaderUserId: '' });
+                    setUnitForm({ name: '', leaderUserId: '' });
                   }}
                   className="px-3 py-1.5 text-slate-600 hover:text-slate-900"
                 >
@@ -3730,19 +3715,6 @@ export const MembersModule: React.FC = () => {
                         <div>
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-black text-slate-900 text-sm">{unit.name}</span>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                unit.category === 'mista'
-                                  ? 'bg-purple-100 text-purple-800 border border-purple-200'
-                                  : unit.category === 'embaixador'
-                                  ? 'bg-indigo-100 text-indigo-800 border border-indigo-200'
-                                  : unit.category === 'lider'
-                                  ? 'bg-purple-100 text-purple-800 border border-purple-200'
-                                  : 'bg-amber-100 text-amber-800 border border-amber-200'
-                              }`}
-                            >
-                              {unit.category === 'mista' ? 'Equipa Mista' : unit.category}
-                            </span>
                           </div>
 
                           <p className="text-[11px] text-slate-600 mt-1">
@@ -3796,7 +3768,6 @@ export const MembersModule: React.FC = () => {
                               setEditingUnitId(unit.id);
                               setUnitForm({
                                 name: unit.name,
-                                category: unit.category,
                                 leaderUserId: unit.leaderUserId || '',
                               });
                             }}
@@ -4119,7 +4090,7 @@ export const MembersModule: React.FC = () => {
                       <option value="">Sem Equipa</option>
                       {state.settings.units.map((u) => (
                         <option key={u.id} value={u.name}>
-                          {u.name} ({u.category})
+                          {u.name}
                         </option>
                       ))}
                     </select>

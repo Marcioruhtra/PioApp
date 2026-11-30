@@ -1,6 +1,10 @@
 import React from 'react';
 import { Member } from '../../types';
-import { MemberReconfirmationInput, MemberRegistrationFormData } from '../../services/enrollmentService';
+import {
+  isAutoArchivedForNonReconfirmation,
+  MemberReconfirmationInput,
+  MemberRegistrationFormData,
+} from '../../services/enrollmentService';
 import { MemberRegistrationForm } from './MemberRegistrationForm';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO } from '../../utils/date';
@@ -109,10 +113,19 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
               className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
                 member.status === 'ativo'
                   ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
+                  : member.status === 'arquivado'
+                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-900 dark:text-rose-200 border-rose-300 dark:border-rose-700'
                   : 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700'
               }`}
             >
-              Estado atual: {member.status === 'ativo' ? 'Ativo' : 'Inativo'}
+              Estado atual:{' '}
+              {member.status === 'ativo'
+                ? 'Ativo'
+                : isAutoArchivedForNonReconfirmation(member)
+                ? 'Não Ativo (Arquivado sem Reconfirmação)'
+                : member.status === 'arquivado'
+                ? 'Não Ativo (Arquivado)'
+                : 'Não Ativo (Inativo)'}
             </span>
             {alreadyReconfirmedThisPeriod && member.lastReconfirmedAt && (
               <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
@@ -123,7 +136,9 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
           </div>
         </div>
         <p className="text-[11px] text-blue-950/90 dark:text-blue-200/90 leading-relaxed">
-          Utilize o formulário oficial abaixo para revisar e atualizar os seus dados e documentos. Este é o mesmo formulário de inscrição do clube.
+          {isAutoArchivedForNonReconfirmation(member)
+            ? 'A sua ficha encontra-se arquivada automaticamente por falta de reconfirmação no período anterior. Ao submeter este formulário, a sua ficha e a sua conta de acesso voltarão imediatamente ao estado Ativo.'
+            : 'Utilize o formulário oficial abaixo para revisar e atualizar os seus dados e documentos. Este é o mesmo formulário de inscrição do clube.'}
         </p>
       </div>
 

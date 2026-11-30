@@ -152,7 +152,7 @@ export const MessagingModule: React.FC = () => {
                     <option value="">-- Selecione a equipa --</option>
                     {units.map((u) => (
                       <option key={u.id} value={u.name}>
-                        {u.name} ({u.category})
+                        {u.name}
                       </option>
                     ))}
                   </select>

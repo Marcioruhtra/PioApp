@@ -511,8 +511,8 @@ interface ClubContextValue {
   createSpecialtyHonor: (data: { title: string; code?: string; category: SpecialtyHonor['category']; requirements?: string[] }) => { success: boolean; id?: string; error?: string };
   updateSpecialtyHonor: (id: string, titleOrData: string | { title: string; code?: string; category?: SpecialtyHonor['category']; requirements?: string[] }, category?: string, requirementsCount?: number) => { success: boolean; error?: string };
   deleteSpecialtyHonor: (id: string) => { success: boolean; error?: string };
-  addUnit: (name: string, category: MemberCategory | 'mista', leaderUserId?: string) => { success: boolean; error?: string };
-  updateUnit: (id: string, name: string, category: MemberCategory | 'mista', leaderUserId?: string) => { success: boolean; error?: string };
+  addUnit: (name: string, leaderUserId?: string) => { success: boolean; error?: string };
+  updateUnit: (id: string, name: string, leaderUserId?: string) => { success: boolean; error?: string };
   deleteUnit: (id: string) => { success: boolean; error?: string };
   assignMemberToUnit: (memberId: string, unitOrTeam?: string) => { success: boolean; error?: string };
   deleteMember: (id: string, directionAuthorized?: boolean, reason?: string) => { success: boolean; error?: string };
@@ -715,6 +715,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ? {
           ...prev.settings,
           ...remoteData.settings,
+          units: Array.isArray(remoteData.settings.units)
+            ? remoteData.settings.units.map((u: any) => ({
+                id: u.id,
+                name: u.name,
+                ...(u.leaderUserId ? { leaderUserId: u.leaderUserId } : {}),
+                active: u.active !== false,
+              }))
+            : prev.settings.units,
           permissionsMatrix: syncPermissionsMatrix(remoteData.settings.permissionsMatrix),
         }
       : prev.settings;
@@ -1919,6 +1927,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const { sanitized: newMember } = sanitizeMemberIntegrity(rawNewMember);
+    if (isDirectionMember(newMember, state.users)) {
+      newMember.unitOrTeam = undefined;
+    }
     const syncedUsers = syncMemberChangesToUsers(newMember, state.users);
 
     const newState = {
@@ -6777,7 +6788,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
-  const addUnit = (name: string, category: MemberCategory | 'mista', leaderUserId?: string) => {
+  const addUnit = (name: string, leaderUserId?: string) => {
     if (
       currentUser.role !== 'diretor' &&
       currentUser.role !== 'diretor_associado' &&
@@ -6798,12 +6809,16 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: `Já existe uma equipa registada com o nome "${duplicateUnit.name}".` };
     }
 
+    const sanitizedLeaderUserId =
+      leaderUserId && !state.users.some((u) => u.id === leaderUserId && u.role === 'admin_tecnico')
+        ? leaderUserId
+        : undefined;
+
     const now = getNowISOString();
     const newUnit = {
       id: `UNT-${Date.now().toString().slice(-4)}`,
       name: trimmedName,
-      category,
-      leaderUserId: leaderUserId || undefined,
+      leaderUserId: sanitizedLeaderUserId,
       active: true,
     };
     const auditEntry = createAuditLog(
@@ -6832,7 +6847,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
-  const updateUnit = (id: string, name: string, category: MemberCategory | 'mista', leaderUserId?: string) => {
+  const updateUnit = (id: string, name: string, leaderUserId?: string) => {
     if (
       currentUser.role !== 'diretor' &&
       currentUser.role !== 'diretor_associado' &&
@@ -6857,6 +6872,11 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: `Já existe outra equipa registada com o nome "${duplicateUnit.name}".` };
     }
 
+    const sanitizedLeaderUserId =
+      leaderUserId && !state.users.some((u) => u.id === leaderUserId && u.role === 'admin_tecnico')
+        ? leaderUserId
+        : undefined;
+
     const now = getNowISOString();
     const oldName = existingUnit.name;
     const auditEntry = createAuditLog(
@@ -6875,7 +6895,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       settings: {
         ...state.settings,
         units: state.settings.units.map((u) =>
-          u.id === id ? { ...u, name: trimmedName, category, leaderUserId: leaderUserId || undefined } : u
+          u.id === id
+            ? { id: u.id, name: trimmedName, leaderUserId: sanitizedLeaderUserId, active: u.active !== false }
+            : u
         ),
       },
       members:

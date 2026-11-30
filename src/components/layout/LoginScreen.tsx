@@ -22,6 +22,7 @@ import { formatDateTimeAO } from '../../utils/date';
 import {
   evaluateEnrollmentAvailability,
   findMemberForReconfirmation,
+  isAutoArchivedForNonReconfirmation,
   lookupMemberOrEnrollmentStatus,
   reconcileApprovedEnrollmentsWithMembers,
   UnifiedEnrollmentLookupResult,
@@ -226,9 +227,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           : matchingMember;
 
       // 7. Verificação de conta ativa, arquivamento da ficha e confirmação do Diretor na nuvem
+      const activeEnrollmentConfig =
+        (cloudData && cloudData.settings && cloudData.settings.enrollmentConfig) ||
+        state.settings.enrollmentConfig;
+      const isReconfCurrentlyOpen = evaluateEnrollmentAvailability(activeEnrollmentConfig).isReconfirmationOpen;
+
       if (user.active === false) {
         if (isPendingMemberAccountConfirmation(user)) {
           setErrorMessage('A sua conta de login foi criada e aguarda confirmação do Diretor para ser ativada.');
+        } else if (isAutoArchivedForNonReconfirmation(resolvedMember)) {
+          setErrorMessage(
+            isReconfCurrentlyOpen
+              ? 'A sua ficha foi arquivada automaticamente por falta de reconfirmação no período anterior. Como a reconfirmação está aberta, utilize "Fazer Reconfirmação de Dados" ou "Consultar estado de inscrição" abaixo para reativar a sua conta.'
+              : 'A sua ficha encontra-se arquivada automaticamente por falta de reconfirmação no período indicado e não está ativa. Consulte o estado da sua inscrição abaixo ou aguarde um novo período de reconfirmação.'
+          );
         } else if (user.deactivatedByArchive || resolvedMember?.status === 'arquivado') {
           setErrorMessage('A sua ficha de membro encontra-se arquivada e a sua conta de login foi desativada. Contacte a Direção ou Secretaria.');
         } else {
@@ -238,7 +250,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       }
 
       if (resolvedMember?.status === 'arquivado' && user.role !== 'admin_tecnico' && user.id !== 'INST-001' && user.id !== 'USR-ADMIN') {
-        setErrorMessage('A sua ficha de membro encontra-se arquivada e a sua conta de login foi desativada. Contacte a Direção ou Secretaria.');
+        if (isAutoArchivedForNonReconfirmation(resolvedMember)) {
+          setErrorMessage(
+            isReconfCurrentlyOpen
+              ? 'A sua ficha foi arquivada automaticamente por falta de reconfirmação no período anterior. Como a reconfirmação está aberta, utilize "Fazer Reconfirmação de Dados" ou "Consultar estado de inscrição" abaixo para reativar a sua conta.'
+              : 'A sua ficha encontra-se arquivada automaticamente por falta de reconfirmação no período indicado e não está ativa. Consulte o estado da sua inscrição abaixo ou aguarde um novo período de reconfirmação.'
+          );
+        } else {
+          setErrorMessage('A sua ficha de membro encontra-se arquivada e a sua conta de login foi desativada. Contacte a Direção ou Secretaria.');
+        }
         return;
       }
 
@@ -724,7 +744,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       Reconfirmação de Dados Concluída com Sucesso!
                     </h3>
                     <p className="text-emerald-900 dark:text-emerald-300 mt-1 leading-relaxed">
-                      Os seus dados cadastrais e documentos foram atualizados e confirmados na Secretaria. O seu estado permanecerá <strong>Ativo</strong> após o encerramento do período.
+                      Os seus dados cadastrais e documentos foram atualizados e confirmados na Secretaria. O seu estado está agora <strong>Ativo</strong> (e a sua conta de acesso vinculada, caso exista, foi reativada) e permanecerá Ativo após o encerramento do período.
                     </p>
                   </div>
                 </div>

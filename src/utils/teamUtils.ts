@@ -57,11 +57,10 @@ export interface TeamOverviewData {
   teamAwards: TeamAward[];
 }
 
-export const TEAM_CATEGORY_LABELS: Record<MemberCategory | 'mista', string> = {
+export const TEAM_CATEGORY_LABELS: Record<MemberCategory, string> = {
   embaixador: 'Embaixadores',
   lider: 'Líderes',
   aspirante: 'Aspirantes',
-  mista: 'Equipa Mista',
 };
 
 const normalizeTeamText = (value?: string | null): string =>

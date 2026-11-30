@@ -665,7 +665,7 @@ export interface ClubSettings {
   currency: string;
   currentYear: number;
   departments: { id: string; name: string; leader: string; active: boolean }[];
-  units: { id: string; name: string; category: MemberCategory | 'mista'; leaderUserId?: string; active: boolean }[];
+  units: { id: string; name: string; leaderUserId?: string; active: boolean }[];
   memberCategories: Record<string, string>; // Mapar id para nome customizável
   classes: { id: string; name: string; requirementsCount: number; active: boolean }[];
   documentTemplates: Record<DocumentType, string>; // Conteúdo padrão de modelos

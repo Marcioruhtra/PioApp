@@ -989,7 +989,7 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
                         <option value="">Sem Equipa</option>
                         {state.settings.units.map((u) => (
                           <option key={u.id} value={u.name}>
-                            {u.name} ({u.category})
+                            {u.name}
                           </option>
                         ))}
                       </select>
