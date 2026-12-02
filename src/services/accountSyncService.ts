@@ -745,3 +745,12 @@ export const rejectPendingMemberAccount = (params: {
   return { success: true, rejectedUser: targetUser, updatedUsers };
 };
 
+export const sanitizeUserForStorage = (user: UserAccount): UserAccount => {
+  const { password: _omittedPassword, ...safeUser } = user as UserAccount & { password?: string };
+  return {
+    ...safeUser,
+    role: sanitizeRoleType(safeUser.role),
+  };
+};
+
+

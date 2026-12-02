@@ -39,6 +39,8 @@ import {
   TeamEvaluation,
   MusicItem,
   MemberEnrollmentRequest,
+  EnrollmentDocumentRequestMode,
+  EnrollmentRequestedDocItem,
   MemberDocumentationStatus,
   EnrollmentScheduleConfig,
   ActivityRsvpStatus,
@@ -132,12 +134,18 @@ import {
   applyMemberReconfirmation,
   finalizeEndedEnrollmentPeriod,
   buildResubmittedEnrollmentRequest,
+  ENROLLMENT_DOC_REQUEST_MODE_LABELS,
+  formatRequestedDocumentsSummary,
+  applyEnrollmentDocumentRequest,
+  applyCandidateDocumentDelivery,
+  confirmEnrollmentDocumentsDelivered as confirmEnrollmentDocumentsDeliveredService,
+  cancelEnrollmentDocumentRequest as cancelEnrollmentDocumentRequestService,
 } from '../services/enrollmentService';
 import { createAuditLog } from '../services/auditService';
-import { getNowISOString, formatDateAO, generateManualNumber } from '../utils/date';
+import { getAngolaCurrentYear, getNowISOString, formatDateAO, generateManualNumber } from '../utils/date';
 import { formatKz } from '../utils/currency';
 import { db, auth, OperationType, handleFirestoreError } from '../firebase';
-import { doc, setDoc, getDoc, getDocFromServer, onSnapshot } from 'firebase/firestore';
+import { doc, setDoc, updateDoc, getDoc, getDocFromServer, onSnapshot } from 'firebase/firestore';
 import { verifyAndRepairMembersIntegrity, sanitizeMemberIntegrity, IntegrityCheckResult } from '../services/memberIntegrityService';
 import { ToastMessage } from '../components/common/ToastContainer';
 import { playNotificationSound } from '../utils/notificationSound';
@@ -159,6 +167,7 @@ import {
   confirmPendingMemberAccount as confirmPendingMemberAccountService,
   rejectPendingMemberAccount as rejectPendingMemberAccountService,
   isPendingMemberAccountConfirmation,
+  sanitizeUserForStorage,
 } from '../services/accountSyncService';
 import {
   DEFAULT_QUOTA_FEE_ID,
@@ -179,6 +188,10 @@ import {
   isSafeCloudWritePayload,
   shouldSkipIncomingSnapshot,
   getReconnectDelayMs,
+  computeDifferentialCloudUpdate,
+  estimateJsonByteSize,
+  getFirestoreWriteCooldownMs,
+  FIRESTORE_MAX_SAFE_PAYLOAD_BYTES,
 } from '../services/realtimeSyncService';
 
 interface ClubContextValue {
@@ -215,6 +228,32 @@ interface ClubContextValue {
     requestId: string,
     reviewMessage: string
   ) => { success: boolean; request?: MemberEnrollmentRequest; error?: string };
+  requestEnrollmentDocuments: (
+    requestId: string,
+    params: {
+      requestedDocuments: EnrollmentRequestedDocItem[];
+      mode: EnrollmentDocumentRequestMode;
+      note?: string;
+    }
+  ) => { success: boolean; request?: MemberEnrollmentRequest; error?: string };
+  confirmEnrollmentDocumentsDelivered: (
+    requestId: string
+  ) => { success: boolean; request?: MemberEnrollmentRequest; error?: string };
+  cancelEnrollmentDocumentRequest: (
+    requestId: string
+  ) => { success: boolean; request?: MemberEnrollmentRequest; error?: string };
+  submitEnrollmentRequestedDocuments: (
+    protocolOrRequestId: string,
+    submission: {
+      biDocumentFileName?: string;
+      biDocumentBase64?: string;
+      photoDocumentFileName?: string;
+      photoDocumentBase64?: string;
+      extraRequestedDocumentTitle?: string;
+      extraRequestedDocumentFileName?: string;
+      extraRequestedDocumentBase64?: string;
+    }
+  ) => Promise<{ success: boolean; request?: MemberEnrollmentRequest; error?: string }>;
   approveEnrollmentRequest: (
     requestId: string,
     options?: {
@@ -557,7 +596,7 @@ interface ClubContextValue {
   markMessageAsRead: (messageId: string, memberId: string) => void;
   replyToMessage: (messageId: string, content: string) => { success: boolean; error?: string };
   deleteMessage: (messageId: string) => { success: boolean; error?: string };
-  syncFromCloud: (remoteState: Partial<ClubDatabaseState>) => void;
+  syncFromCloud: (remoteState: Partial<ClubDatabaseState>) => ClubDatabaseState;
   forceSyncCloud: () => Promise<void>;
   refreshFromCloud: () => Promise<boolean>;
   runIntegrityVerification: () => Promise<{ success: boolean; result: IntegrityCheckResult }>;
@@ -642,7 +681,8 @@ const getInitialUserSession = (): UserAccount | null => {
     try {
       const parsed = JSON.parse(session);
       if (parsed && parsed.id && parsed.role) {
-        return { ...parsed, role: sanitizeRoleType(parsed.role) };
+        const sanitized = sanitizeUserForStorage(parsed);
+        return sanitized;
       }
     } catch {
       sessionStorage.removeItem('pioapp_current_user');
@@ -653,7 +693,8 @@ const getInitialUserSession = (): UserAccount | null => {
     try {
       const parsed = JSON.parse(local);
       if (parsed && parsed.id && parsed.role) {
-        return { ...parsed, role: sanitizeRoleType(parsed.role) };
+        const sanitized = sanitizeUserForStorage(parsed);
+        return sanitized;
       }
     } catch {
       localStorage.removeItem('pioapp_current_user');
@@ -665,7 +706,7 @@ const getInitialUserSession = (): UserAccount | null => {
 const syncStoredSessionUser = (user: UserAccount) => {
   if (typeof window === 'undefined') return;
   try {
-    const serialized = JSON.stringify(user);
+    const serialized = JSON.stringify(sanitizeUserForStorage(user));
     if (localStorage.getItem('pioapp_authenticated_session') || localStorage.getItem('pioapp_current_user')) {
       localStorage.setItem('pioapp_current_user', serialized);
     } else if (sessionStorage.getItem('pioapp_authenticated_session') || sessionStorage.getItem('pioapp_current_user')) {
@@ -715,6 +756,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const pendingOfflineStateRef = React.useRef<{ state: ClubDatabaseState; allowEmptyWrite?: boolean } | null>(null);
   const broadcastChannelRef = React.useRef<BroadcastChannel | null>(null);
   const refreshFromCloudRef = React.useRef<((force?: boolean) => Promise<boolean>) | null>(null);
+  const lastConfirmedCloudFieldsRef = React.useRef<Record<string, unknown> | null>(null);
+  const writeCooldownUntilMsRef = React.useRef<number>(0);
+  const rateLimitAttemptRef = React.useRef<number>(0);
+  const lastPushTimestampMsRef = React.useRef<number>(0);
+  const pendingAutoFinalizationPeriodIdRef = React.useRef<string | null>(null);
+  const pushedAutoFinalizedPeriodsRef = React.useRef<Set<string>>(new Set());
   const [isCloudLoading, setIsCloudLoading] = useState<boolean>(typeof window !== 'undefined');
   const [isQuotaExceeded, setIsQuotaExceeded] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -785,7 +832,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const reconciledEnrollments = reconcileApprovedEnrollmentsWithMembers(
       sanitizedMembers,
       rawEnrollments,
-      remoteSettings.currentYear || new Date().getFullYear(),
+      remoteSettings.currentYear || getAngolaCurrentYear(),
       remoteDeletions,
       remoteAuditLogs
     );
@@ -804,9 +851,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ? { ...remoteSettings, enrollmentConfig: finalizedOnSync.config }
       : remoteSettings;
 
-    // Atualiza em tempo real os dados do utilizador atualmente autenticado neste dispositivo (ex: nome, email, Nº de Membro, senha, cargo, estado ativo)
+    // Atualiza em tempo real os dados do utilizador atualmente autenticado neste dispositivo (ex: nome, email, Nº de Membro, cargo, estado ativo)
     let nextCurrentUser = prev.currentUser
-      ? { ...prev.currentUser, role: sanitizeRoleType(prev.currentUser.role) }
+      ? sanitizeUserForStorage(prev.currentUser)
       : prev.currentUser;
     if (prev.currentUser && prev.currentUser.id !== 'INST-001' && postFinalizedUsers.length > 0) {
       const liveUser = postFinalizedUsers.find(
@@ -816,10 +863,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (u.email && prev.currentUser.email && u.email.toLowerCase() === prev.currentUser.email.toLowerCase())
       );
       if (liveUser) {
-        nextCurrentUser = liveUser;
-        syncStoredSessionUser(liveUser);
+        nextCurrentUser = sanitizeUserForStorage(liveUser);
+        syncStoredSessionUser(nextCurrentUser);
       }
     }
+
+    const periodFinalLogId = `AUD-FIN-${finalizedOnSync.config?.periodId || 'ENROLLMENT'}`;
+    const alreadyHasFinalLog = remoteAuditLogs.some((l) => l.id === periodFinalLogId);
 
     return {
       ...prev,
@@ -844,21 +894,25 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       documents: Array.isArray(remoteData.documents) ? remoteData.documents : [],
       circulars: Array.isArray(remoteData.circulars) ? remoteData.circulars : [],
       paymentProofs: Array.isArray(remoteData.paymentProofs) ? remoteData.paymentProofs : [],
-      auditLogs: finalizedOnSync.hasChanges
-        ? [
-            createAuditLog(
-              'SISTEMA-PERIODO',
-              'Sistema Automático',
-              'diretor',
-              'members',
-              'FINALIZACAO_AUTOMATICA_PERIODO_INSCRICAO',
-              `Período de inscrições e reconfirmação encerrado automaticamente (${(finalizedOnSync.summary?.keptActiveCount || 0) + (finalizedOnSync.summary?.activatedCount || 0)} ativos · ${finalizedOnSync.summary?.archivedCount || 0} arquivados).`,
-              finalizedOnSync.config?.periodId || 'ENROLLMENT_PERIOD',
-              'Período de Inscrições e Reconfirmação'
-            ),
-            ...remoteAuditLogs,
-          ]
-        : remoteAuditLogs,
+      auditLogs:
+        finalizedOnSync.hasChanges && !alreadyHasFinalLog
+          ? [
+              {
+                ...createAuditLog(
+                  'SISTEMA-PERIODO',
+                  'Sistema Automático',
+                  'diretor',
+                  'members',
+                  'FINALIZACAO_AUTOMATICA_PERIODO_INSCRICAO',
+                  `Período de inscrições e reconfirmação encerrado automaticamente (${(finalizedOnSync.summary?.keptActiveCount || 0) + (finalizedOnSync.summary?.activatedCount || 0)} ativos · ${finalizedOnSync.summary?.archivedCount || 0} arquivados).`,
+                  finalizedOnSync.config?.periodId || 'ENROLLMENT_PERIOD',
+                  'Período de Inscrições e Reconfirmação'
+                ),
+                id: periodFinalLogId,
+              },
+              ...remoteAuditLogs,
+            ]
+          : remoteAuditLogs,
       notifications: Array.isArray(remoteData.notifications) ? remoteData.notifications : [],
       deletionRequests: remoteDeletions,
       chaplaincyRequests: Array.isArray(remoteData.chaplaincyRequests) ? remoteData.chaplaincyRequests : [],
@@ -878,7 +932,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
-  const applyRemoteCloudState = (remoteData: Partial<ClubDatabaseState>) => {
+  const applyRemoteCloudState = (remoteData: Partial<ClubDatabaseState>): ClubDatabaseState => {
     const remoteUpdatedAt = remoteData.updatedAt || '';
     if (remoteUpdatedAt) {
       lastRemoteUpdatedAtRef.current = remoteUpdatedAt;
@@ -890,13 +944,28 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
     }
+    try {
+      lastConfirmedCloudFieldsRef.current = JSON.parse(JSON.stringify(remoteData || {}));
+    } catch {
+      lastConfirmedCloudFieldsRef.current = null;
+    }
     hasLoadedFromCloudRef.current = true;
     cloudConfirmedEmptyRef.current = false;
     isRemoteUpdateRef.current = true;
+    const prevFinalizedPeriodId = remoteData.settings?.enrollmentConfig?.finalizedPeriodId;
     const normalized = normalizeCloudState(remoteData, stateRef.current);
+    const nextFinalizedPeriodId = normalized.settings.enrollmentConfig?.finalizedPeriodId;
+    if (
+      nextFinalizedPeriodId &&
+      nextFinalizedPeriodId !== prevFinalizedPeriodId &&
+      !pushedAutoFinalizedPeriodsRef.current.has(nextFinalizedPeriodId)
+    ) {
+      pendingAutoFinalizationPeriodIdRef.current = nextFinalizedPeriodId;
+    }
     stateRef.current = normalized;
     setState(normalized);
     setIsCloudLoading(false);
+    return normalized;
   };
 
   // Mantém stateRef.current sincronizado imediatamente mesmo entre múltiplas mutações síncronas na mesma ação
@@ -917,7 +986,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return next;
   };
 
-  // Executa uma escrita atómica e normalizada para o Firestore
+  // Executa uma escrita atómica e diferencial para o Firestore
   const executeSingleFirestorePush = async (
     stateToPush: ClubDatabaseState,
     options?: { allowEmptyWrite?: boolean }
@@ -926,6 +995,16 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {
         success: false,
         error: 'A sincronização inicial com a nuvem ainda não foi concluída. Aguarde um instante e tente novamente.',
+      };
+    }
+
+    if (Date.now() < writeCooldownUntilMsRef.current) {
+      pendingOfflineStateRef.current = { state: stateToPush, allowEmptyWrite: options?.allowEmptyWrite };
+      return {
+        success: false,
+        queuedOffline: true,
+        code: 'resource-exhausted',
+        error: 'Limite temporário de escritas no Firestore atingido. A alteração foi guardada localmente para envio posterior.',
       };
     }
 
@@ -957,14 +1036,55 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ...cloudState,
           updatedAt: syncTimestamp,
         })
-      );
+      ) as Record<string, unknown>;
 
-      await setDoc(doc(db, 'club_data', 'main_state'), serializedPayload, { merge: true });
+      const diffResult = computeDifferentialCloudUpdate({
+        nextPayload: serializedPayload,
+        lastConfirmedFields: lastConfirmedCloudFieldsRef.current,
+        canUsePartialUpdate:
+          hasLoadedFromCloudRef.current &&
+          !cloudConfirmedEmptyRef.current &&
+          !options?.allowEmptyWrite,
+      });
 
+      if (diffResult.mode === 'noop') {
+        pendingOfflineStateRef.current = null;
+        return { success: true };
+      }
+
+      const outgoingBytes = estimateJsonByteSize(diffResult.payload);
+      if (outgoingBytes > FIRESTORE_MAX_SAFE_PAYLOAD_BYTES) {
+        return {
+          success: false,
+          code: 'invalid-argument',
+          error:
+            'O volume de dados a enviar excede o limite de 1 MB por documento no Firestore. Utilize "Limpar Dados na Nuvem" ou reduza anexos antes de continuar.',
+        };
+      }
+
+      const mainStateDocRef = doc(db, 'club_data', 'main_state');
+      if (diffResult.mode === 'update') {
+        try {
+          await updateDoc(mainStateDocRef, diffResult.payload);
+        } catch (updateErr: any) {
+          if (String(updateErr?.code || '') === 'not-found') {
+            await setDoc(mainStateDocRef, serializedPayload, { merge: true });
+          } else {
+            throw updateErr;
+          }
+        }
+      } else {
+        await setDoc(mainStateDocRef, serializedPayload, { merge: true });
+      }
+
+      lastPushTimestampMsRef.current = Date.now();
+      lastConfirmedCloudFieldsRef.current = serializedPayload;
       lastMonotonicTimestampRef.current = syncTimestamp;
       lastPushedUpdatedAtRef.current = syncTimestamp;
       pendingOfflineStateRef.current = null;
       cloudConfirmedEmptyRef.current = false;
+      rateLimitAttemptRef.current = 0;
+      writeCooldownUntilMsRef.current = 0;
       setIsQuotaExceeded(false);
 
       if (broadcastChannelRef.current) {
@@ -985,11 +1105,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         errCode === 'resource-exhausted' ||
         errMsg.includes('resource-exhausted') ||
         errMsg.includes('Quota limit exceeded') ||
+        errMsg.includes('maximum bandwidth') ||
         errMsg.includes('quota')
       ) {
+        rateLimitAttemptRef.current += 1;
+        writeCooldownUntilMsRef.current = Date.now() + getFirestoreWriteCooldownMs(rateLimitAttemptRef.current);
         setIsQuotaExceeded(true);
         pendingOfflineStateRef.current = { state: stateToPush, allowEmptyWrite: options?.allowEmptyWrite };
-        console.warn('Cota do Firestore atingida temporariamente.');
+        console.warn('Cota ou largura de banda do Firestore atingida temporariamente; a aplicar pausa exponencial.');
         return {
           success: false,
           queuedOffline: true,
@@ -1035,7 +1158,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  // Escrita serializada e coalescida no Firestore (evita corridas fora de ordem e preserva alterações offline)
+  // Escrita serializada e coalescida no Firestore (evita corridas fora de ordem, rajadas de banda e ecos offline)
   const pushToFirestore = async (
     stateToPush: ClubDatabaseState,
     options?: { allowEmptyWrite?: boolean }
@@ -1051,6 +1174,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     lastCloudStateRef.current = stateToPush;
+
+    if (Date.now() < writeCooldownUntilMsRef.current) {
+      pendingOfflineStateRef.current = { state: stateToPush, allowEmptyWrite: options?.allowEmptyWrite };
+      return {
+        success: false,
+        queuedOffline: true,
+        code: 'resource-exhausted',
+        error: 'Limite temporário de escritas no Firestore em recuperação. A alteração aguarda o fim da pausa automática.',
+      };
+    }
+
     queuedPushStateRef.current = { state: stateToPush, allowEmptyWrite: options?.allowEmptyWrite };
 
     if (isPushInFlightRef.current && activePushDrainPromiseRef.current) {
@@ -1062,9 +1196,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       let lastResult: { success: boolean; queuedOffline?: boolean; error?: string; code?: string } = { success: true };
       try {
         while (queuedPushStateRef.current) {
+          const elapsedSinceLastPush = Date.now() - lastPushTimestampMsRef.current;
+          if (elapsedSinceLastPush < 450) {
+            await new Promise((resolve) => setTimeout(resolve, 450 - elapsedSinceLastPush));
+          }
+          if (!queuedPushStateRef.current) break;
           const nextJob = queuedPushStateRef.current;
           queuedPushStateRef.current = null;
           lastResult = await executeSingleFirestorePush(nextJob.state, { allowEmptyWrite: nextJob.allowEmptyWrite });
+          if (lastResult.code === 'resource-exhausted') {
+            break;
+          }
         }
         return lastResult;
       } finally {
@@ -1077,9 +1219,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return drainPromise;
   };
 
-  // Sincronização externa direta (usado no login ou carregamento explícito) sem memória cache permanente
-  const syncFromCloud = (remoteState: Partial<ClubDatabaseState>) => {
-    applyRemoteCloudState(remoteState);
+  // Sincronização externa direta (usado no login ou carregamento explícito) retornando estado já normalizado
+  const syncFromCloud = (remoteState: Partial<ClubDatabaseState>): ClubDatabaseState => {
+    return applyRemoteCloudState(remoteState);
   };
 
   const refreshFromCloud = async (): Promise<boolean> => {
@@ -1090,21 +1232,31 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const forceSyncCloud = async () => {
-    const integrity = verifyAndRepairMembersIntegrity(state.members);
-    const updatedState = { ...state, members: integrity.sanitizedMembers, updatedAt: getNowISOString() };
-    if (integrity.hasIssues) {
-      setState(updatedState);
-    }
+    const liveState = stateRef.current;
+    const integrity = verifyAndRepairMembersIntegrity(liveState.members);
+    const updatedState = integrity.hasIssues
+      ? commitState(
+          (prev) => ({
+            ...prev,
+            members: integrity.sanitizedMembers,
+            updatedAt: getNowISOString(),
+          }),
+          { saveLocal: true, pushCloud: false }
+        )
+      : { ...liveState, updatedAt: getNowISOString() };
     await pushToFirestore(updatedState);
   };
 
   // Executa verificação ativa de integridade em todos os membros e sincroniza com o banco de dados principal
   const runIntegrityVerification = async (): Promise<{ success: boolean; result: IntegrityCheckResult }> => {
-    const checkResult = verifyAndRepairMembersIntegrity(state.members);
+    const liveState = stateRef.current;
+    const checkResult = verifyAndRepairMembersIntegrity(liveState.members);
     if (checkResult.hasIssues) {
       const now = getNowISOString();
-      const updatedState = { ...state, members: checkResult.sanitizedMembers, updatedAt: now };
-      setState(updatedState);
+      const updatedState = commitState(
+        (prev) => ({ ...prev, members: checkResult.sanitizedMembers, updatedAt: now }),
+        { saveLocal: true, pushCloud: false }
+      );
       await pushToFirestore(updatedState);
       logAction(
         'audit',
@@ -1112,7 +1264,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         `Verificação de integridade executada: ${checkResult.fixedCount} membro(s) sincronizados com o banco de dados principal do Firestore.`
       );
     } else {
-      await pushToFirestore(state);
+      await pushToFirestore(liveState);
     }
     return { success: true, result: checkResult };
   };
@@ -1143,6 +1295,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const flushPendingOfflinePush = async () => {
       if (!active || !pendingOfflineStateRef.current) return;
+      if (Date.now() < writeCooldownUntilMsRef.current) return;
       const pending = pendingOfflineStateRef.current;
       pendingOfflineStateRef.current = null;
       await pushToFirestore(pending.state, { allowEmptyWrite: pending.allowEmptyWrite });
@@ -1423,7 +1576,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!active) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       refreshLiveCloudSnapshot(false);
-    }, 25000);
+    }, 60000);
 
     return () => {
       active = false;
@@ -1464,54 +1617,94 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const checkAndFinalize = () => {
+      const liveState = stateRef.current;
+      if (!liveState.currentUser || liveState.currentUser.id === 'USR-GUEST') {
+        return;
+      }
       const result = finalizeEndedEnrollmentPeriod({
-        members: state.members,
-        enrollmentRequests: state.enrollmentRequests || [],
-        config: state.settings.enrollmentConfig,
+        members: liveState.members,
+        enrollmentRequests: liveState.enrollmentRequests || [],
+        config: liveState.settings.enrollmentConfig,
       });
       if (!result.hasChanges || !result.config) return;
 
-      const reconciled = reconcileUsersAndMembers(state.users, result.members);
-
+      const periodFinalLogId = `AUD-FIN-${result.config.periodId || 'ENROLLMENT'}`;
       const now = getNowISOString();
       const totalActive = (result.summary?.keptActiveCount || 0) + (result.summary?.activatedCount || 0);
       const totalArchived = result.summary?.archivedCount || 0;
-      const auditEntry = createAuditLog(
-        'SISTEMA-PERIODO',
-        'Sistema Automático',
-        'diretor',
-        'members',
-        'FINALIZACAO_AUTOMATICA_PERIODO_INSCRICAO',
-        `Fim do período de inscrições e reconfirmação: ${totalActive} membro(s) ativo(s) e ${totalArchived} membro(s) arquivado(s) por falta de reconfirmação (contas desativadas).`,
-        result.config.periodId || 'ENROLLMENT_PERIOD',
-        'Período de Inscrições e Reconfirmação'
-      );
 
-      const nextState: ClubDatabaseState = {
-        ...state,
-        members: reconciled.members,
-        users: reconciled.users,
-        settings: {
-          ...state.settings,
-          enrollmentConfig: result.config,
+      if (result.config.periodId) {
+        pushedAutoFinalizedPeriodsRef.current.add(result.config.periodId);
+      }
+
+      commitState(
+        (prev) => {
+          const reconciled = reconcileUsersAndMembers(prev.users, result.members);
+          const alreadyLogged = prev.auditLogs.some((l) => l.id === periodFinalLogId);
+          const auditEntry = {
+            ...createAuditLog(
+              'SISTEMA-PERIODO',
+              'Sistema Automático',
+              'diretor',
+              'members',
+              'FINALIZACAO_AUTOMATICA_PERIODO_INSCRICAO',
+              `Fim do período de inscrições e reconfirmação: ${totalActive} membro(s) ativo(s) e ${totalArchived} membro(s) arquivado(s) por falta de reconfirmação (contas desativadas).`,
+              result.config!.periodId || 'ENROLLMENT_PERIOD',
+              'Período de Inscrições e Reconfirmação'
+            ),
+            id: periodFinalLogId,
+          };
+
+          return {
+            ...prev,
+            members: reconciled.members,
+            users: reconciled.users,
+            settings: {
+              ...prev.settings,
+              enrollmentConfig: result.config,
+            },
+            auditLogs: alreadyLogged ? prev.auditLogs : [auditEntry, ...prev.auditLogs],
+            updatedAt: now,
+          };
         },
-        auditLogs: [auditEntry, ...state.auditLogs],
-        updatedAt: now,
-      };
-
-      setState(nextState);
-      saveStateToStorage(nextState);
-      pushToFirestore(nextState);
+        { saveLocal: true, pushCloud: true }
+      );
     };
 
     checkAndFinalize();
-    const timer = setInterval(checkAndFinalize, 12000);
+    const timer = setInterval(checkAndFinalize, 15000);
     return () => clearInterval(timer);
   }, [
-    state.settings.enrollmentConfig,
-    state.members,
-    state.enrollmentRequests,
+    state.currentUser?.id,
+    state.settings.enrollmentConfig?.periodId,
+    state.settings.enrollmentConfig?.enableReconfirmation,
+    state.settings.enrollmentConfig?.finalizedPeriodId,
   ]);
+
+  // 2B. Persiste na nuvem (apenas uma vez e após sessão autenticada) o fecho automático detetado em sincronização remota
+  useEffect(() => {
+    const pendingPeriodId = pendingAutoFinalizationPeriodIdRef.current;
+    if (
+      !pendingPeriodId ||
+      !hasLoadedFromCloudRef.current ||
+      !state.currentUser ||
+      state.currentUser.id === 'USR-GUEST' ||
+      isQuotaExceeded ||
+      Date.now() < writeCooldownUntilMsRef.current
+    ) {
+      return;
+    }
+
+    pendingAutoFinalizationPeriodIdRef.current = null;
+    if (pushedAutoFinalizedPeriodsRef.current.has(pendingPeriodId)) {
+      return;
+    }
+    pushedAutoFinalizedPeriodsRef.current.add(pendingPeriodId);
+    void pushToFirestore({
+      ...stateRef.current,
+      updatedAt: getNowISOString(),
+    });
+  }, [state.currentUser?.id, state.settings.enrollmentConfig?.finalizedPeriodId, isQuotaExceeded]);
 
   // 3. ENVIO CONTÍNUO DE ALTERAÇÕES LOCAIS PARA A NUVEM (APÓS CARREGAMENTO INICIAL DA NUVEM)
   useEffect(() => {
@@ -1541,7 +1734,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const timer = setTimeout(() => {
       pushToFirestore(state);
-    }, 80);
+    }, 150);
 
     return () => clearTimeout(timer);
   }, [state]);
@@ -1549,9 +1742,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const currentUser = state.currentUser;
 
   const setCurrentUser = (user: UserAccount, remember: boolean = false) => {
-    setState((prev) => ({ ...prev, currentUser: user }));
+    const safeUser = sanitizeUserForStorage(user);
+    setState((prev) => ({ ...prev, currentUser: safeUser }));
     if (typeof window !== 'undefined') {
-      const serialized = JSON.stringify(user);
+      const serialized = JSON.stringify(safeUser);
       if (remember) {
         localStorage.setItem('pioapp_current_user', serialized);
         localStorage.setItem('pioapp_authenticated_session', 'true');
@@ -2021,7 +2215,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const newRequest = buildEnrollmentRequest(
       data,
       validation.resolvedManualNumber,
-      baseState.settings.currentYear || new Date().getFullYear(),
+      baseState.settings.currentYear || getAngolaCurrentYear(),
       existingRequests,
       currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.id : undefined
     );
@@ -2126,7 +2320,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       rejectedReq,
       data,
       validation.resolvedManualNumber,
-      baseState.settings.currentYear || new Date().getFullYear(),
+      baseState.settings.currentYear || getAngolaCurrentYear(),
       existingRequests,
       currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.id : undefined
     );
@@ -2288,6 +2482,257 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true, request: updatedRequest };
   };
 
+  const requestEnrollmentDocuments = (
+    requestId: string,
+    params: {
+      requestedDocuments: EnrollmentRequestedDocItem[];
+      mode: EnrollmentDocumentRequestMode;
+      note?: string;
+    }
+  ): { success: boolean; request?: MemberEnrollmentRequest; error?: string } => {
+    if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
+      return {
+        success: false,
+        error: 'Sem permissão na Grelha de Permissões para solicitar documentos na análise de inscrição.',
+      };
+    }
+
+    const existingRequests = state.enrollmentRequests || [];
+    const targetReq = existingRequests.find((r) => r.id === requestId);
+    if (!targetReq) {
+      return { success: false, error: 'Solicitação de inscrição não encontrada.' };
+    }
+
+    const applied = applyEnrollmentDocumentRequest(targetReq, params, currentUser);
+    if (!applied.success || !applied.request) {
+      return { success: false, error: applied.error || 'Não foi possível solicitar a entrega de documentos.' };
+    }
+
+    const updatedRequest = applied.request;
+    const docsSummary = formatRequestedDocumentsSummary(updatedRequest.requestedDocuments);
+    const modeLabel = updatedRequest.documentRequestMode
+      ? ENROLLMENT_DOC_REQUEST_MODE_LABELS[updatedRequest.documentRequestMode]
+      : '';
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'SOLICITAR_DOCUMENTOS_INSCRICAO',
+      `Entrega de documentos solicitada na análise da inscrição ${targetReq.protocolNumber} (${targetReq.fullName}): ${docsSummary} · Forma: ${modeLabel}`,
+      targetReq.id,
+      targetReq.fullName,
+      updatedRequest.documentRequestNote
+    );
+
+    const now = getNowISOString();
+    const newState: ClubDatabaseState = {
+      ...state,
+      enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, request: updatedRequest };
+  };
+
+  const confirmEnrollmentDocumentsDelivered = (
+    requestId: string
+  ): { success: boolean; request?: MemberEnrollmentRequest; error?: string } => {
+    if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
+      return {
+        success: false,
+        error: 'Sem permissão na Grelha de Permissões para confirmar a receção de documentos.',
+      };
+    }
+
+    const existingRequests = state.enrollmentRequests || [];
+    const targetReq = existingRequests.find((r) => r.id === requestId);
+    if (!targetReq) {
+      return { success: false, error: 'Solicitação de inscrição não encontrada.' };
+    }
+
+    const confirmed = confirmEnrollmentDocumentsDeliveredService(targetReq, currentUser);
+    if (!confirmed.success || !confirmed.request) {
+      return { success: false, error: confirmed.error || 'Não foi possível confirmar a receção dos documentos.' };
+    }
+
+    const updatedRequest = confirmed.request;
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'CONFIRMAR_DOCUMENTOS_INSCRICAO',
+      `Receção dos documentos da inscrição ${targetReq.protocolNumber} (${targetReq.fullName}) confirmada pela Secretaria.`,
+      targetReq.id,
+      targetReq.fullName
+    );
+
+    const now = getNowISOString();
+    const newState: ClubDatabaseState = {
+      ...state,
+      enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, request: updatedRequest };
+  };
+
+  const cancelEnrollmentDocumentRequest = (
+    requestId: string
+  ): { success: boolean; request?: MemberEnrollmentRequest; error?: string } => {
+    if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
+      return {
+        success: false,
+        error: 'Sem permissão na Grelha de Permissões para cancelar a solicitação de documentos.',
+      };
+    }
+
+    const existingRequests = state.enrollmentRequests || [];
+    const targetReq = existingRequests.find((r) => r.id === requestId);
+    if (!targetReq) {
+      return { success: false, error: 'Solicitação de inscrição não encontrada.' };
+    }
+
+    const cancelled = cancelEnrollmentDocumentRequestService(targetReq);
+    if (!cancelled.success || !cancelled.request) {
+      return { success: false, error: cancelled.error || 'Não foi possível cancelar a solicitação de documentos.' };
+    }
+
+    const updatedRequest = cancelled.request;
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'CANCELAR_SOLICITACAO_DOCUMENTOS_INSCRICAO',
+      `Solicitação de entrega de documentos cancelada na inscrição ${targetReq.protocolNumber} (${targetReq.fullName}).`,
+      targetReq.id,
+      targetReq.fullName
+    );
+
+    const now = getNowISOString();
+    const newState: ClubDatabaseState = {
+      ...state,
+      enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, request: updatedRequest };
+  };
+
+  const submitEnrollmentRequestedDocuments = async (
+    protocolOrRequestId: string,
+    submission: {
+      biDocumentFileName?: string;
+      biDocumentBase64?: string;
+      photoDocumentFileName?: string;
+      photoDocumentBase64?: string;
+      extraRequestedDocumentTitle?: string;
+      extraRequestedDocumentFileName?: string;
+      extraRequestedDocumentBase64?: string;
+    }
+  ): Promise<{ success: boolean; request?: MemberEnrollmentRequest; error?: string }> => {
+    let baseState = state;
+    if (db && (db as any).app) {
+      try {
+        let snap: any = null;
+        try {
+          snap = await getDocFromServer(doc(db, 'club_data', 'main_state'));
+        } catch {
+          snap = await getDoc(doc(db, 'club_data', 'main_state')).catch(() => null);
+        }
+        if (snap && snap.exists()) {
+          const cloudData = snap.data() as ClubDatabaseState;
+          if (cloudData) {
+            baseState = normalizeCloudState(cloudData, state);
+          }
+        }
+      } catch {
+        // Fallback para estado local
+      }
+    }
+
+    const existingRequests = baseState.enrollmentRequests || [];
+    const targetReq = existingRequests.find(
+      (r) => r.id === protocolOrRequestId || r.protocolNumber === protocolOrRequestId
+    );
+    if (!targetReq) {
+      return { success: false, error: 'Ficha de inscrição não encontrada.' };
+    }
+
+    const applied = applyCandidateDocumentDelivery(targetReq, submission);
+    if (!applied.success || !applied.request) {
+      return {
+        success: false,
+        error: applied.error || 'Não foi possível enviar os documentos solicitados.',
+      };
+    }
+
+    const updatedRequest = applied.request;
+    const activeMatrix = baseState.settings.permissionsMatrix || ROLE_PERMISSIONS_MATRIX;
+    const targetRoles = (Object.keys(ROLE_LABELS) as RoleType[]).filter((r) =>
+      hasApproveEnrollmentPermission(r, activeMatrix)
+    );
+
+    const newNotification: ClubNotification = {
+      id: `NOTIF-DOC-INS-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: 'Documentos de Inscrição Enviados',
+      message: `${updatedRequest.fullName} (Protocolo: ${updatedRequest.protocolNumber}) anexou os documentos solicitados pela Secretaria.`,
+      timestamp: updatedRequest.documentDeliveredAt || getNowISOString(),
+      read: false,
+      category: 'member',
+      targetModule: 'members',
+      targetId: updatedRequest.id,
+      recipientRoles: targetRoles.length > 0 ? targetRoles : ['secretario', 'admin_tecnico'],
+      priority: 'alta',
+    };
+
+    const auditEntry = createAuditLog(
+      currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.id : 'AUTO-INSCRICAO',
+      currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.name : updatedRequest.fullName,
+      currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.role : 'membro',
+      'members',
+      'ENTREGA_DOCUMENTOS_INSCRICAO',
+      `Candidato ${updatedRequest.fullName} enviou digitalmente os documentos solicitados (${formatRequestedDocumentsSummary(updatedRequest.requestedDocuments)}) · Protocolo ${updatedRequest.protocolNumber}.`,
+      updatedRequest.id,
+      updatedRequest.fullName
+    );
+
+    const now = getNowISOString();
+    const newState: ClubDatabaseState = {
+      ...baseState,
+      enrollmentRequests: existingRequests.map((r) =>
+        r.id === updatedRequest.id ? updatedRequest : r
+      ),
+      notifications: [newNotification, ...(baseState.notifications || [])],
+      auditLogs: [auditEntry, ...(baseState.auditLogs || [])],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    await pushToFirestore(newState);
+
+    return { success: true, request: updatedRequest };
+  };
+
   const approveEnrollmentRequest = (
     requestId: string,
     options?: {
@@ -2318,7 +2763,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const built = buildApprovedMemberFromEnrollment(
       targetReq,
       state.members,
-      state.settings.currentYear || new Date().getFullYear(),
+      state.settings.currentYear || getAngolaCurrentYear(),
       {
         ...options,
         updatedByName: currentUser.name,
@@ -3954,20 +4399,23 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const now = getNowISOString();
-    let memberName = '';
+    const targetMember = stateRef.current.members.find((m) => m.id === id);
+    if (!targetMember) {
+      return { success: false, error: 'Membro não encontrado para renovação anual.' };
+    }
 
-    setState((prev) => {
-      const updated = prev.members.map((m) => {
-        if (m.id === id) {
-          memberName = m.fullName;
-          return { ...m, annualRenewalYear: year, updatedAt: now };
-        }
-        return m;
-      });
-      return { ...prev, members: updated };
-    });
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        members: prev.members.map((m) =>
+          m.id === id ? { ...m, annualRenewalYear: year, updatedAt: now } : m
+        ),
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
 
-    logAction('members', 'RENOVACAO_ANUAL', `Renovação de matrícula para o ano ${year}`, id, memberName);
+    logAction('members', 'RENOVACAO_ANUAL', `Renovação de matrícula para o ano ${year}`, id, targetMember.fullName);
     return { success: true };
   };
 
@@ -4095,13 +4543,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Obrigatorio registar o motivo da anulação do recibo.' };
     }
 
-    const receipt = state.receipts.find((r) => r.id === id);
+    const liveState = stateRef.current;
+    const receipt = liveState.receipts.find((r) => r.id === id);
     if (!receipt) return { success: false, error: 'Recibo não encontrado.' };
     if (receipt.isCancelled || receipt.status === 'anulado') {
       return { success: false, error: 'Este recibo já se encontra anulado.' };
     }
 
-    const periodLock = isDateInLockedFiscalPeriod(state.monthlyClosings, receipt.paidAt);
+    const periodLock = isDateInLockedFiscalPeriod(liveState.monthlyClosings, receipt.paidAt);
     if (periodLock.locked) {
       return {
         success: false,
@@ -4110,24 +4559,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const now = getNowISOString();
-
-    const updatedReceipts = state.receipts.map((r) => {
-      if (r.id === id) {
-        return {
-          ...r,
-          status: 'anulado' as const,
-          isCancelled: true,
-          cancellationReason: reason,
-          cancelledAt: now,
-          cancelledByUserId: currentUser.id,
-        };
-      }
-      return r;
-    });
-
-    const reversal = reverseReceiptFromTreasuryAccounts(receipt, state.accounts);
-    const reversedAccountNote = reversal.targetAccountName
-      ? ` (Dedução na conta ${reversal.targetAccountName} e Disponibilidade Geral)`
+    const reversalPreview = reverseReceiptFromTreasuryAccounts(receipt, liveState.accounts);
+    const reversedAccountNote = reversalPreview.targetAccountName
+      ? ` (Dedução na conta ${reversalPreview.targetAccountName} e Disponibilidade Geral)`
       : '';
 
     const auditEntry = createAuditLog(
@@ -4142,17 +4576,30 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       reason
     );
 
-    const nextState: ClubDatabaseState = {
-      ...state,
-      updatedAt: now,
-      receipts: updatedReceipts,
-      accounts: reversal.updatedAccounts,
-      auditLogs: [auditEntry, ...state.auditLogs],
-    };
-
-    setState(nextState);
-    saveStateToStorage(nextState);
-    pushToFirestore(nextState);
+    commitState(
+      (prev) => {
+        const reversal = reverseReceiptFromTreasuryAccounts(receipt, prev.accounts);
+        return {
+          ...prev,
+          updatedAt: now,
+          receipts: prev.receipts.map((r) =>
+            r.id === id
+              ? {
+                  ...r,
+                  status: 'anulado' as const,
+                  isCancelled: true,
+                  cancellationReason: reason,
+                  cancelledAt: now,
+                  cancelledByUserId: currentUser.id,
+                }
+              : r
+          ),
+          accounts: reversal.updatedAccounts,
+          auditLogs: [auditEntry, ...prev.auditLogs],
+        };
+      },
+      { saveLocal: true, pushCloud: true }
+    );
 
     return { success: true };
   };
@@ -4170,8 +4617,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Introduza um valor de quota válido em Kz.' };
     }
 
+    const liveState = stateRef.current;
     const now = getNowISOString();
-    const baseConfig = resolveQuotaConfig(state.settings, state.fees);
+    const baseConfig = resolveQuotaConfig(liveState.settings, liveState.fees);
     const targetFeeId = configData.activeQuotaFeeId || baseConfig.activeQuotaFeeId || DEFAULT_QUOTA_FEE_ID;
     const frequency = configData.frequency || baseConfig.frequency || 'domingo';
 
@@ -4191,51 +4639,52 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const quotaFeeCategory = frequency === 'mensal' ? ('quota_mensal' as const) : ('quota_diaria' as const);
     const quotaFeePeriodicity = frequency === 'mensal' ? ('mensal' as const) : ('diaria' as const);
 
-    const existingFeeIndex = state.fees.findIndex((f) => f.id === targetFeeId);
-    let updatedFees: FeeDefinition[];
-    if (existingFeeIndex >= 0) {
-      updatedFees = state.fees.map((f, idx) =>
-        idx === existingFeeIndex
-          ? {
-              ...f,
-              title: f.id === DEFAULT_QUOTA_FEE_ID ? quotaFeeTitle : f.title,
+    commitState(
+      (prev) => {
+        const existingFeeIndex = prev.fees.findIndex((f) => f.id === targetFeeId);
+        let updatedFees: FeeDefinition[];
+        if (existingFeeIndex >= 0) {
+          updatedFees = prev.fees.map((f, idx) =>
+            idx === existingFeeIndex
+              ? {
+                  ...f,
+                  title: f.id === DEFAULT_QUOTA_FEE_ID ? quotaFeeTitle : f.title,
+                  category: quotaFeeCategory,
+                  periodicity: quotaFeePeriodicity,
+                  amountInCents: sanitizedAmount,
+                  active: true,
+                  year: prev.settings.currentYear,
+                }
+              : f
+          );
+        } else {
+          updatedFees = [
+            {
+              id: targetFeeId,
+              title: quotaFeeTitle,
               category: quotaFeeCategory,
               periodicity: quotaFeePeriodicity,
               amountInCents: sanitizedAmount,
+              targetCategory: 'todas',
               active: true,
-              year: state.settings.currentYear,
-            }
-          : f
-      );
-    } else {
-      updatedFees = [
-        {
-          id: targetFeeId,
-          title: quotaFeeTitle,
-          category: quotaFeeCategory,
-          periodicity: quotaFeePeriodicity,
-          amountInCents: sanitizedAmount,
-          targetCategory: 'todas',
-          active: true,
-          year: state.settings.currentYear,
-        },
-        ...state.fees,
-      ];
-    }
+              year: prev.settings.currentYear,
+            },
+            ...prev.fees,
+          ];
+        }
 
-    const nextState: ClubDatabaseState = {
-      ...state,
-      updatedAt: now,
-      fees: updatedFees,
-      settings: {
-        ...state.settings,
-        quotaConfig: nextConfig,
+        return {
+          ...prev,
+          updatedAt: now,
+          fees: updatedFees,
+          settings: {
+            ...prev.settings,
+            quotaConfig: nextConfig,
+          },
+        };
       },
-    };
-
-    setState(nextState);
-    saveStateToStorage(nextState);
-    pushToFirestore(nextState);
+      { saveLocal: true, pushCloud: true }
+    );
 
     logAction(
       'treasury',
@@ -4266,21 +4715,22 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'O montante a regularizar deve ser superior a zero.' };
     }
 
-    const member = state.members.find(
+    const liveState = stateRef.current;
+    const member = liveState.members.find(
       (m) => m.id === data.memberId || m.manualNumber === data.memberId
     );
     if (!member) {
       return { success: false, error: 'Membro não encontrado para regularização de quota.' };
     }
 
-    const quotaConfig = resolveQuotaConfig(state.settings, state.fees);
+    const quotaConfig = resolveQuotaConfig(liveState.settings, liveState.fees);
     const feeId = quotaConfig.activeQuotaFeeId || DEFAULT_QUOTA_FEE_ID;
-    let quotaFee = state.fees.find((f) => f.id === feeId) ||
-      state.fees.find((f) => f.category === 'quota_diaria') ||
-      state.fees.find((f) => f.category === 'quota_mensal');
+    let quotaFee = liveState.fees.find((f) => f.id === feeId) ||
+      liveState.fees.find((f) => f.category === 'quota_diaria') ||
+      liveState.fees.find((f) => f.category === 'quota_mensal');
 
     const now = getNowISOString();
-    const lockCheck = isDateInLockedFiscalPeriod(state.monthlyClosings, now);
+    const lockCheck = isDateInLockedFiscalPeriod(liveState.monthlyClosings, now);
     if (lockCheck.locked) {
       return {
         success: false,
@@ -4301,7 +4751,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           amountInCents: quotaConfig.amountInCents,
           targetCategory: 'todas',
           active: true,
-          year: state.settings.currentYear,
+          year: liveState.settings.currentYear,
         };
 
     if (!quotaFee && createdFeeToAdd) {
@@ -4309,17 +4759,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const targetAccountId =
-      (data.accountId && state.accounts.some((a) => a.id === data.accountId))
+      (data.accountId && liveState.accounts.some((a) => a.id === data.accountId))
         ? data.accountId
         : (data.paymentMethod === 'numerario'
-            ? state.accounts.find((a) => a.type === 'caixa')?.id ||
-              state.accounts.find((a) => a.active)?.id ||
-              state.accounts[0]?.id
-            : state.accounts.find((a) => a.type === 'banco')?.id ||
-              state.accounts.find((a) => a.active)?.id ||
-              state.accounts[0]?.id) || state.accounts[0]?.id;
+            ? liveState.accounts.find((a) => a.type === 'caixa')?.id ||
+              liveState.accounts.find((a) => a.active)?.id ||
+              liveState.accounts[0]?.id
+            : liveState.accounts.find((a) => a.type === 'banco')?.id ||
+              liveState.accounts.find((a) => a.active)?.id ||
+              liveState.accounts[0]?.id) || liveState.accounts[0]?.id;
 
-    const targetAccount = state.accounts.find((a) => a.id === targetAccountId) || state.accounts[0];
+    const targetAccount = liveState.accounts.find((a) => a.id === targetAccountId) || liveState.accounts[0];
     if (!targetAccount) {
       return {
         success: false,
@@ -4327,8 +4777,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    const currentYear = state.settings.currentYear;
-    const existingRecNumbers = state.receipts.map((r) => r.receiptNumber);
+    const currentYear = liveState.settings.currentYear;
+    const existingRecNumbers = liveState.receipts.map((r) => r.receiptNumber);
     const receiptNumber = generateNextDocumentNumber('REC', currentYear, existingRecNumbers);
 
     const newReceipt: PaymentReceipt = {
@@ -4354,24 +4804,27 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       accountName: targetAccount.name,
     };
 
-    setState((prev) => {
-      const updatedAccounts = prev.accounts.map((acc) =>
-        acc.id === targetAccount.id
-          ? { ...acc, currentBalanceInCents: acc.currentBalanceInCents + paidCents }
-          : acc
-      );
-      const nextFees = createdFeeToAdd ? [createdFeeToAdd, ...prev.fees] : prev.fees;
+    commitState(
+      (prev) => {
+        const updatedAccounts = prev.accounts.map((acc) =>
+          acc.id === targetAccount.id
+            ? { ...acc, currentBalanceInCents: acc.currentBalanceInCents + paidCents }
+            : acc
+        );
+        const nextFees = createdFeeToAdd ? [createdFeeToAdd, ...prev.fees] : prev.fees;
 
-      return {
-        ...prev,
-        updatedAt: now,
-        fees: nextFees,
-        receipts: [newReceipt, ...prev.receipts],
-        accounts: updatedAccounts,
-      };
-    });
+        return {
+          ...prev,
+          updatedAt: now,
+          fees: nextFees,
+          receipts: [newReceipt, ...prev.receipts],
+          accounts: updatedAccounts,
+        };
+      },
+      { saveLocal: true, pushCloud: true }
+    );
 
-    const linkedUser = state.users.find(
+    const linkedUser = liveState.users.find(
       (u) =>
         u.linkedMemberId === member.id ||
         (member.manualNumber && u.manualNumber === member.manualNumber)
@@ -4898,6 +5351,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     invoiceFileName?: string;
     invoiceBase64?: string;
   }) => {
+    if (!can('treasury', 'VIEW') && !can('treasury', 'CREATE')) {
+      return { success: false, error: 'Sem autorização para solicitar despesas financeiras.' };
+    }
+    if (!Number.isFinite(data.amountInCents) || data.amountInCents <= 0) {
+      return { success: false, error: 'O montante da despesa deve ser superior a zero.' };
+    }
     const curState = stateRef.current;
     let seq = curState.expenses.length + 1;
     let newId = `EXP-${curState.settings.currentYear}-${seq.toString().padStart(3, '0')}`;
@@ -5309,7 +5768,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const curState = stateRef.current;
     const now = getNowISOString();
-    const currentYr = curState.settings?.currentYear || new Date().getFullYear();
+    const currentYr = curState.settings?.currentYear || getAngolaCurrentYear();
 
     let seq = curState.activities.length + 1;
     let newId = `ACT-${currentYr}-${seq.toString().padStart(3, '0')}`;
@@ -5463,7 +5922,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const now = getNowISOString();
-    const currentYr = curState.settings?.currentYear || new Date().getFullYear();
+    const currentYr = curState.settings?.currentYear || getAngolaCurrentYear();
     const canAuthorizePortal = canManageActivityPortalVisibility(
       currentUser.role,
       curState.settings.permissionsMatrix
@@ -6641,10 +7100,15 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       active: true,
     };
 
-    setState((prev) => ({
-      ...prev,
-      classes: [...prev.classes, newClass],
-    }));
+    const now = getNowISOString();
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        classes: [...prev.classes, newClass],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
 
     logAction('training', 'CRIACAO_CLASSE', `Novo módulo criado: ${newClass.title} (${newClass.code}) com ${reqs.length} requisitos`, newClass.id, newClass.title);
     return { success: true, id: newClass.id };
@@ -6678,61 +7142,66 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       title = titleOrData;
     }
 
-    setState((prev) => {
-      const exists = prev.classes.some((c) => c.id === id);
-      let updatedClasses: TrainingClass[];
+    const now = getNowISOString();
+    commitState(
+      (prev) => {
+        const exists = prev.classes.some((c) => c.id === id);
+        let updatedClasses: TrainingClass[];
 
-      if (exists) {
-        updatedClasses = prev.classes.map((c) => {
-          if (c.id === id) {
-            const finalReqs = reqs !== undefined ? reqs.map(r => r.trim()).filter(Boolean) : c.requirements;
-            const finalCount = finalReqs && finalReqs.length > 0 ? finalReqs.length : (reqCount !== undefined ? reqCount : c.requirementsCount);
+        if (exists) {
+          updatedClasses = prev.classes.map((c) => {
+            if (c.id === id) {
+              const finalReqs = reqs !== undefined ? reqs.map(r => r.trim()).filter(Boolean) : c.requirements;
+              const finalCount = finalReqs && finalReqs.length > 0 ? finalReqs.length : (reqCount !== undefined ? reqCount : c.requirementsCount);
+              return {
+                ...c,
+                title: title.trim() || c.title,
+                ...(code ? { code: code.trim().toUpperCase() } : {}),
+                ...(minAge !== undefined ? { minimumAge: minAge } : {}),
+                requirementsCount: finalCount,
+                requirements: finalReqs,
+              };
+            }
+            return c;
+          });
+        } else {
+          const finalReqs = reqs !== undefined ? reqs.map(r => r.trim()).filter(Boolean) : [];
+          const finalCount = finalReqs.length > 0 ? finalReqs.length : (reqCount || 8);
+          const newClass: TrainingClass = {
+            id,
+            code: code ? code.trim().toUpperCase() : id,
+            title: title.trim() || id,
+            minimumAge: minAge || 10,
+            requirementsCount: finalCount,
+            requirements: finalReqs,
+            active: true,
+          };
+          updatedClasses = [...prev.classes, newClass];
+        }
+
+        const updatedProgress = prev.trainingProgress.map((p) => {
+          if (p.targetId === id || p.targetTitle.toLowerCase() === title.trim().toLowerCase()) {
+            const cls = updatedClasses.find(c => c.id === id);
+            const newTotal = cls ? cls.requirementsCount : (reqCount || p.totalRequirements);
             return {
-              ...c,
-              title: title.trim() || c.title,
-              ...(code ? { code: code.trim().toUpperCase() } : {}),
-              ...(minAge !== undefined ? { minimumAge: minAge } : {}),
-              requirementsCount: finalCount,
-              requirements: finalReqs,
+              ...p,
+              targetId: id,
+              targetTitle: title.trim() || p.targetTitle,
+              totalRequirements: newTotal,
             };
           }
-          return c;
+          return p;
         });
-      } else {
-        const finalReqs = reqs !== undefined ? reqs.map(r => r.trim()).filter(Boolean) : [];
-        const finalCount = finalReqs.length > 0 ? finalReqs.length : (reqCount || 8);
-        const newClass: TrainingClass = {
-          id,
-          code: code ? code.trim().toUpperCase() : id,
-          title: title.trim() || id,
-          minimumAge: minAge || 10,
-          requirementsCount: finalCount,
-          requirements: finalReqs,
-          active: true,
+
+        return {
+          ...prev,
+          updatedAt: now,
+          classes: updatedClasses,
+          trainingProgress: updatedProgress,
         };
-        updatedClasses = [...prev.classes, newClass];
-      }
-
-      const updatedProgress = prev.trainingProgress.map((p) => {
-        if (p.targetId === id || p.targetTitle.toLowerCase() === title.trim().toLowerCase()) {
-          const cls = updatedClasses.find(c => c.id === id);
-          const newTotal = cls ? cls.requirementsCount : (reqCount || p.totalRequirements);
-          return {
-            ...p,
-            targetId: id,
-            targetTitle: title.trim() || p.targetTitle,
-            totalRequirements: newTotal,
-          };
-        }
-        return p;
-      });
-
-      return {
-        ...prev,
-        classes: updatedClasses,
-        trainingProgress: updatedProgress,
-      };
-    });
+      },
+      { saveLocal: true, pushCloud: true }
+    );
 
     logAction('training', 'ATUALIZACAO_CLASSE', `Módulo atualizado: ${title}`, id, title);
     return { success: true };
@@ -6769,10 +7238,15 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       active: true,
     };
 
-    setState((prev) => ({
-      ...prev,
-      specialties: [...prev.specialties, newSpecialty],
-    }));
+    const now = getNowISOString();
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        specialties: [...prev.specialties, newSpecialty],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
 
     logAction('training', 'CRIACAO_ESPECIALIDADE', `Nova medalha criada: ${newSpecialty.title} (${newSpecialty.category}) com ${reqs.length} requisitos`, newSpecialty.id, newSpecialty.title);
     return { success: true, id: newSpecialty.id };
@@ -6806,61 +7280,66 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       title = titleOrData;
     }
 
-    setState((prev) => {
-      const exists = prev.specialties.some((s) => s.id === id);
-      let updatedSpecialties: SpecialtyHonor[];
+    const now = getNowISOString();
+    commitState(
+      (prev) => {
+        const exists = prev.specialties.some((s) => s.id === id);
+        let updatedSpecialties: SpecialtyHonor[];
 
-      if (exists) {
-        updatedSpecialties = prev.specialties.map((s) => {
-          if (s.id === id) {
-            const finalReqs = reqs !== undefined ? reqs.map(r => r.trim()).filter(Boolean) : s.requirements;
-            const finalCount = finalReqs && finalReqs.length > 0 ? finalReqs.length : (reqCount !== undefined ? reqCount : s.requirementsCount);
+        if (exists) {
+          updatedSpecialties = prev.specialties.map((s) => {
+            if (s.id === id) {
+              const finalReqs = reqs !== undefined ? reqs.map(r => r.trim()).filter(Boolean) : s.requirements;
+              const finalCount = finalReqs && finalReqs.length > 0 ? finalReqs.length : (reqCount !== undefined ? reqCount : s.requirementsCount);
+              return {
+                ...s,
+                title: title.trim() || s.title,
+                ...(code ? { code: code.trim().toUpperCase() } : {}),
+                ...(cat ? { category: cat } : {}),
+                requirementsCount: finalCount,
+                requirements: finalReqs,
+              };
+            }
+            return s;
+          });
+        } else {
+          const finalReqs = reqs !== undefined ? reqs.map(r => r.trim()).filter(Boolean) : [];
+          const finalCount = finalReqs.length > 0 ? finalReqs.length : (reqCount || 6);
+          const newSpec: SpecialtyHonor = {
+            id,
+            code: code ? code.trim().toUpperCase() : id,
+            title: title.trim() || id,
+            category: cat || 'habilidades',
+            requirementsCount: finalCount,
+            requirements: finalReqs,
+            active: true,
+          };
+          updatedSpecialties = [...prev.specialties, newSpec];
+        }
+
+        const updatedProgress = prev.trainingProgress.map((p) => {
+          if (p.targetId === id || p.targetTitle.toLowerCase() === title.trim().toLowerCase()) {
+            const esp = updatedSpecialties.find(s => s.id === id);
+            const newTotal = esp ? esp.requirementsCount : (reqCount || p.totalRequirements);
             return {
-              ...s,
-              title: title.trim() || s.title,
-              ...(code ? { code: code.trim().toUpperCase() } : {}),
-              ...(cat ? { category: cat } : {}),
-              requirementsCount: finalCount,
-              requirements: finalReqs,
+              ...p,
+              targetId: id,
+              targetTitle: title.trim() || p.targetTitle,
+              totalRequirements: newTotal,
             };
           }
-          return s;
+          return p;
         });
-      } else {
-        const finalReqs = reqs !== undefined ? reqs.map(r => r.trim()).filter(Boolean) : [];
-        const finalCount = finalReqs.length > 0 ? finalReqs.length : (reqCount || 6);
-        const newSpec: SpecialtyHonor = {
-          id,
-          code: code ? code.trim().toUpperCase() : id,
-          title: title.trim() || id,
-          category: cat || 'habilidades',
-          requirementsCount: finalCount,
-          requirements: finalReqs,
-          active: true,
+
+        return {
+          ...prev,
+          updatedAt: now,
+          specialties: updatedSpecialties,
+          trainingProgress: updatedProgress,
         };
-        updatedSpecialties = [...prev.specialties, newSpec];
-      }
-
-      const updatedProgress = prev.trainingProgress.map((p) => {
-        if (p.targetId === id || p.targetTitle.toLowerCase() === title.trim().toLowerCase()) {
-          const esp = updatedSpecialties.find(s => s.id === id);
-          const newTotal = esp ? esp.requirementsCount : (reqCount || p.totalRequirements);
-          return {
-            ...p,
-            targetId: id,
-            targetTitle: title.trim() || p.targetTitle,
-            totalRequirements: newTotal,
-          };
-        }
-        return p;
-      });
-
-      return {
-        ...prev,
-        specialties: updatedSpecialties,
-        trainingProgress: updatedProgress,
-      };
-    });
+      },
+      { saveLocal: true, pushCloud: true }
+    );
 
     logAction('training', 'ATUALIZACAO_ESPECIALIDADE', `Formação/Medalha atualizada: ${title}`, id, title);
     return { success: true };
@@ -6870,11 +7349,16 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!can('training', 'ADMIN') && !can('training', 'EDIT') && !['diretor', 'admin_tecnico', 'instrutor', 'secretario'].includes(currentUser.role)) {
       return { success: false, error: 'Apenas Diretores, Secretários e Instrutores têm autorização para remover módulos.' };
     }
-    setState((prev) => ({
-      ...prev,
-      classes: prev.classes.filter((c) => c.id !== id),
-      trainingProgress: prev.trainingProgress.filter((p) => p.targetId !== id),
-    }));
+    const now = getNowISOString();
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        classes: prev.classes.filter((c) => c.id !== id),
+        trainingProgress: prev.trainingProgress.filter((p) => p.targetId !== id),
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
     logAction('training', 'REMOCAO_CLASSE', `Módulo removido: ${id}`, id);
     return { success: true };
   };
@@ -6883,11 +7367,16 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!can('training', 'ADMIN') && !can('training', 'EDIT') && !['diretor', 'admin_tecnico', 'instrutor', 'secretario'].includes(currentUser.role)) {
       return { success: false, error: 'Apenas Diretores, Secretários e Instrutores têm autorização para remover medalhas.' };
     }
-    setState((prev) => ({
-      ...prev,
-      specialties: prev.specialties.filter((s) => s.id !== id),
-      trainingProgress: prev.trainingProgress.filter((p) => p.targetId !== id),
-    }));
+    const now = getNowISOString();
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        specialties: prev.specialties.filter((s) => s.id !== id),
+        trainingProgress: prev.trainingProgress.filter((p) => p.targetId !== id),
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
     logAction('training', 'REMOCAO_ESPECIALIDADE', `Medalha removida: ${id}`, id);
     return { success: true };
   };
@@ -7830,7 +8319,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     content: string;
     isAnonymous?: boolean;
   }) => {
-    const linkedMember = getStrictLinkedMember(currentUser, state.members);
+    const liveState = stateRef.current;
+    const linkedMember = getStrictLinkedMember(currentUser, liveState.members);
     if (!linkedMember) {
       return { success: false, error: 'Apenas utilizadores vinculados a um membro podem enviar sugestões pelo Portal do Membro.' };
     }
@@ -7842,8 +8332,20 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const memberName = linkedMember.fullName || currentUser.name;
     const memberManualNumber = linkedMember.manualNumber;
 
-    const nextSeq = ((state.suggestions || []).length + 1).toString().padStart(4, '0');
-    const newId = `SUG-${state.settings.currentYear}-${nextSeq}`;
+    const year = liveState.settings.currentYear;
+    const pattern = new RegExp(`^SUG-${year}-(\\d+)$`);
+    let maxSeq = 0;
+    for (const sug of liveState.suggestions || []) {
+      const m = String(sug.id || '').match(pattern);
+      if (m) {
+        const parsed = parseInt(m[1], 10);
+        if (parsed > maxSeq) maxSeq = parsed;
+      }
+    }
+    const nextSeq = Math.max(maxSeq + 1, (liveState.suggestions || []).length + 1)
+      .toString()
+      .padStart(4, '0');
+    const newId = `SUG-${year}-${nextSeq}`;
     const now = getNowISOString();
 
     const newSuggestion: MemberSuggestion = {
@@ -7861,15 +8363,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updatedAt: now,
     };
 
-    const newState = {
-      ...state,
-      suggestions: [newSuggestion, ...(state.suggestions || [])],
-      updatedAt: now,
-    };
-
-    setState(newState);
-    saveStateToStorage(newState);
-    pushToFirestore(newState);
+    commitState(
+      (prev) => ({
+        ...prev,
+        suggestions: [newSuggestion, ...(prev.suggestions || [])],
+        updatedAt: now,
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
 
     const authorLabel = data.isAnonymous ? 'Um membro (Confidencial/Anónimo)' : memberName;
     addNotification({
@@ -8285,18 +8786,23 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     attachmentBase64?: string;
     accountId?: string;
   }) => {
-    const linkedMember = getStrictLinkedMember(currentUser, state.members);
+    if (!can('member_portal', 'VIEW')) {
+      return { success: false, error: 'Sem permissão para submeter comprovativos pelo Portal do Membro.' };
+    }
+    const liveState = stateRef.current;
+    const linkedMember = getStrictLinkedMember(currentUser, liveState.members);
     if (!linkedMember) {
       return { success: false, error: 'Apenas utilizadores vinculados a um membro podem submeter comprovativos no Portal do Membro.' };
     }
     const memberId = linkedMember.id;
     const memberName = linkedMember.fullName || currentUser.name;
 
-    const nextId = `PRF-${Date.now().toString().slice(-5)}`;
-    const selectedAccount = state.accounts.find((a) => a.id === data.accountId) || state.accounts[0];
+    const nextId = `PRF-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+    const selectedAccount = liveState.accounts.find((a) => a.id === data.accountId) || liveState.accounts[0];
 
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 8);
+    const now = getNowISOString();
 
     const newProof: PaymentProofReport = {
       id: nextId,
@@ -8313,20 +8819,21 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       expiresAt: expiresAt.toISOString(),
       accountId: selectedAccount
         ? selectedAccount.id
-        : (state.accounts.find((a) => a.active)?.id || state.accounts[0]?.id || ''),
-      accountName: selectedAccount ? selectedAccount.name : (state.accounts[0]?.name || 'Conta Geral'),
+        : (liveState.accounts.find((a) => a.active)?.id || liveState.accounts[0]?.id || ''),
+      accountName: selectedAccount ? selectedAccount.name : (liveState.accounts[0]?.name || 'Conta Geral'),
       isVerifiedByTreasurer: false,
       status: 'submetido',
-      createdAt: getNowISOString(),
+      createdAt: now,
     };
 
-    const newState = {
-      ...state,
-      paymentProofs: [newProof, ...state.paymentProofs],
-    };
-    setState(newState);
-    saveStateToStorage(newState);
-    pushToFirestore(newState);
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        paymentProofs: [newProof, ...prev.paymentProofs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
 
     addNotification({
       title: 'Comprovativo de Pagamento Enviado',
@@ -8347,7 +8854,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Apenas a Tesouraria tem competência para validar comprovativos de pagamento.' };
     }
 
-    const proof = state.paymentProofs.find((p) => p.id === proofId);
+    const liveState = stateRef.current;
+    const proof = liveState.paymentProofs.find((p) => p.id === proofId);
     if (!proof) return { success: false, error: 'Comprovativo não encontrado.' };
     if (proof.status === 'confirmado' || proof.isVerifiedByTreasurer) {
       return { success: false, error: 'Este comprovativo já foi validado anteriormente.' };
@@ -8359,15 +8867,22 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const now = getNowISOString();
 
     if (approve) {
-      // Cria recibo automático para o membro
-      const currentYear = state.settings.currentYear;
-      const existingRecNumbers = state.receipts.map((r) => r.receiptNumber);
+      const lockCheck = isDateInLockedFiscalPeriod(liveState.monthlyClosings, now);
+      if (lockCheck.locked) {
+        return {
+          success: false,
+          error: `O mês fiscal ${lockCheck.month}/${lockCheck.year} encontra-se encerrado. Solicite a reabertura à Direção antes de validar comprovativos.`,
+        };
+      }
+
+      const currentYear = liveState.settings.currentYear;
+      const existingRecNumbers = liveState.receipts.map((r) => r.receiptNumber);
       const receiptNumber = generateNextDocumentNumber('REC', currentYear, existingRecNumbers);
 
       const targetAccount =
-        state.accounts.find((a) => a.id === proof.accountId) ||
-        state.accounts.find((a) => a.active) ||
-        state.accounts[0];
+        liveState.accounts.find((a) => a.id === proof.accountId) ||
+        liveState.accounts.find((a) => a.active) ||
+        liveState.accounts[0];
       const targetAccountId = targetAccount?.id || proof.accountId || '';
 
       const newReceipt: PaymentReceipt = {
@@ -8391,56 +8906,61 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         accountName: targetAccount?.name || proof.accountName,
       };
 
-      setState((prev) => {
-        const updatedProofs = prev.paymentProofs.map((p) => {
-          if (p.id === proofId) {
-            return {
-              ...p,
-              status: 'confirmado' as const,
-              isVerifiedByTreasurer: true,
-              verifiedByTreasurerId: currentUser.id,
-              verifiedAt: now,
-            };
-          }
-          return p;
-        });
+      commitState(
+        (prev) => {
+          const updatedProofs = prev.paymentProofs.map((p) => {
+            if (p.id === proofId) {
+              return {
+                ...p,
+                status: 'confirmado' as const,
+                isVerifiedByTreasurer: true,
+                verifiedByTreasurerId: currentUser.id,
+                verifiedAt: now,
+              };
+            }
+            return p;
+          });
 
-        // Credita na conta institucional escolhida pelo membro
-        const resolvedId = targetAccount?.id || targetAccountId;
-        const updatedAccounts = prev.accounts.map((a) => {
-          if (a.id === resolvedId) {
-            return { ...a, currentBalanceInCents: a.currentBalanceInCents + proof.amountInCents };
-          }
-          return a;
-        });
+          const resolvedId = targetAccount?.id || targetAccountId;
+          const updatedAccounts = prev.accounts.map((a) => {
+            if (a.id === resolvedId) {
+              return { ...a, currentBalanceInCents: a.currentBalanceInCents + proof.amountInCents };
+            }
+            return a;
+          });
 
-        return {
-          ...prev,
-          updatedAt: now,
-          paymentProofs: updatedProofs,
-          receipts: [newReceipt, ...prev.receipts],
-          accounts: updatedAccounts,
-        };
-      });
+          return {
+            ...prev,
+            updatedAt: now,
+            paymentProofs: updatedProofs,
+            receipts: [newReceipt, ...prev.receipts],
+            accounts: updatedAccounts,
+          };
+        },
+        { saveLocal: true, pushCloud: true }
+      );
 
       logAction('treasury', 'VALIDACAO_COMPROVATIVO', `Comprovativo aprovado, recibo ${receiptNumber} gerado e creditado na conta ${proof.accountName || 'Geral'}`, proofId, receiptNumber);
     } else {
-      setState((prev) => {
-        const updatedProofs = prev.paymentProofs.map((p) => {
-          if (p.id === proofId) {
-            return {
-              ...p,
-              status: 'rejeitado' as const,
-              isVerifiedByTreasurer: false,
-              rejectionReason: rejectionReason || 'Comprovativo ilegível ou montante divergente.',
-              verifiedByTreasurerId: currentUser.id,
-              verifiedAt: now,
-            };
-          }
-          return p;
-        });
-        return { ...prev, paymentProofs: updatedProofs };
-      });
+      commitState(
+        (prev) => ({
+          ...prev,
+          updatedAt: now,
+          paymentProofs: prev.paymentProofs.map((p) =>
+            p.id === proofId
+              ? {
+                  ...p,
+                  status: 'rejeitado' as const,
+                  isVerifiedByTreasurer: false,
+                  rejectionReason: rejectionReason || 'Comprovativo ilegível ou montante divergente.',
+                  verifiedByTreasurerId: currentUser.id,
+                  verifiedAt: now,
+                }
+              : p
+          ),
+        }),
+        { saveLocal: true, pushCloud: true }
+      );
 
       logAction('treasury', 'REJEICAO_COMPROVATIVO', `Comprovativo rejeitado: ${rejectionReason}`, proofId, proofId, rejectionReason);
     }
@@ -8468,8 +8988,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Apenas o Administrador Técnico tem autorização para criar contas de utilizador.' };
     }
 
+    const cleanPassword = (user.password || '').trim();
+    if (!cleanPassword) {
+      return { success: false, error: 'É obrigatório definir uma palavra-passe inicial para a conta.' };
+    }
+
+    const liveState = stateRef.current;
     const emailClean = user.email.trim().toLowerCase();
-    const exists = state.users.some((u) => u.email.trim().toLowerCase() === emailClean);
+    const exists = liveState.users.some((u) => u.email.trim().toLowerCase() === emailClean);
     if (exists) {
       return { success: false, error: 'Já existe uma conta de acesso com este endereço de e-mail.' };
     }
@@ -8483,9 +9009,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const linkedMemberId = isInstitutional ? undefined : user.linkedMemberId;
 
     const nowISO = getNowISOString();
-    const newId = `USR-${Date.now().toString().slice(-4)}`;
+    let newId = `USR-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+    while (liveState.users.some((u) => u.id === newId)) {
+      newId = `USR-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+    }
+
     const draftUser: UserAccount = {
       ...user,
+      password: cleanPassword,
       id: newId,
       linkedMemberId,
       createdAt: nowISO,
@@ -8493,7 +9024,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const { syncedUser: newUser, updatedMembers } = syncUserWithLinkedMember(
       draftUser,
-      state.members,
+      liveState.members,
       nowISO,
       {
         name: user.name,
@@ -8504,7 +9035,6 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     );
 
-    const updatedUsers = [...state.users, newUser];
     const auditEntry = createAuditLog(
       currentUser.id,
       currentUser.name,
@@ -8515,16 +9045,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       newId,
       newUser.email
     );
-    const newState: ClubDatabaseState = {
-      ...state,
-      users: updatedUsers,
-      members: updatedMembers,
-      auditLogs: [auditEntry, ...state.auditLogs],
-      updatedAt: nowISO,
-    };
-    setState(newState);
-    saveStateToStorage(newState);
-    pushToFirestore(newState);
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        users: [...prev.users, newUser],
+        members: updatedMembers,
+        auditLogs: [auditEntry, ...prev.auditLogs],
+        updatedAt: nowISO,
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
 
     return { success: true };
   };
@@ -9209,7 +9740,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cleaned = cleanSystemStorageSpace(state, currentUser);
     hasLoadedFromCloudRef.current = true;
     setState(cleaned);
-    await pushToFirestore(cleaned, { allowEmptyWrite: true });
+    const pushRes = await pushToFirestore(cleaned, { allowEmptyWrite: true });
+    if (!pushRes.success && !pushRes.queuedOffline) {
+      return { success: false, error: pushRes.error || 'Erro ao sincronizar limpeza na nuvem.' };
+    }
     return { success: true };
   };
 
@@ -10078,7 +10612,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       title: cleanTitle,
       description: data.description?.trim() || undefined,
       assignedMemberName: data.assignedMemberName?.trim() || undefined,
-      dueDate: data.dueDate || now.slice(0, 10),
+      dueDate: data.dueDate || getTodayISODate(),
       status: 'pendente',
       createdByName: currentUser.name,
       createdAt: now,
@@ -10214,7 +10748,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       id: `TAWD-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
       unitId: unit.id,
       title: cleanTitle,
-      date: data.date || now.slice(0, 10),
+      date: data.date || getTodayISODate(),
       description: data.description?.trim() || undefined,
     };
 
@@ -10272,6 +10806,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resubmitEnrollmentRequest,
         markEnrollmentUnderReview,
         updateEnrollmentReviewMessage,
+        requestEnrollmentDocuments,
+        confirmEnrollmentDocumentsDelivered,
+        cancelEnrollmentDocumentRequest,
+        submitEnrollmentRequestedDocuments,
         approveEnrollmentRequest,
         rejectEnrollmentRequest,
         updateMemberDocumentationStatus,

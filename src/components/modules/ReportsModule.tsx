@@ -11,7 +11,8 @@ import {
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { formatKz } from '../../utils/currency';
-import { formatDateAO } from '../../utils/date';
+import { formatDateAO, getTodayISODate } from '../../utils/date';
+import { buildSafeCsv, triggerCsvDownload } from '../../utils/fileUpload';
 import { ROLE_LABELS, hasViewActivityFinancialsPermission } from '../../services/permissionService';
 import { OfficialDocumentSignatures } from '../documents';
 import { getMemberTeamLabel } from '../../services/accountSyncService';
@@ -32,45 +33,80 @@ export const ReportsModule: React.FC = () => {
       return;
     }
 
-    let csvContent = 'data:text/csv;charset=utf-8,';
+    let csv = '';
 
     if (reportType === 'members') {
-      csvContent += 'ID;Numero_Manual;Nome_Completo;Categoria;Equipa;BI;Telefone;Renovacao;Estado\n';
-      state.members.forEach((m) => {
-        csvContent += `${m.id};${m.manualNumber};"${m.fullName}";${m.category};"${getMemberTeamLabel(m, state.users)}";${m.identityCardNumber};${m.phone};${m.annualRenewalYear};${m.status}\n`;
-      });
+      csv = buildSafeCsv(
+        ['ID', 'Numero_Manual', 'Nome_Completo', 'Categoria', 'Equipa', 'BI', 'Telefone', 'Renovacao', 'Estado'],
+        state.members.map((m) => [
+          m.id,
+          m.manualNumber,
+          m.fullName,
+          m.category,
+          getMemberTeamLabel(m, state.users),
+          m.identityCardNumber,
+          m.phone,
+          m.annualRenewalYear,
+          m.status,
+        ])
+      );
     } else if (reportType === 'treasury') {
-      csvContent += 'Recibo;Membro;Conceito;Periodo;Valor_Kz;Metodo;Data;Estado\n';
-      state.receipts.forEach((r) => {
-        csvContent += `${r.receiptNumber};"${r.memberName}";"${r.feeTitle}";"${r.periodLabel}";${r.amountPaidInCents / 100};${r.paymentMethod};${r.paidAt};${r.status}\n`;
-      });
+      csv = buildSafeCsv(
+        ['Recibo', 'Membro', 'Conceito', 'Periodo', 'Valor_Kz', 'Metodo', 'Data', 'Estado'],
+        state.receipts.map((r) => [
+          r.receiptNumber,
+          r.memberName,
+          r.feeTitle,
+          r.periodLabel,
+          (r.amountPaidInCents / 100).toFixed(2),
+          r.paymentMethod,
+          r.paidAt,
+          r.status,
+        ])
+      );
     } else if (reportType === 'activities') {
       if (canViewActivityFinancials) {
-        csvContent += 'ID;Titulo;Tipo;Data;Local;Fase;Custo_Estimado_Kz;Custo_Aprovado_Kz\n';
-        state.activities.forEach((a) => {
-          csvContent += `${a.id};"${a.title}";${a.type};${a.startDate};"${a.location}";${a.stage};${a.costEstimatedInCents / 100};${a.costApprovedInCents / 100}\n`;
-        });
+        csv = buildSafeCsv(
+          ['ID', 'Titulo', 'Tipo', 'Data', 'Local', 'Fase', 'Custo_Estimado_Kz', 'Custo_Aprovado_Kz'],
+          state.activities.map((a) => [
+            a.id,
+            a.title,
+            a.type,
+            a.startDate,
+            a.location,
+            a.stage,
+            (a.costEstimatedInCents / 100).toFixed(2),
+            (a.costApprovedInCents / 100).toFixed(2),
+          ])
+        );
       } else {
-        csvContent += 'ID;Titulo;Tipo;Data;Local;Fase\n';
-        state.activities.forEach((a) => {
-          csvContent += `${a.id};"${a.title}";${a.type};${a.startDate};"${a.location}";${a.stage}\n`;
-        });
+        csv = buildSafeCsv(
+          ['ID', 'Titulo', 'Tipo', 'Data', 'Local', 'Fase'],
+          state.activities.map((a) => [a.id, a.title, a.type, a.startDate, a.location, a.stage])
+        );
       }
     } else {
-      csvContent += 'ID;Membro;Tipo;Titulo;Requisitos_Concluidos;Total_Requisitos;Investidura_Aprovada\n';
-      state.trainingProgress.forEach((t) => {
-        const mem = state.members.find((m) => m.id === t.memberId);
-        csvContent += `${t.id};"${mem?.fullName || t.memberId}";${t.type};"${t.targetTitle}";${t.completedRequirements.length};${t.totalRequirements};${t.finalAuthorizedApproval}\n`;
-      });
+      csv = buildSafeCsv(
+        ['ID', 'Membro', 'Tipo', 'Titulo', 'Requisitos_Concluidos', 'Total_Requisitos', 'Investidura_Aprovada'],
+        state.trainingProgress.map((t) => {
+          const mem = state.members.find((m) => m.id === t.memberId);
+          return [
+            t.id,
+            mem?.fullName || t.memberId,
+            t.type,
+            t.targetTitle,
+            t.completedRequirements.length,
+            t.totalRequirements,
+            t.finalAuthorizedApproval,
+          ];
+        })
+      );
     }
 
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Relatorio_Clube_DAlvorada_${reportType}_${state.settings.currentYear}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    triggerCsvDownload(
+      csv,
+      `Relatorio_Clube_DAlvorada_${reportType}_${state.settings.currentYear}.csv`
+    );
   };
 
   const handlePrint = () => {
@@ -184,7 +220,7 @@ export const ReportsModule: React.FC = () => {
             {reportType === 'training' && 'Mapa Geral de Módulos, Medalhas e Investidura'}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Ano Fiscal: {state.settings.currentYear} · Emitido em: {formatDateAO(new Date().toISOString())}
+            Ano Fiscal: {state.settings.currentYear} · Emitido em: {formatDateAO(getTodayISODate())}
           </p>
         </div>
 

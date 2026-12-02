@@ -222,14 +222,6 @@ export const MessagingModule: React.FC = () => {
     }
   };
 
-  if (!can('messaging', 'VIEW')) {
-    return (
-      <div className="p-6 text-xs text-slate-600">
-        Sem permissão para aceder ao módulo de mensagens.
-      </div>
-    );
-  }
-
   const sentMessages = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
     return [...(state.messages || [])]
@@ -250,6 +242,14 @@ export const MessagingModule: React.FC = () => {
     const latest = (state.messages || []).find((m) => m.id === readReportMessage.id) || readReportMessage;
     return computeMessageReadStats(latest, state.members);
   }, [readReportMessage, state.messages, state.members]);
+
+  if (!can('messaging', 'VIEW')) {
+    return (
+      <div className="p-6 text-xs text-slate-600">
+        Sem permissão para aceder ao módulo de mensagens.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 w-full max-w-full min-w-0">

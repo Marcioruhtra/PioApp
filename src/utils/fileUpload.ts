@@ -422,10 +422,27 @@ export function downloadDocumentFile(base64OrUrl: string, fileName: string): boo
   return true;
 }
 
+export function sanitizeCsvCell(value: unknown): string {
+  const raw = String(value ?? '');
+  const trimmedLeading = raw.replace(/^[\s\u00A0]+/, '');
+  const needsFormulaEscape = /^[=+\-@\t\r]/.test(trimmedLeading);
+  const safeValue = needsFormulaEscape ? `'${raw}` : raw;
+  return `"${safeValue.replace(/"/g, '""')}"`;
+}
+
+export function buildSafeCsv(headers: string[], rows: Array<Array<unknown>>, delimiter = ';'): string {
+  const lines = [
+    headers.map((h) => sanitizeCsvCell(h)).join(delimiter),
+    ...rows.map((row) => row.map((cell) => sanitizeCsvCell(cell)).join(delimiter)),
+  ];
+  return `\uFEFF${lines.join('\n')}`;
+}
+
 export function triggerCsvDownload(csvContent: string, filename: string): boolean {
   if (!csvContent) return false;
   const safeName = (filename || 'lista.csv').trim();
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const normalizedContent = csvContent.startsWith('\uFEFF') ? csvContent : `\uFEFF${csvContent}`;
+  const blob = new Blob([normalizedContent], { type: 'text/csv;charset=utf-8;' });
   const blobUrl = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = blobUrl;

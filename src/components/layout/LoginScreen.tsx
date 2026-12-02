@@ -18,16 +18,20 @@ import { MemberRegistrationForm } from '../members/MemberRegistrationForm';
 import { MemberReconfirmationForm } from '../members/MemberReconfirmationForm';
 import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
 import { Member, MemberEnrollmentRequest } from '../../types';
-import { formatDateTimeAO } from '../../utils/date';
+import { formatDateTimeAO, getAngolaCurrentYear } from '../../utils/date';
 import {
   evaluateEnrollmentAvailability,
   findMemberForReconfirmation,
-  isAutoArchivedForNonReconfirmation,
+  getAccountLoginBlockReason,
   lookupMemberOrEnrollmentStatus,
+  prepareReconciledLoginSnapshot,
   reconcileApprovedEnrollmentsWithMembers,
   UnifiedEnrollmentLookupResult,
 } from '../../services/enrollmentService';
-import { isPendingMemberAccountConfirmation } from '../../services/accountSyncService';
+import {
+  isInstitutionalAccountRecord,
+  resolveLinkedMember,
+} from '../../services/accountSyncService';
 
 interface LoginScreenProps {
   onLogin: () => void;
@@ -171,20 +175,48 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         }
       }
 
+      let syncedCloudState: ReturnType<typeof syncFromCloud> | null = null;
       if (docSnap && docSnap.exists()) {
         cloudData = docSnap.data();
-        // Unificação imediata: sincroniza o estado global da nuvem antes da validação
+        // Unificação imediata: sincroniza e reconcilia o estado global da nuvem antes da validação
         if (cloudData && Array.isArray(cloudData.users)) {
-          syncFromCloud(cloudData);
+          syncedCloudState = syncFromCloud(cloudData);
         }
       }
 
-      // Utilizadores e membros para pesquisa (prioridade total para os dados lidos da nuvem, incluindo listas vazias)
-      const usersToSearch =
-        cloudData && Array.isArray(cloudData.users) ? cloudData.users : state.users;
+      // Garante que a validação usa sempre os dados reconciliados/finalizados (e não registos brutos desatualizados)
+      const effectiveSnapshot = syncedCloudState
+        ? {
+            users: syncedCloudState.users,
+            members: syncedCloudState.members,
+            enrollmentConfig: syncedCloudState.settings.enrollmentConfig,
+          }
+        : prepareReconciledLoginSnapshot({
+            users: cloudData && Array.isArray(cloudData.users) ? cloudData.users : state.users,
+            members: cloudData && Array.isArray(cloudData.members) ? cloudData.members : state.members,
+            enrollmentRequests:
+              cloudData && Array.isArray(cloudData.enrollmentRequests)
+                ? cloudData.enrollmentRequests
+                : state.enrollmentRequests,
+            deletionRequests:
+              cloudData && Array.isArray(cloudData.deletionRequests)
+                ? cloudData.deletionRequests
+                : state.deletionRequests,
+            auditLogs:
+              cloudData && Array.isArray(cloudData.auditLogs)
+                ? cloudData.auditLogs
+                : state.auditLogs,
+            enrollmentConfig:
+              (cloudData && cloudData.settings && cloudData.settings.enrollmentConfig) ||
+              state.settings.enrollmentConfig,
+            currentYear:
+              (cloudData && cloudData.settings && cloudData.settings.currentYear) ||
+              state.settings.currentYear ||
+              getAngolaCurrentYear(),
+          });
 
-      const membersToSearch =
-        cloudData && Array.isArray(cloudData.members) ? cloudData.members : state.members;
+      const usersToSearch = effectiveSnapshot.users;
+      const membersToSearch = effectiveSnapshot.members;
 
       const cleanLower = cleanId.toLowerCase();
 
@@ -216,49 +248,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       }
 
       // 6. Validação de palavra-passe com o registo da nuvem
-      if (user.password && user.password !== password) {
+      if (!user.password || user.password !== password) {
         setErrorMessage(GENERIC_LOGIN_ERROR);
         return;
       }
 
-      const resolvedMember =
-        user.linkedMemberId
-          ? membersToSearch.find((m: any) => m && (m.id === user.linkedMemberId || m.manualNumber === user.linkedMemberId))
-          : matchingMember;
+      const resolvedMember = isInstitutionalAccountRecord(user)
+        ? undefined
+        : resolveLinkedMember(user, membersToSearch) || matchingMember;
 
-      // 7. Verificação de conta ativa, arquivamento da ficha e confirmação do Diretor na nuvem
-      const activeEnrollmentConfig =
-        (cloudData && cloudData.settings && cloudData.settings.enrollmentConfig) ||
-        state.settings.enrollmentConfig;
-      const isReconfCurrentlyOpen = evaluateEnrollmentAvailability(activeEnrollmentConfig).isReconfirmationOpen;
+      // 7. Verificação de conta ativa, arquivamento da ficha e confirmação do Diretor no estado reconciliado
+      const activeEnrollmentConfig = effectiveSnapshot.enrollmentConfig;
+      const loginBlockReason = getAccountLoginBlockReason({
+        user,
+        resolvedMember,
+        enrollmentConfig: activeEnrollmentConfig,
+        genericErrorMessage: GENERIC_LOGIN_ERROR,
+      });
 
-      if (user.active === false) {
-        if (isPendingMemberAccountConfirmation(user)) {
-          setErrorMessage('A sua conta de login foi criada e aguarda confirmação do Diretor para ser ativada.');
-        } else if (isAutoArchivedForNonReconfirmation(resolvedMember)) {
-          setErrorMessage(
-            isReconfCurrentlyOpen
-              ? 'A sua ficha foi arquivada automaticamente por falta de reconfirmação no período anterior. Como a reconfirmação está aberta, utilize "Fazer Reconfirmação de Dados" ou "Consultar estado de inscrição" abaixo para reativar a sua conta.'
-              : 'A sua ficha encontra-se arquivada automaticamente por falta de reconfirmação no período indicado e não está ativa. Consulte o estado da sua inscrição abaixo ou aguarde um novo período de reconfirmação.'
-          );
-        } else if (user.deactivatedByArchive || resolvedMember?.status === 'arquivado') {
-          setErrorMessage('A sua ficha de membro encontra-se arquivada e a sua conta de login foi desativada. Contacte a Direção ou Secretaria.');
-        } else {
-          setErrorMessage(GENERIC_LOGIN_ERROR);
-        }
-        return;
-      }
-
-      if (resolvedMember?.status === 'arquivado' && user.role !== 'admin_tecnico' && user.id !== 'INST-001' && user.id !== 'USR-ADMIN') {
-        if (isAutoArchivedForNonReconfirmation(resolvedMember)) {
-          setErrorMessage(
-            isReconfCurrentlyOpen
-              ? 'A sua ficha foi arquivada automaticamente por falta de reconfirmação no período anterior. Como a reconfirmação está aberta, utilize "Fazer Reconfirmação de Dados" ou "Consultar estado de inscrição" abaixo para reativar a sua conta.'
-              : 'A sua ficha encontra-se arquivada automaticamente por falta de reconfirmação no período indicado e não está ativa. Consulte o estado da sua inscrição abaixo ou aguarde um novo período de reconfirmação.'
-          );
-        } else {
-          setErrorMessage('A sua ficha de membro encontra-se arquivada e a sua conta de login foi desativada. Contacte a Direção ou Secretaria.');
-        }
+      if (loginBlockReason) {
+        setErrorMessage(loginBlockReason);
         return;
       }
 
@@ -308,7 +317,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     e.preventDefault();
     let requests = state.enrollmentRequests || [];
     let members = state.members || [];
-    let currentYear = state.settings.currentYear || new Date().getFullYear();
+    let currentYear = state.settings.currentYear || getAngolaCurrentYear();
     let deletions = state.deletionRequests || [];
     let auditLogs = state.auditLogs || [];
 
@@ -359,7 +368,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setIsSearchingReconf(true);
     let members = state.members || [];
     let requests = state.enrollmentRequests || [];
-    let currentYear = state.settings.currentYear || new Date().getFullYear();
+    let currentYear = state.settings.currentYear || getAngolaCurrentYear();
     let deletions = state.deletionRequests || [];
     let auditLogs = state.auditLogs || [];
 
@@ -426,8 +435,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </div>
               )}
               {errorMessage && (
-                <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-lg text-xs flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-lg text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
                   <span>{errorMessage}</span>
                 </div>
               )}

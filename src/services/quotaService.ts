@@ -15,6 +15,9 @@ import {
   TreasuryAccount,
 } from '../types';
 import { ROLE_PERMISSIONS_MATRIX, hasPermission } from './permissionService';
+import { getAngolaCurrentYear, getTodayISODate } from '../utils/date';
+
+export { getTodayISODate };
 
 export type MemberQuotaStatus = 'regularizado' | 'parcial' | 'em_atraso' | 'antecipado';
 
@@ -82,14 +85,6 @@ export function formatCalendarDateISO(date: Date): string {
   const y = date.getUTCFullYear();
   const m = String(date.getUTCMonth() + 1).padStart(2, '0');
   const d = String(date.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-export function getTodayISODate(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
@@ -227,7 +222,7 @@ export function resolveQuotaConfig(
   settings?: Partial<ClubSettings>,
   fees: FeeDefinition[] = []
 ): QuotaConfig {
-  const year = settings?.currentYear || new Date().getFullYear();
+  const year = settings?.currentYear || getAngolaCurrentYear();
   const configured = settings?.quotaConfig;
 
   const dailyQuotaFee =
@@ -368,7 +363,7 @@ export function calculateMemberQuotaSummary(
   const newPeriodsGrossDueInCents = Math.max(0, periodsCharged * unitQuotaInCents);
   const grossDueInCents = newPeriodsGrossDueInCents + carryDebt + carryWaived;
 
-  const cycleYear = Number((config.cycleStartDate || '').slice(0, 4)) || new Date().getUTCFullYear();
+  const cycleYear = Number((config.cycleStartDate || '').slice(0, 4)) || getAngolaCurrentYear();
   const memberWaivers = (quotaWaivers || [])
     .filter(
       (w) =>
@@ -562,7 +557,7 @@ export function buildFixedQuotaFeeDefinition(
     amountInCents: quotaConfig.amountInCents,
     targetCategory: existingFixed?.targetCategory || 'todas',
     active: true,
-    year: settings?.currentYear || new Date().getFullYear(),
+    year: settings?.currentYear || getAngolaCurrentYear(),
   };
 }
 

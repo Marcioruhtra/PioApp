@@ -1,19 +1,144 @@
 /**
- * Utilitários de Data e Hora adaptados para Angola (DD/MM/AAAA)
+ * Utilitários de Data e Hora adaptados para Angola (Africa/Luanda, UTC+01:00, DD/MM/AAAA)
  */
+
+export const ANGOLA_TIMEZONE = 'Africa/Luanda';
+export const ANGOLA_UTC_OFFSET_MINUTES = 60; // WAT (UTC+01:00) durante todo o ano
+
+export interface AngolaDateParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  isoDate: string; // AAAA-MM-DD
+  timeHHMM: string; // HH:mm
+}
+
+let cachedLuandaFormatter: Intl.DateTimeFormat | null = null;
+
+function getLuandaFormatter(): Intl.DateTimeFormat | null {
+  if (cachedLuandaFormatter) return cachedLuandaFormatter;
+  try {
+    cachedLuandaFormatter = new Intl.DateTimeFormat('en-GB', {
+      timeZone: ANGOLA_TIMEZONE,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    return cachedLuandaFormatter;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Converte qualquer data/timestamp para os componentes exatos no fuso horário local de Angola (Africa/Luanda).
+ * Datas puras ISO (AAAA-MM-DD) são preservadas sem deslocamento de fuso horário.
+ */
+export function getAngolaDateParts(
+  dateStringOrTimestamp?: string | number | Date | null
+): AngolaDateParts | null {
+  if (dateStringOrTimestamp === undefined || dateStringOrTimestamp === null || dateStringOrTimestamp === '') {
+    return null;
+  }
+
+  if (typeof dateStringOrTimestamp === 'string') {
+    const isoDateMatch = dateStringOrTimestamp.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (isoDateMatch) {
+      const year = Number(isoDateMatch[1]);
+      const month = Number(isoDateMatch[2]);
+      const day = Number(isoDateMatch[3]);
+      return {
+        year,
+        month,
+        day,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        isoDate: `${isoDateMatch[1]}-${isoDateMatch[2]}-${isoDateMatch[3]}`,
+        timeHHMM: '00:00',
+      };
+    }
+  }
+
+  const d = dateStringOrTimestamp instanceof Date ? dateStringOrTimestamp : new Date(dateStringOrTimestamp);
+  if (isNaN(d.getTime())) return null;
+
+  const formatter = getLuandaFormatter();
+  if (formatter) {
+    try {
+      const parts = formatter.formatToParts(d);
+      const map: Record<string, string> = {};
+      for (const p of parts) {
+        if (p.type !== 'literal') map[p.type] = p.value;
+      }
+      const year = Number(map.year);
+      const month = Number(map.month);
+      const day = Number(map.day);
+      const hour = Number(map.hour) % 24;
+      const minute = Number(map.minute);
+      const second = Number(map.second);
+      if ([year, month, day, hour, minute, second].every((n) => !Number.isNaN(n))) {
+        return {
+          year,
+          month,
+          day,
+          hour,
+          minute,
+          second,
+          isoDate: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+          timeHHMM: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+        };
+      }
+    } catch {
+      // Fallback para cálculo exato UTC+1 abaixo
+    }
+  }
+
+  const shifted = new Date(d.getTime() + ANGOLA_UTC_OFFSET_MINUTES * 60_000);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  const hour = shifted.getUTCHours();
+  const minute = shifted.getUTCMinutes();
+  const second = shifted.getUTCSeconds();
+
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    second,
+    isoDate: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+    timeHHMM: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+  };
+}
+
+export function getAngolaCurrentYear(referenceDate: Date = new Date()): number {
+  return getAngolaDateParts(referenceDate)?.year ?? new Date().getUTCFullYear();
+}
+
+export function getAngolaCurrentMonth(referenceDate: Date = new Date()): number {
+  return getAngolaDateParts(referenceDate)?.month ?? new Date().getUTCMonth() + 1;
+}
 
 export function formatDateAO(dateStringOrTimestamp?: string | number | Date | null): string {
   if (!dateStringOrTimestamp) return '-';
 
   try {
-    const d = new Date(dateStringOrTimestamp);
-    if (isNaN(d.getTime())) return String(dateStringOrTimestamp);
+    const parts = getAngolaDateParts(dateStringOrTimestamp);
+    if (!parts) return String(dateStringOrTimestamp);
 
-    const day = d.getDate().toString().padStart(2, '0');
-    const month = (d.getMonth() + 1).toString().padStart(2, '0');
-    const year = d.getFullYear();
-
-    return `${day}/${month}/${year}`;
+    const day = String(parts.day).padStart(2, '0');
+    const month = String(parts.month).padStart(2, '0');
+    return `${day}/${month}/${parts.year}`;
   } catch {
     return String(dateStringOrTimestamp);
   }
@@ -23,28 +148,86 @@ export function formatDateTimeAO(dateStringOrTimestamp?: string | number | Date 
   if (!dateStringOrTimestamp) return '-';
 
   try {
-    const d = new Date(dateStringOrTimestamp);
-    if (isNaN(d.getTime())) return String(dateStringOrTimestamp);
+    const parts = getAngolaDateParts(dateStringOrTimestamp);
+    if (!parts) return String(dateStringOrTimestamp);
 
-    const day = d.getDate().toString().padStart(2, '0');
-    const month = (d.getMonth() + 1).toString().padStart(2, '0');
-    const year = d.getFullYear();
-    const hours = d.getHours().toString().padStart(2, '0');
-    const minutes = d.getMinutes().toString().padStart(2, '0');
-
-    return `${day}/${month}/${year} às ${hours}:${minutes}`;
+    const day = String(parts.day).padStart(2, '0');
+    const month = String(parts.month).padStart(2, '0');
+    return `${day}/${month}/${parts.year} às ${parts.timeHHMM}`;
   } catch {
     return String(dateStringOrTimestamp);
   }
 }
 
-export function getTodayISODate(): string {
-  const d = new Date();
-  return d.toISOString().split('T')[0];
+export function formatTimeAO(dateStringOrTimestamp?: string | number | Date | null): string {
+  if (!dateStringOrTimestamp) return '-';
+  try {
+    const parts = getAngolaDateParts(dateStringOrTimestamp);
+    return parts ? parts.timeHHMM : String(dateStringOrTimestamp);
+  } catch {
+    return String(dateStringOrTimestamp);
+  }
+}
+
+export function getTodayISODate(referenceDate: Date = new Date()): string {
+  const parts = getAngolaDateParts(referenceDate);
+  if (parts) return parts.isoDate;
+  const shifted = new Date(Date.now() + ANGOLA_UTC_OFFSET_MINUTES * 60_000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+export function getNowAngolaTimeString(referenceDate: Date = new Date()): string {
+  const parts = getAngolaDateParts(referenceDate);
+  if (parts) return parts.timeHHMM;
+  const shifted = new Date(Date.now() + ANGOLA_UTC_OFFSET_MINUTES * 60_000);
+  return shifted.toISOString().slice(11, 16);
 }
 
 export function getNowISOString(): string {
   return new Date().toISOString();
+}
+
+/**
+ * Converte data (AAAA-MM-DD) e hora (HH:mm) interpretadas explicitamente no fuso horário de Angola (UTC+01:00)
+ * para um objeto Date (instante exato UTC).
+ */
+export function parseAngolaDateTime(
+  dateStr?: string,
+  timeStr?: string,
+  defaultTime: string = '00:00',
+  defaultSeconds: number = 0
+): Date | null {
+  const cleanDate = String(dateStr || '').trim();
+  if (!cleanDate) return null;
+
+  const dateMatch = cleanDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dateMatch) return null;
+
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  const checkDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() !== month - 1 ||
+    checkDate.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const cleanTime = String(timeStr || '').trim() || defaultTime;
+  const timeMatch = cleanTime.match(/^(\d{2}):(\d{2})$/);
+  if (!timeMatch) return null;
+
+  const hours = Number(timeMatch[1]);
+  const minutes = Number(timeMatch[2]);
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+
+  const utcMs = Date.UTC(year, month - 1, day, hours - 1, minutes, defaultSeconds, 0);
+  const parsed = new Date(utcMs);
+  return isNaN(parsed.getTime()) ? null : parsed;
 }
 
 export function getMonthNamePT(monthNumber: number): string {
@@ -58,11 +241,6 @@ export function getMonthNamePT(monthNumber: number): string {
 /**
  * Gera automaticamente o Número de Matrícula do membro segundo o padrão oficial:
  * EBX-XXXMMAA
- * Onde:
- * - EBX-: Prefixo oficial do clube
- * - XXX: Os 3 últimos carateres do Bilhete de Identidade (B.I.)
- * - MM: 2 dígitos do mês de nascimento
- * - AA: 2 últimos dígitos do ano de nascimento
  */
 export function generateManualNumber(identityCardNumber: string, birthDate: string): string {
   const cleanBI = (identityCardNumber || '').trim().replace(/\s+/g, '').toUpperCase();
@@ -85,7 +263,7 @@ export function generateManualNumber(identityCardNumber: string, birthDate: stri
 }
 
 /**
- * Calcula a idade exata em anos a partir de uma data ISO (AAAA-MM-DD).
+ * Calcula a idade exata em anos a partir de uma data ISO (AAAA-MM-DD), considerando a data local de Angola.
  */
 export function calculateAgeYears(birthDateStr?: string, referenceDate: Date = new Date()): number | null {
   if (!birthDateStr) return null;
@@ -97,11 +275,11 @@ export function calculateAgeYears(birthDateStr?: string, referenceDate: Date = n
     return null;
   }
 
-  let age = referenceDate.getFullYear() - birthYear;
-  const currentMonth = referenceDate.getMonth() + 1;
-  const currentDay = referenceDate.getDate();
+  const refParts = getAngolaDateParts(referenceDate);
+  if (!refParts) return null;
 
-  if (currentMonth < birthMonth || (currentMonth === birthMonth && currentDay < birthDay)) {
+  let age = refParts.year - birthYear;
+  if (refParts.month < birthMonth || (refParts.month === birthMonth && refParts.day < birthDay)) {
     age -= 1;
   }
 
@@ -138,11 +316,7 @@ function parseISODateParts(dateStr?: string): { year: number; month: number; day
 }
 
 /**
- * Avalia o estado de validade do Bilhete de Identidade (B.I.) comparando com a data atual local.
- * - expirado: data de validade estritamente anterior ao dia de hoje
- * - a_expirar: expira hoje ou nos próximos 30 dias
- * - valido: mais de 30 dias restantes
- * - nao_informada: sem data registada (registos legados)
+ * Avalia o estado de validade do Bilhete de Identidade (B.I.) comparando com a data atual de Angola.
  */
 export function evaluateIdentityCardValidity(
   expiryDate?: string,
@@ -159,12 +333,11 @@ export function evaluateIdentityCardValidity(
     };
   }
 
+  const refParts = getAngolaDateParts(referenceDate);
   const expiryUTC = Date.UTC(parts.year, parts.month - 1, parts.day);
-  const todayUTC = Date.UTC(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate()
-  );
+  const todayUTC = refParts
+    ? Date.UTC(refParts.year, refParts.month - 1, refParts.day)
+    : Date.UTC(referenceDate.getUTCFullYear(), referenceDate.getUTCMonth(), referenceDate.getUTCDate());
   const daysRemaining = Math.round((expiryUTC - todayUTC) / 86400000);
 
   if (daysRemaining < 0) {
@@ -235,46 +408,48 @@ export function getCurrentWeekWindow(referenceDate: Date = new Date()): {
   end: Date;
   startLabel: string;
   endLabel: string;
-  days: Array<{ date: Date; iso: string; month: number; day: number; dayOfWeekIndex: number; weekdayLabel: string; dayMonthLabel: string; isToday: boolean }>;
+  days: Array<{ date: Date; iso: string; year: number; month: number; day: number; dayOfWeekIndex: number; weekdayLabel: string; dayMonthLabel: string; isToday: boolean }>;
 } {
-  const refLocal = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate()
-  );
-  // 0 (Dom) -> 6, 1 (Seg) -> 0, ...
-  const offsetFromMonday = (refLocal.getDay() + 6) % 7;
-  const start = new Date(refLocal);
-  start.setDate(refLocal.getDate() - offsetFromMonday);
-  const end = new Date(start);
-  end.setDate(start.getDate() + 6);
+  const refParts = getAngolaDateParts(referenceDate) ?? {
+    year: referenceDate.getUTCFullYear(),
+    month: referenceDate.getUTCMonth() + 1,
+    day: referenceDate.getUTCDate(),
+    hour: 12,
+    minute: 0,
+    second: 0,
+    isoDate: '',
+    timeHHMM: '12:00',
+  };
 
-  const todayYear = refLocal.getFullYear();
-  const todayMonth = refLocal.getMonth() + 1;
-  const todayDay = refLocal.getDate();
+  const refCalendarUTC = new Date(Date.UTC(refParts.year, refParts.month - 1, refParts.day));
+  const offsetFromMonday = (refCalendarUTC.getUTCDay() + 6) % 7;
+  const startUTC = new Date(Date.UTC(refParts.year, refParts.month - 1, refParts.day - offsetFromMonday));
+  const endUTC = new Date(Date.UTC(startUTC.getUTCFullYear(), startUTC.getUTCMonth(), startUTC.getUTCDate() + 6));
 
   const days = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
-    const y = d.getFullYear();
-    const m = d.getMonth() + 1;
-    const day = d.getDate();
+    const dUTC = new Date(Date.UTC(startUTC.getUTCFullYear(), startUTC.getUTCMonth(), startUTC.getUTCDate() + i));
+    const y = dUTC.getUTCFullYear();
+    const m = dUTC.getUTCMonth() + 1;
+    const day = dUTC.getUTCDate();
     const iso = `${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     const dayMonthLabel = `${String(day).padStart(2, '0')}/${String(m).padStart(2, '0')}`;
     return {
-      date: d,
+      // Âncora ao meio-dia UTC (13:00 Angola) para manter consistência visual caso seja lido como Date
+      date: new Date(Date.UTC(y, m - 1, day, 12, 0, 0)),
       iso,
+      year: y,
       month: m,
       day,
       dayOfWeekIndex: i,
       weekdayLabel: WEEKDAY_NAMES_PT[i],
       dayMonthLabel,
-      isToday: y === todayYear && m === todayMonth && day === todayDay,
+      isToday: y === refParts.year && m === refParts.month && day === refParts.day,
     };
   });
 
   return {
-    start,
-    end,
+    start: startUTC,
+    end: endUTC,
     startLabel: days[0].dayMonthLabel,
     endLabel: days[6].dayMonthLabel,
     days,
@@ -282,7 +457,7 @@ export function getCurrentWeekWindow(referenceDate: Date = new Date()): {
 }
 
 /**
- * Retorna os membros (ativos/inativos, excluindo arquivados e transferidos) que fazem aniversário na semana atual (Segunda a Domingo).
+ * Retorna os membros (ativos/inativos, excluindo arquivados e transferidos) que fazem aniversário na semana atual (Segunda a Domingo) em Angola.
  */
 export function getWeeklyBirthdayMembers<
   T extends { birthDate: string; fullName: string; status?: string }
@@ -299,15 +474,14 @@ export function getWeeklyBirthdayMembers<
 
     const matchedDay = week.days.find((wd) => {
       if (wd.month === birth.month && wd.day === birth.day) return true;
-      // Aniversário em 29/02 em ano não bissexto celebra-se no dia 28/02
-      if (birth.month === 2 && birth.day === 29 && !isLeapYear(wd.date.getFullYear())) {
+      if (birth.month === 2 && birth.day === 29 && !isLeapYear(wd.year)) {
         return wd.month === 2 && wd.day === 28;
       }
       return false;
     });
 
     if (matchedDay) {
-      const turningAge = matchedDay.date.getFullYear() - birth.year;
+      const turningAge = matchedDay.year - birth.year;
       results.push({
         member,
         birthdayDateISO: matchedDay.iso,
@@ -346,7 +520,7 @@ export function getExpiredIdentityCardMembers<
   return expired.sort((a, b) => {
     const da = a.validity.daysRemaining ?? 0;
     const db = b.validity.daysRemaining ?? 0;
-    if (da !== db) return da - db; // Mais expirado primeiro
+    if (da !== db) return da - db;
     return String(a.member.fullName || '').localeCompare(String(b.member.fullName || ''), 'pt');
   });
 }
@@ -379,8 +553,7 @@ export function getExpiringIdentityCardMembers<
   return expiring.sort((a, b) => {
     const da = a.validity.daysRemaining ?? 0;
     const db = b.validity.daysRemaining ?? 0;
-    if (da !== db) return da - db; // Mais próximo de expirar primeiro
+    if (da !== db) return da - db;
     return String(a.member.fullName || '').localeCompare(String(b.member.fullName || ''), 'pt');
   });
 }
-

@@ -851,6 +851,12 @@ export type EnrollmentStatus = 'pendente' | 'em_analise' | 'aprovado' | 'rejeita
 
 export type EnrollmentDocumentDeliveryMethod = 'anexar_digital' | 'presencial';
 
+export type EnrollmentDocumentRequestMode = 'digital' | 'presencial' | 'ambos';
+
+export type EnrollmentDocumentRequestStatus = 'solicitado' | 'enviado_digital' | 'entregue';
+
+export type EnrollmentRequestedDocItem = 'bi' | 'foto' | 'outros';
+
 export interface MemberEnrollmentRequest {
   id: string; // ex: INS-2026-0001
   protocolNumber: string; // ex: INS-2026-0001
@@ -878,6 +884,18 @@ export interface MemberEnrollmentRequest {
   biDocumentBase64?: string;
   photoDocumentFileName?: string;
   photoDocumentBase64?: string;
+  documentRequestStatus?: EnrollmentDocumentRequestStatus;
+  documentRequestMode?: EnrollmentDocumentRequestMode;
+  requestedDocuments?: EnrollmentRequestedDocItem[];
+  documentRequestNote?: string;
+  documentRequestedAt?: string;
+  documentRequestedByUserId?: string;
+  documentRequestedByName?: string;
+  documentRequestedByRole?: RoleType;
+  documentDeliveredAt?: string;
+  extraRequestedDocumentTitle?: string;
+  extraRequestedDocumentFileName?: string;
+  extraRequestedDocumentBase64?: string;
   status: EnrollmentStatus;
   submittedAt: string;
   submittedByUserId?: string;

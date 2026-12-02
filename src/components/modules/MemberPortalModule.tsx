@@ -57,6 +57,7 @@ import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { ProofDocumentViewerModal } from '../common/ProofDocumentViewerModal';
 import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentViewerModal';
 import { MemberDigitalCardModal } from '../common/MemberDigitalCardModal';
+import { Base64PdfFrame } from '../common/Base64PdfFrame';
 import {
   downloadDocumentFile,
   formatAttachmentSize,
@@ -226,7 +227,7 @@ export const MemberPortalModule: React.FC = () => {
     feeDefinitionId: selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID,
     amountStr: '2500',
     paymentMethod: 'multicaixa_express' as PaymentMethod,
-    paymentDate: new Date().toISOString().split('T')[0],
+    paymentDate: getTodayISODate(),
     fileName: '',
     base64: '',
     accountId: state.accounts[0]?.id || '',
@@ -339,7 +340,7 @@ export const MemberPortalModule: React.FC = () => {
         feeDefinitionId: selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID,
         amountStr: '2500',
         paymentMethod: 'multicaixa_express',
-        paymentDate: new Date().toISOString().split('T')[0],
+        paymentDate: getTodayISODate(),
         fileName: '',
         base64: '',
         accountId: state.accounts[0]?.id || '',
@@ -3528,8 +3529,8 @@ export const MemberPortalModule: React.FC = () => {
                     className="max-h-[60vh] w-auto object-contain rounded"
                   />
                 ) : previewKind === 'pdf' ? (
-                  <iframe
-                    src={viewingPortalDoc.base64}
+                  <Base64PdfFrame
+                    base64={viewingPortalDoc.base64}
                     title={viewingPortalDoc.fileName}
                     className="w-full h-[60vh] rounded bg-white"
                   />

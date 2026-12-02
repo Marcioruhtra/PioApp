@@ -126,6 +126,24 @@
         "biDocumentBase64": { "type": "string" },
         "photoDocumentFileName": { "type": "string" },
         "photoDocumentBase64": { "type": "string" },
+        "documentDeliveryMethod": { "type": "string" },
+        "documentRequestStatus": { "type": "string" },
+        "documentRequestMode": { "type": "string" },
+        "requestedDocuments": { "type": "array", "items": { "type": "string" } },
+        "documentRequestNote": { "type": "string" },
+        "documentRequestedAt": { "type": "string" },
+        "documentRequestedByUserId": { "type": "string" },
+        "documentRequestedByName": { "type": "string" },
+        "documentRequestedByRole": { "type": "string" },
+        "documentDeliveredAt": { "type": "string" },
+        "extraRequestedDocumentTitle": { "type": "string" },
+        "extraRequestedDocumentFileName": { "type": "string" },
+        "extraRequestedDocumentBase64": { "type": "string" },
+        "reviewMessage": { "type": "string" },
+        "underReviewStartedByUserId": { "type": "string" },
+        "underReviewStartedByName": { "type": "string" },
+        "underReviewStartedByRole": { "type": "string" },
+        "underReviewStartedAt": { "type": "string" },
         "memberDeletedAt": { "type": "string" },
         "memberDeletedByUserId": { "type": "string" },
         "memberDeletedByName": { "type": "string" }
@@ -156,6 +174,23 @@
         "reconfirmationCount": { "type": "number" }
       },
       "required": ["id", "manualNumber", "fullName", "birthDate", "identityCardNumber"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Direct or group institutional message stored in ClubState or /messages",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "recipientType": { "type": "string" },
+        "recipientId": { "type": "string" },
+        "subject": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "read": { "type": "boolean" }
+      },
+      "required": ["id", "senderId", "senderName", "recipientType", "subject", "content", "createdAt"]
     }
   },
   "firestore": {
@@ -166,6 +201,10 @@
     "/push_subscriptions/{userId}": {
       "schema": { "$ref": "#/entities/PushSubscription" },
       "description": "User push subscription tokens for background notifications"
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Direct institutional messages"
     }
   }
 }

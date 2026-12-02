@@ -18,7 +18,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
   const { can, currentUser, state } = useClub();
 
   return (
-    <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 text-slate-300 flex items-center justify-around h-16 px-1 safe-area-pb shadow-lg">
+    <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 text-slate-300 flex items-center justify-around h-16 px-1 safe-area-pb shadow-lg print:hidden">
       <button
         onClick={() => onSelectModule('dashboard')}
         className="flex flex-col items-center justify-center flex-1 h-full py-1 text-[10px] transition-colors"

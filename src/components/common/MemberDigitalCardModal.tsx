@@ -21,7 +21,7 @@ import QRCode from 'qrcode';
 import { Member } from '../../types';
 import { useClub } from '../../context/ClubContext';
 import { processProfilePhoto } from '../../utils/fileUpload';
-import { formatDateAO } from '../../utils/date';
+import { formatDateAO, getAngolaCurrentYear } from '../../utils/date';
 import { getMemberTeamLabel } from '../../services/accountSyncService';
 import { hasDeleteMemberUploadsPermission } from '../../services/permissionService';
 
@@ -80,7 +80,7 @@ export const MemberDigitalCardModal: React.FC<MemberDigitalCardModalProps> = ({
       investitureDate: liveMember.investitureDate || (showsInvestiture ? 'Sim' : 'N/A'),
       bi: liveMember.identityCardNumber,
       status: liveMember.status,
-      validYear: settings.currentYear || new Date().getFullYear(),
+      validYear: settings.currentYear || getAngolaCurrentYear(),
       org: "EBX Pioneiros D'Alvorada",
     });
 
@@ -219,7 +219,7 @@ export const MemberDigitalCardModal: React.FC<MemberDigitalCardModalProps> = ({
             </div>
             <div className="text-right text-[10px] font-mono text-slate-600">
               <div>Matrícula: {liveMember.manualNumber}</div>
-              <div>Ano Fiscal {settings.currentYear || new Date().getFullYear()}</div>
+              <div>Ano Fiscal {settings.currentYear || getAngolaCurrentYear()}</div>
             </div>
           </div>
 
@@ -368,7 +368,7 @@ export const MemberDigitalCardModal: React.FC<MemberDigitalCardModalProps> = ({
                   <span>Documento Oficial de Identificação</span>
                 </div>
                 <div className="font-mono text-amber-400 font-bold shrink-0">
-                  Ano Fiscal {settings.currentYear || new Date().getFullYear()}
+                  Ano Fiscal {settings.currentYear || getAngolaCurrentYear()}
                 </div>
               </div>
             </div>

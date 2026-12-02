@@ -32,7 +32,8 @@ import {
   MemberTrainingProgress,
   ModuleName,
 } from '../../types';
-import { formatDateAO } from '../../utils/date';
+import { formatDateAO, getAngolaCurrentYear, getTodayISODate } from '../../utils/date';
+import { buildSafeCsv, triggerCsvDownload } from '../../utils/fileUpload';
 import { Modal } from '../common/Modal';
 import { ROLE_LABELS } from '../../services/permissionService';
 import { getMemberTeamLabel, isDirectionMember } from '../../services/accountSyncService';
@@ -168,7 +169,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
     targetUnitName: 'Todas',
     assignedLeaderName: '',
     priority: 'alta' as AssociateDirectivePriority,
-    dueDate: new Date().toISOString().split('T')[0],
+    dueDate: getTodayISODate(),
     checklistNotes: '',
     publishCircular: false,
   });
@@ -177,7 +178,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
   const [evaluationModalOpen, setEvaluationModalOpen] = useState(false);
   const [evaluationForm, setEvaluationForm] = useState({
     unitId: state.settings.units[0]?.id || '',
-    periodLabel: `Ciclo ${new Date().getFullYear()}`,
+    periodLabel: `Ciclo ${getAngolaCurrentYear()}`,
     disciplineScore: 85,
     teamworkScore: 85,
     punctualityScore: 85,
@@ -425,20 +426,30 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
       return;
     }
 
-    let csv = '\uFEFFEquipa;Lider;Efetivo;Progresso_Formacao_%;Participacao_Agregada_%;Ultima_Avaliacao_%;Indice_Global_%;Diretivas_Abertas\n';
-    teamMetrics.forEach((tm) => {
-      csv += `"${tm.unit.name}";"${tm.leaderName}";${tm.memberCount};${tm.avgTrainingPct};${tm.aggregateParticipationPct};${tm.evaluationPct !== null ? tm.evaluationPct : 'N/A'};${tm.overallPct};${tm.openDirectivesCount}\n`;
-    });
+    const csv = buildSafeCsv(
+      [
+        'Equipa',
+        'Lider',
+        'Efetivo',
+        'Progresso_Formacao_%',
+        'Participacao_Agregada_%',
+        'Ultima_Avaliacao_%',
+        'Indice_Global_%',
+        'Diretivas_Abertas',
+      ],
+      teamMetrics.map((tm) => [
+        tm.unit.name,
+        tm.leaderName,
+        tm.memberCount,
+        tm.avgTrainingPct,
+        tm.aggregateParticipationPct,
+        tm.evaluationPct !== null ? tm.evaluationPct : 'N/A',
+        tm.overallPct,
+        tm.openDirectivesCount,
+      ])
+    );
 
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `Supervisao_Diretor_Associado_${state.settings.currentYear}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    triggerCsvDownload(csv, `Supervisao_Diretor_Associado_${state.settings.currentYear}.csv`);
     showFeedback('success', 'Mapa executivo de supervisão das equipas exportado em CSV.');
   };
 
@@ -575,7 +586,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
       targetUnitName: 'Todas',
       assignedLeaderName: '',
       priority: 'alta',
-      dueDate: new Date().toISOString().split('T')[0],
+      dueDate: getTodayISODate(),
       checklistNotes: '',
       publishCircular: false,
     });
@@ -767,28 +778,48 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
       showFeedback('error', 'Sem permissão na grelha para exportar mapas de Módulos e Medalhas.');
       return;
     }
-    let csv = '\uFEFFNumero;Membro;Categoria;Equipa;Tipo;Modulo_ou_Medalha;Instrutor;Concluidos;Total;Progresso_%;Dias_Sem_Atualizacao;Situacao\n';
-    filteredTraining.forEach(({ progress, member, pct }) => {
-      const tipoLabel = progress.type === 'classe' ? 'Módulo' : 'Medalha';
-      const sit = progress.finalAuthorizedApproval
-        ? 'Investidura Aprovada'
-        : pct >= 100
-        ? 'Pronto p/ Validação'
-        : isTrainingProgressStalled(progress)
-        ? 'Estagnado'
-        : 'Em Formação';
-      const dias = getTrainingStagnationDays(progress);
-      csv += `"${member.manualNumber}";"${member.fullName}";"${CATEGORY_LABELS[member.category]}";"${getMemberTeamLabel(member, state.users)}";"${tipoLabel}";"${progress.targetTitle}";"${progress.instructorName}";${progress.completedRequirements.length};${progress.totalRequirements};${pct};${dias};"${sit}"\n`;
-    });
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `Supervisao_Modulos_Medalhas_${state.settings.currentYear}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const csv = buildSafeCsv(
+      [
+        'Numero',
+        'Membro',
+        'Categoria',
+        'Equipa',
+        'Tipo',
+        'Modulo_ou_Medalha',
+        'Instrutor',
+        'Concluidos',
+        'Total',
+        'Progresso_%',
+        'Dias_Sem_Atualizacao',
+        'Situacao',
+      ],
+      filteredTraining.map(({ progress, member, pct }) => {
+        const tipoLabel = progress.type === 'classe' ? 'Módulo' : 'Medalha';
+        const sit = progress.finalAuthorizedApproval
+          ? 'Investidura Aprovada'
+          : pct >= 100
+          ? 'Pronto p/ Validação'
+          : isTrainingProgressStalled(progress)
+          ? 'Estagnado'
+          : 'Em Formação';
+        const dias = getTrainingStagnationDays(progress);
+        return [
+          member.manualNumber,
+          member.fullName,
+          CATEGORY_LABELS[member.category],
+          getMemberTeamLabel(member, state.users),
+          tipoLabel,
+          progress.targetTitle,
+          progress.instructorName,
+          progress.completedRequirements.length,
+          progress.totalRequirements,
+          pct,
+          dias,
+          sit,
+        ];
+      })
+    );
+    triggerCsvDownload(csv, `Supervisao_Modulos_Medalhas_${state.settings.currentYear}.csv`);
     showFeedback('success', 'Mapa de prontidão e progresso de Módulos e Medalhas exportado em CSV.');
   };
 

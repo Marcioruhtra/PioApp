@@ -46,7 +46,7 @@ import {
   MemberCategory,
 } from '../../types';
 import { formatKz, parseKzToCents } from '../../utils/currency';
-import { formatDateAO, formatDateTimeAO, getMonthNamePT } from '../../utils/date';
+import { formatDateAO, formatDateTimeAO, getAngolaCurrentMonth, getAngolaCurrentYear, getMonthNamePT } from '../../utils/date';
 import { getMemberTeamLabel, isDirectionMember } from '../../services/accountSyncService';
 import {
   DEFAULT_QUOTA_FEE_ID,
@@ -71,6 +71,7 @@ import { Modal } from '../common/Modal';
 import { EmptyState } from '../common/EmptyState';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { ProofDocumentViewerModal } from '../common/ProofDocumentViewerModal';
+import { Base64PdfFrame } from '../common/Base64PdfFrame';
 
 export const TreasuryModule: React.FC = () => {
   const {
@@ -282,7 +283,7 @@ export const TreasuryModule: React.FC = () => {
   });
 
   // Fecho Mensal e Reconciliação
-  const [closingMonth, setClosingMonth] = useState(() => new Date().getMonth() + 1);
+  const [closingMonth, setClosingMonth] = useState(() => getAngolaCurrentMonth());
   const [closingYear, setClosingYear] = useState(state.settings.currentYear);
 
   const verifiedBalancesByAccountId = useMemo(() => {
@@ -1828,7 +1829,7 @@ export const TreasuryModule: React.FC = () => {
                 amountInCents: amount,
                 targetCategory: 'todas',
                 active: true,
-                year: new Date().getFullYear(),
+                year: getAngolaCurrentYear(),
               });
               setIsCreateFeeModalOpen(false);
             }}
@@ -4918,8 +4919,8 @@ export const TreasuryModule: React.FC = () => {
                     className="max-h-[60vh] w-auto object-contain rounded"
                   />
                 ) : previewKind === 'pdf' ? (
-                  <iframe
-                    src={viewingExpenseDoc.base64}
+                  <Base64PdfFrame
+                    base64={viewingExpenseDoc.base64}
                     title={viewingExpenseDoc.fileName}
                     className="w-full h-[60vh] rounded bg-white"
                   />

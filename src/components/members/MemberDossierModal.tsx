@@ -66,7 +66,7 @@ const CATEGORY_DISPLAY: Record<MemberCategory, string> = {
 };
 
 export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
-  member,
+  member: memberProp,
   canEdit,
   canEditCategory,
   onClose,
@@ -90,6 +90,11 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
   const [viewingDoc, setViewingDoc] = useState<ViewingDocumentPayload | null>(null);
   const [isUploadingDoc, setIsUploadingDoc] = useState<'bi' | 'photo' | 'extra' | null>(null);
   const [extraDocTitle, setExtraDocTitle] = useState('');
+
+  const member = useMemo(() => {
+    if (!memberProp) return null;
+    return state.members.find((m) => m.id === memberProp.id) || memberProp;
+  }, [memberProp, state.members]);
 
   const dossier = useMemo(() => {
     if (!member) return null;

@@ -19,7 +19,7 @@ import {
 import { useClub } from '../../context/ClubContext';
 import { getStrictLinkedMember } from '../../services/accountSyncService';
 import { ROLE_LABELS } from '../../services/permissionService';
-import { formatDateAO } from '../../utils/date';
+import { formatDateAO, formatTimeAO, getTodayISODate } from '../../utils/date';
 import {
   TEAM_CATEGORY_LABELS,
   buildTeamOverviewData,
@@ -36,7 +36,7 @@ function formatChatTime(iso: string): string {
   try {
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return '';
-    const time = date.toLocaleTimeString('pt-AO', { hour: '2-digit', minute: '2-digit' });
+    const time = formatTimeAO(date);
     const day = formatDateAO(iso);
     return `${time} · ${day}`;
   } catch {
@@ -76,7 +76,7 @@ export const MyTeamModule: React.FC = () => {
 
   // Modal de Tarefas
   const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
-  const [taskForm, setTaskForm] = useState({ title: '', description: '', assignedMemberName: '', dueDate: new Date().toISOString().slice(0, 10) });
+  const [taskForm, setTaskForm] = useState({ title: '', description: '', assignedMemberName: '', dueDate: getTodayISODate() });
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -229,7 +229,7 @@ export const MyTeamModule: React.FC = () => {
     });
     if (res.success) {
       setIsTaskModalOpen(false);
-      setTaskForm({ title: '', description: '', assignedMemberName: '', dueDate: new Date().toISOString().slice(0, 10) });
+      setTaskForm({ title: '', description: '', assignedMemberName: '', dueDate: getTodayISODate() });
       setFeedback({ type: 'success', message: 'Tarefa interna da equipa criada com sucesso!' });
     } else {
       setFeedback({ type: 'error', message: res.error || 'Erro ao criar tarefa.' });

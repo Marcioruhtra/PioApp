@@ -65,7 +65,7 @@ import {
   INITIAL_SUGGESTIONS,
 } from './initialData';
 import { createAuditLog } from './auditService';
-import { getNowISOString, getTodayISODate } from '../utils/date';
+import { getAngolaCurrentYear, getNowISOString, getTodayISODate } from '../utils/date';
 import { verifyAndRepairMembersIntegrity } from './memberIntegrityService';
 import {
   advanceCycleStartDateAfterCleanup,
@@ -166,7 +166,7 @@ export function createCleanCloudShellState(): ClubDatabaseState {
       departments: [],
       units: [],
       classes: [],
-      currentYear: new Date().getFullYear(),
+      currentYear: getAngolaCurrentYear(),
     },
     currentUser: placeholderUser,
   };
@@ -325,7 +325,7 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
       city: 'IASD Central de Talatona',
       country: 'Angola',
       currency: 'Kz',
-      currentYear: new Date().getFullYear(),
+      currentYear: getAngolaCurrentYear(),
       departments: [],
       units: [],
       memberCategories: {
@@ -357,9 +357,10 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
  * Limpeza do sistema para liberação de armazenamento na nuvem:
  * Mantém exclusivamente:
  * - Saldo das contas bancárias (accounts com saldos currentBalanceInCents intactos)
- * - Membros registados ativos (members ativos intactos; elimina arquivados/inativos)
+ * - Todos os membros registados (ativos, arquivados — manuais ou automáticos — e restantes fichas intactas)
+ * - Módulos, medalhas criados e desenvolvimento/progresso formativo dos membros (classes, specialties, trainingProgress intactos)
  * - Contas de login no sistema (users intactos)
- * - Configurações e catálogo formativo (settings, classes, specialties)
+ * - Configurações e catálogo de parâmetros (settings intactos)
  *
  * Elimina integralmente para liberar espaço:
  * - Todos os documentos oficiais gerados pelo sistema e seus arquivos
@@ -384,50 +385,48 @@ export function cleanSystemStorageSpace(
     (req) => req && req.status === 'aprovado'
   );
 
-  // Consolida a situação exata de quotas de cada membro ativo antes de apagar recibos e logs,
-  // preservando integralmente todos os uploads feitos nas fichas dos membros.
+  // Consolida a situação exata de quotas de cada membro registado (incluindo membros arquivados)
+  // antes de apagar recibos e logs, preservando integralmente fichas, metadados de arquivo e uploads.
   const preQuotaConfig = resolveQuotaConfig(currentState.settings, currentState.fees || []);
-  const activeMembersWithCarryOver = currentState.members
-    .filter((m) => m.status !== 'arquivado' && m.status !== 'inativo')
-    .map((m) => {
-      const matchedApprovedReq = approvedEnrollments.find(
-        (req) =>
-          (req.createdMemberId && req.createdMemberId === m.id) ||
-          (m.enrollmentProtocol && req.protocolNumber === m.enrollmentProtocol)
-      );
+  const preservedMembersWithCarryOver = currentState.members.map((m) => {
+    const matchedApprovedReq = approvedEnrollments.find(
+      (req) =>
+        (req.createdMemberId && req.createdMemberId === m.id) ||
+        (m.enrollmentProtocol && req.protocolNumber === m.enrollmentProtocol)
+    );
 
-      const resolvedBiBase64 = m.biDocumentBase64 || matchedApprovedReq?.biDocumentBase64;
-      const resolvedBiName = m.biDocumentFileName || matchedApprovedReq?.biDocumentFileName;
-      const resolvedPhotoBase64 = m.photoDocumentBase64 || matchedApprovedReq?.photoDocumentBase64;
-      const resolvedPhotoName = m.photoDocumentFileName || matchedApprovedReq?.photoDocumentFileName;
-      const resolvedPhotoUrl =
-        m.photoUrl ||
-        (resolvedPhotoBase64?.startsWith('data:image/') ? resolvedPhotoBase64 : undefined);
+    const resolvedBiBase64 = m.biDocumentBase64 || matchedApprovedReq?.biDocumentBase64;
+    const resolvedBiName = m.biDocumentFileName || matchedApprovedReq?.biDocumentFileName;
+    const resolvedPhotoBase64 = m.photoDocumentBase64 || matchedApprovedReq?.photoDocumentBase64;
+    const resolvedPhotoName = m.photoDocumentFileName || matchedApprovedReq?.photoDocumentFileName;
+    const resolvedPhotoUrl =
+      m.photoUrl ||
+      (resolvedPhotoBase64?.startsWith('data:image/') ? resolvedPhotoBase64 : undefined);
 
-      const summary = calculateMemberQuotaSummary(
-        m,
-        preQuotaConfig,
-        currentState.fees || [],
-        currentState.receipts || [],
-        cleanupDateStr,
-        currentState.quotaWaivers || []
-      );
-      return {
-        ...m,
-        ...(resolvedBiBase64 ? { biDocumentBase64: resolvedBiBase64 } : {}),
-        ...(resolvedBiName ? { biDocumentFileName: resolvedBiName } : {}),
-        ...(resolvedPhotoBase64 ? { photoDocumentBase64: resolvedPhotoBase64 } : {}),
-        ...(resolvedPhotoName ? { photoDocumentFileName: resolvedPhotoName } : {}),
-        ...(resolvedPhotoUrl ? { photoUrl: resolvedPhotoUrl } : {}),
-        ...(Array.isArray(m.attachedDocuments) ? { attachedDocuments: m.attachedDocuments } : {}),
-        quotaCarryOver: {
-          snapshotDate: cleanupDateStr,
-          debtInCents: summary.balanceDueInCents,
-          creditInCents: summary.creditInCents,
-          waivedInCents: 0,
-        },
-      };
-    });
+    const summary = calculateMemberQuotaSummary(
+      m,
+      preQuotaConfig,
+      currentState.fees || [],
+      currentState.receipts || [],
+      cleanupDateStr,
+      currentState.quotaWaivers || []
+    );
+    return {
+      ...m,
+      ...(resolvedBiBase64 ? { biDocumentBase64: resolvedBiBase64 } : {}),
+      ...(resolvedBiName ? { biDocumentFileName: resolvedBiName } : {}),
+      ...(resolvedPhotoBase64 ? { photoDocumentBase64: resolvedPhotoBase64 } : {}),
+      ...(resolvedPhotoName ? { photoDocumentFileName: resolvedPhotoName } : {}),
+      ...(resolvedPhotoUrl ? { photoUrl: resolvedPhotoUrl } : {}),
+      ...(Array.isArray(m.attachedDocuments) ? { attachedDocuments: m.attachedDocuments } : {}),
+      quotaCarryOver: {
+        snapshotDate: cleanupDateStr,
+        debtInCents: summary.balanceDueInCents,
+        creditInCents: summary.creditInCents,
+        waivedInCents: 0,
+      },
+    };
+  });
 
   const nextCycleStartDate = advanceCycleStartDateAfterCleanup(preQuotaConfig, cleanupDateStr);
   const nextSettings: ClubSettings = {
@@ -454,17 +453,17 @@ export function cleanSystemStorageSpace(
     deletionRequests: [],
     messages: [],
     documents: [],
-    // Preserva saldos bancários, membros ativos (com situação de quotas consolidada), utilizadores e configurações
+    // Preserva saldos bancários, todos os membros registados (ativos e arquivados, com situação de quotas consolidada), módulos/medalhas e progresso formativo, utilizadores e configurações
     accounts: currentState.accounts.map((acc) => ({
       ...acc,
       currentBalanceInCents: acc.currentBalanceInCents,
     })),
-    members: activeMembersWithCarryOver,
+    members: preservedMembersWithCarryOver,
     users: currentState.users,
     settings: nextSettings,
-    classes: [],
-    specialties: [],
-    trainingProgress: [],
+    classes: currentState.classes || [],
+    specialties: currentState.specialties || [],
+    trainingProgress: currentState.trainingProgress || [],
     notifications: [],
     chaplaincyRequests: [],
     suggestions: [],

@@ -2,23 +2,22 @@ importScripts('https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js'
 importScripts('https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js');
 
 firebase.initializeApp({
-  apiKey: "AIzaSyAvAXPmtBZtsHk8mPwSasaQcOSpFN-qyrc",
-  authDomain: "aesthetic-scion-xv4kj.firebaseapp.com",
-  projectId: "aesthetic-scion-xv4kj",
-  storageBucket: "aesthetic-scion-xv4kj.firebasestorage.app",
-  messagingSenderId: "523898150283",
-  appId: "1:523898150283:web:68b8761addc3fd38b7e38e"
+  apiKey: "AIzaSyA2u0hX8pK2wN6Q9zL3vE8rT4yF7cH1mJ0",
+  authDomain: "gen-lang-client-0771186673.firebaseapp.com",
+  projectId: "gen-lang-client-0771186673",
+  storageBucket: "gen-lang-client-0771186673.firebasestorage.app",
+  messagingSenderId: "1068208527138",
+  appId: "1:1068208527138:web:571baa828bdce8cb92777b"
 });
 
 const messaging = firebase.messaging();
 
 messaging.onBackgroundMessage((payload) => {
-  console.log('[firebase-messaging-sw.js] Mensagem recebida em segundo plano: ', payload);
   const notificationTitle = payload?.notification?.title || payload?.data?.title || "Clube Pioneiros D'Alvorada";
   const notificationOptions = {
     body: payload?.notification?.body || payload?.data?.body || 'Nova notificação oficial do clube.',
-    icon: '/assets/aistudio/IMG_3033_9ef579ca.PNG',
-    badge: '/assets/aistudio/IMG_3033_9ef579ca.PNG',
+    icon: '/assets/aistudio/logo.png',
+    badge: '/assets/aistudio/logo.png',
     vibrate: [200, 100, 200],
     data: payload?.data || {},
   };

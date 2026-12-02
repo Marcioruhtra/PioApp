@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { UserAccount, RoleType, ModuleName } from '../../types';
-import { formatDateAO, formatDateTimeAO } from '../../utils/date';
+import { formatDateAO, formatDateTimeAO, getTodayISODate } from '../../utils/date';
 import {
   ROLE_LABELS,
   PERMISSION_CATALOG,
@@ -223,7 +223,7 @@ export const AuditAndAdminModule: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `backup_clube_dalvorada_${new Date().toISOString().split('T')[0]}.json`;
+    a.download = `backup_clube_dalvorada_${getTodayISODate()}.json`;
     a.click();
     URL.revokeObjectURL(url);
     showFeedback('success', 'Ficheiro de cópia de segurança descarregado com sucesso.');
@@ -1195,7 +1195,7 @@ export const AuditAndAdminModule: React.FC = () => {
                     Executa a eliminação de registos e publicações volumosas (documentos oficiais gerados, comprovativos de pagamento reportados no portal, atividades, reuniões, atas, avisos, editais, solicitações, sugestões para a Direção, recibos, despesas e registos de auditoria), reduzindo o consumo de espaço no banco de dados na nuvem.
                     <br />
                     <span className="font-semibold text-emerald-800 mt-1 inline-block">
-                      ✓ Mantém 100% intactos: Saldo das contas bancárias, Membros registados, Uploads e Documentos anexados nas fichas dos membros e Contas de login no sistema.
+                      ✓ Mantém 100% intactos: Saldo das contas bancárias, Membros registados (ativos e arquivados), Módulos, Medalhas e Desenvolvimento dos Membros, Uploads e Documentos anexados nas fichas dos membros e Contas de login no sistema.
                     </span>
                   </p>
                 </div>
@@ -1720,11 +1720,11 @@ export const AuditAndAdminModule: React.FC = () => {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-[11px] text-emerald-900/90 pl-1">
                   <li><strong>Saldo das Contas Bancárias</strong>: Valores em Caixa e Bancos inalterados.</li>
-                  <li><strong>Membros Registados e Situação de Quotas</strong>: Contas zeradas recomeçam regularizadas a 0,00 Kz (sem exibir o valor zerado), adiantamentos mantêm o crédito e quotas em atraso mantêm a dívida.</li>
+                  <li><strong>Membros Registados (Ativos e Arquivados) e Situação de Quotas</strong>: Todos os membros ativos e arquivados (incluindo os arquivados automaticamente) permanecem intactos; contas zeradas recomeçam regularizadas a 0,00 Kz (sem exibir o valor zerado), adiantamentos mantêm o crédito e quotas em atraso mantêm a dívida.</li>
                   <li><strong>Uploads e Documentos nas Fichas dos Membros</strong>: Todos os ficheiros anexados nas fichas (B.I., fotografia, cartão e outros documentos) permanecem intactos e só podem ser apagados pelo Diretor e Secretário com permissão na grelha do Administrador.</li>
                   <li><strong>Inscrições Pendentes e Em Análise</strong>: Todas as solicitações que ainda não foram concluídas pela Secretaria mantêm-se intactas, incluindo os seus ficheiros e comprovativos anexados (B.I. e fotografia).</li>
                   <li><strong>Contas de Login de Utilizadores</strong>: Todas as credenciais de acesso ao sistema.</li>
-                  <li><strong>Configurações do Clube</strong>: Unidades, parâmetros e módulos/medalhas.</li>
+                  <li><strong>Módulos, Medalhas e Desenvolvimento dos Membros</strong>: Todos os módulos, medalhas criados e o progresso formativo de cada membro mantêm-se intactos, bem como as unidades e parâmetros do clube.</li>
                 </ul>
               </div>
 
@@ -1787,7 +1787,7 @@ export const AuditAndAdminModule: React.FC = () => {
                   setIsCleaningStorage(false);
                   setIsCleanStorageModalOpen(false);
                   if (res.success) {
-                    showFeedback('success', 'Limpeza da nuvem concluída! Registos antigos e comprovativos do portal foram limpos; uploads e documentos das fichas dos membros, inscrições pendentes/em análise e saldos bancários foram preservados intactos.');
+                    showFeedback('success', 'Limpeza da nuvem concluída! Registos antigos e comprovativos do portal foram limpos; membros ativos e arquivados, módulos, medalhas, desenvolvimento formativo, uploads das fichas, inscrições pendentes/em análise e saldos bancários foram preservados intactos.');
                   } else {
                     showFeedback('error', res.error || 'Erro ao efetuar limpeza do sistema.');
                   }

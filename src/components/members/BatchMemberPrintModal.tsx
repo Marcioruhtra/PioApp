@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { Member } from '../../types';
 import { useClub } from '../../context/ClubContext';
-import { evaluateIdentityCardValidity, formatDateAO } from '../../utils/date';
+import { evaluateIdentityCardValidity, formatDateAO, getAngolaCurrentYear, getTodayISODate } from '../../utils/date';
 import { getMemberTeamLabel, isDirectionMember } from '../../services/accountSyncService';
 import { resolveMemberDocumentationStatus } from '../../services/enrollmentService';
 
@@ -45,7 +45,7 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
   const clubAddress = settings.address || 'Luanda, Angola';
   const clubPhone = settings.phone || '';
   const clubEmail = settings.email || '';
-  const currentYear = settings.currentYear || new Date().getFullYear();
+  const currentYear = settings.currentYear || getAngolaCurrentYear();
 
   const [mode, setMode] = useState<'cards' | 'sheets'>(defaultMode);
   const [includeBackSide, setIncludeBackSide] = useState(true);
@@ -119,7 +119,7 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
     window.print();
   };
 
-  const todayFormatted = formatDateAO(new Date().toISOString().slice(0, 10));
+  const todayFormatted = formatDateAO(getTodayISODate());
 
   const modalContent = (
     <div className="print-modal-wrapper fixed inset-0 z-50 flex items-start justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto print:p-0 print:bg-white print:z-auto print:overflow-visible print:block">

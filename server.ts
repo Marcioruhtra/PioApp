@@ -7,11 +7,13 @@ import path from 'path';
 
 // Initialize Firebase Admin
 const adminAny = admin as any;
+let configuredDatabaseId: string | undefined;
 if (!adminAny.apps || adminAny.apps.length === 0) {
   try {
     const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
     if (fs.existsSync(configPath)) {
       const fc = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      configuredDatabaseId = fc.firestoreDatabaseId;
       adminAny.initializeApp({
         projectId: fc.projectId,
       });
@@ -28,6 +30,32 @@ if (!adminAny.apps || adminAny.apps.length === 0) {
   }
 }
 
+async function isAuthorizedAdminToken(decodedToken: any): Promise<boolean> {
+  if (!decodedToken) return false;
+  if (decodedToken.admin === true || decodedToken.role === 'admin_tecnico' || decodedToken.role === 'diretor') {
+    return true;
+  }
+  try {
+    const dbInstance = configuredDatabaseId
+      ? adminAny.firestore(adminAny.app(), configuredDatabaseId)
+      : adminAny.firestore();
+    const stateSnap = await dbInstance.collection('club_data').doc('main_state').get();
+    if (!stateSnap.exists) return false;
+    const users = stateSnap.data()?.users;
+    if (!Array.isArray(users)) return false;
+    const tokenEmail = typeof decodedToken.email === 'string' ? decodedToken.email.trim().toLowerCase() : '';
+    const matched = users.find(
+      (u: any) =>
+        u &&
+        u.active !== false &&
+        (u.id === decodedToken.uid || (tokenEmail && String(u.email || '').trim().toLowerCase() === tokenEmail))
+    );
+    return Boolean(matched && (matched.role === 'admin_tecnico' || matched.role === 'diretor'));
+  } catch {
+    return false;
+  }
+}
+
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
@@ -36,18 +64,39 @@ async function startServer() {
   // Admin API endpoint to permanently delete a user and revoke sessions
   app.post('/api/admin/delete-user', async (req, res) => {
     try {
-      const { uid, email } = req.body;
+      const authHeader = String(req.headers.authorization || '');
+      if (!authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({ success: false, error: 'Autenticação administrativa obrigatória.' });
+      }
+      const idToken = authHeader.slice(7).trim();
+      if (!idToken) {
+        return res.status(401).json({ success: false, error: 'Token de autenticação inválido.' });
+      }
+
+      const authInstance = adminAny.auth();
+      let decoded: any;
+      try {
+        decoded = await authInstance.verifyIdToken(idToken);
+      } catch {
+        return res.status(401).json({ success: false, error: 'Sessão inválida ou expirada.' });
+      }
+
+      const authorized = await isAuthorizedAdminToken(decoded);
+      if (!authorized) {
+        return res.status(403).json({ success: false, error: 'Sem permissão administrativa para eliminar utilizadores.' });
+      }
+
+      const { uid, email } = req.body || {};
       if (!uid && !email) {
         return res.status(400).json({ success: false, error: 'UID ou e-mail obrigatório.' });
       }
 
-      const authInstance = adminAny.auth();
-      let targetUid = uid;
-      if (!targetUid && email) {
+      let targetUid = typeof uid === 'string' ? uid.trim() : '';
+      if (!targetUid && typeof email === 'string' && email.trim()) {
         try {
-          const userRecord = await authInstance.getUserByEmail(email);
+          const userRecord = await authInstance.getUserByEmail(email.trim());
           targetUid = userRecord.uid;
-        } catch (e) {
+        } catch {
           console.warn('User not found in Firebase Auth by email:', email);
         }
       }

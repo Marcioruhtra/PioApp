@@ -57,6 +57,11 @@ export const SettingsModule: React.FC = () => {
       return;
     }
 
+    if (!Number.isInteger(form.currentYear) || form.currentYear < 2000 || form.currentYear > 2100) {
+      setErrorMessage('Indique um Ano Fiscal válido entre 2000 e 2100.');
+      return;
+    }
+
     updateSettings({
       clubName: form.clubName,
       city: form.city,

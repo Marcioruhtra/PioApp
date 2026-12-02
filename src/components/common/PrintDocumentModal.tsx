@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import { OfficialDocument } from '../../types';
 import { formatDateAO } from '../../utils/date';
@@ -171,7 +172,7 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
     }
   };
 
-  return (
+  const modalContent = (
     <div className="print-modal-wrapper fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto print:p-0 print:bg-white print:static print:z-auto print:overflow-visible print:block print:flex-none print:justify-start print:items-start">
       <div className="printable-document-modal relative w-full max-w-3xl bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden my-4 sm:my-6 print:border-none print:shadow-none print:m-0 print:rounded-none print:max-w-none print:w-full print:h-auto print:overflow-visible">
         {/* Barra de Ações Superior (Oculta na Impressão) */}
@@ -877,4 +878,10 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
       </div>
     </div>
   );
+
+  if (typeof window === 'undefined' || !window.document?.body) {
+    return modalContent;
+  }
+
+  return createPortal(modalContent, window.document.body);
 };

@@ -5,12 +5,16 @@ import {
   Clock,
   Eye,
   EyeOff,
+  FileCheck,
   FileSearch,
+  FileText,
   KeyRound,
   Lock,
   MessageSquare,
+  Paperclip,
   RefreshCw,
   ShieldCheck,
+  Upload,
   UserCheck,
   UserPlus,
   XCircle,
@@ -21,10 +25,13 @@ import { MemberRegistrationForm } from './MemberRegistrationForm';
 import { Member, MemberEnrollmentRequest, UserAccount } from '../../types';
 import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO } from '../../utils/date';
 import {
+  ENROLLMENT_DOC_REQUEST_MODE_LABELS,
+  formatRequestedDocumentsSummary,
   getEnrollmentPhaseInfo,
   isAutoArchivedForNonReconfirmation,
   resolveMemberDocumentationStatus,
 } from '../../services/enrollmentService';
+import { processProofFile } from '../../utils/fileUpload';
 import { ROLE_LABELS } from '../../services/permissionService';
 import { canMemberCreateSelfServiceAccount } from '../../services/accountSyncService';
 
@@ -54,13 +61,19 @@ const CATEGORY_LABELS: Record<Member['category'], string> = {
 };
 
 export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
-  request,
+  request: requestProp,
   registeredMember,
   compact = false,
   reconfirmationInfo,
   selfServiceAccount,
 }) => {
-  const { resubmitEnrollmentRequest } = useClub();
+  const { state, resubmitEnrollmentRequest, submitEnrollmentRequestedDocuments } = useClub();
+  const request = requestProp
+    ? state.enrollmentRequests?.find(
+        (r) => r.id === requestProp.id || r.protocolNumber === requestProp.protocolNumber
+      ) || requestProp
+    : undefined;
+
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -69,6 +82,21 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
   const [accountError, setAccountError] = useState<string | null>(null);
   const [justCreatedAccount, setJustCreatedAccount] = useState<UserAccount | null>(null);
   const [isResubmitModalOpen, setIsResubmitModalOpen] = useState(false);
+
+  const [docUploadBi, setDocUploadBi] = useState<{ fileName: string; base64: string } | null>(null);
+  const [docUploadPhoto, setDocUploadPhoto] = useState<{ fileName: string; base64: string } | null>(null);
+  const [docUploadExtra, setDocUploadExtra] = useState<{
+    title: string;
+    fileName: string;
+    base64: string;
+  } | null>(null);
+  const [docExtraTitle, setDocExtraTitle] = useState('');
+  const [isProcessingDocFile, setIsProcessingDocFile] = useState<'bi' | 'foto' | 'outros' | null>(null);
+  const [isSubmittingRequestedDocs, setIsSubmittingRequestedDocs] = useState(false);
+  const [docUploadFeedback, setDocUploadFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const docStatus = registeredMember ? resolveMemberDocumentationStatus(registeredMember) : null;
   const memberBiValidity = registeredMember
@@ -90,11 +118,87 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
   const underReviewRoleLabel = request?.underReviewStartedByRole
     ? ROLE_LABELS[request.underReviewStartedByRole]?.label || request.underReviewStartedByRole
     : undefined;
+  const docRequesterRoleLabel = request?.documentRequestedByRole
+    ? ROLE_LABELS[request.documentRequestedByRole]?.label || request.documentRequestedByRole
+    : undefined;
 
   const accountEligibility =
     selfServiceAccount && registeredMember
       ? canMemberCreateSelfServiceAccount(registeredMember, selfServiceAccount.users, request)
       : null;
+
+  const handleRequestedDocFileChange = async (
+    target: 'bi' | 'foto' | 'outros',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setDocUploadFeedback(null);
+    setIsProcessingDocFile(target);
+    try {
+      const processed = await processProofFile(file);
+      if (target === 'bi') {
+        setDocUploadBi({ fileName: processed.fileName, base64: processed.base64 });
+      } else if (target === 'foto') {
+        setDocUploadPhoto({ fileName: processed.fileName, base64: processed.base64 });
+      } else {
+        const defaultTitle =
+          docExtraTitle.trim() ||
+          request?.extraRequestedDocumentTitle ||
+          request?.documentRequestNote ||
+          'Documento Adicional';
+        setDocUploadExtra({
+          title: defaultTitle,
+          fileName: processed.fileName,
+          base64: processed.base64,
+        });
+      }
+    } catch (err: any) {
+      setDocUploadFeedback({
+        type: 'error',
+        message: err?.message || 'Erro ao processar o ficheiro selecionado.',
+      });
+      e.target.value = '';
+    } finally {
+      setIsProcessingDocFile(null);
+    }
+  };
+
+  const handleCandidateDocsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!request) return;
+    setDocUploadFeedback(null);
+    setIsSubmittingRequestedDocs(true);
+    try {
+      const res = await submitEnrollmentRequestedDocuments(request.protocolNumber, {
+        biDocumentFileName: docUploadBi?.fileName,
+        biDocumentBase64: docUploadBi?.base64,
+        photoDocumentFileName: docUploadPhoto?.fileName,
+        photoDocumentBase64: docUploadPhoto?.base64,
+        extraRequestedDocumentTitle:
+          docExtraTitle.trim() ||
+          docUploadExtra?.title ||
+          request.documentRequestNote ||
+          undefined,
+        extraRequestedDocumentFileName: docUploadExtra?.fileName,
+        extraRequestedDocumentBase64: docUploadExtra?.base64,
+      });
+      if (res.success) {
+        setDocUploadFeedback({
+          type: 'success',
+          message:
+            'Documentos enviados com sucesso para a Secretaria! Aguarde a conferência e validação final.',
+        });
+      } else {
+        setDocUploadFeedback({
+          type: 'error',
+          message: res.error || 'Não foi possível enviar os documentos solicitados.',
+        });
+      }
+    } finally {
+      setIsSubmittingRequestedDocs(false);
+    }
+  };
 
   const handleSelfServiceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -778,6 +882,200 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
             </div>
           )}
 
+          {request.documentRequestStatus && (
+            <div
+              className={`p-3.5 rounded-lg border space-y-3 ${
+                request.documentRequestStatus === 'entregue'
+                  ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200'
+                  : request.documentRequestStatus === 'enviado_digital'
+                  ? 'border-indigo-300 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-950 dark:text-indigo-200'
+                  : 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold flex items-center gap-1.5">
+                  <Paperclip className="w-4 h-4 shrink-0" />
+                  <span>Pedido de Entrega de Documentos (Secretaria)</span>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                    request.documentRequestStatus === 'entregue'
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : request.documentRequestStatus === 'enviado_digital'
+                      ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                      : 'bg-amber-100 text-amber-900 border-amber-300'
+                  }`}
+                >
+                  {request.documentRequestStatus === 'entregue'
+                    ? 'Receção Confirmada'
+                    : request.documentRequestStatus === 'enviado_digital'
+                    ? 'Enviados Digitalmente'
+                    : 'Entrega Pendente'}
+                </span>
+              </div>
+
+              <div className="text-[11px] space-y-1">
+                <p>
+                  <strong>Documentos solicitados:</strong>{' '}
+                  {formatRequestedDocumentsSummary(request.requestedDocuments)}
+                </p>
+                {request.documentRequestMode && (
+                  <p>
+                    <strong>Forma de entrega:</strong>{' '}
+                    {ENROLLMENT_DOC_REQUEST_MODE_LABELS[request.documentRequestMode]}
+                  </p>
+                )}
+                {request.documentRequestNote && (
+                  <p>
+                    <strong>Instruções da Secretaria:</strong> "{request.documentRequestNote}"
+                  </p>
+                )}
+                {request.documentRequestedByName && (
+                  <p className="text-[10px] opacity-85">
+                    Solicitado por {request.documentRequestedByName}
+                    {docRequesterRoleLabel ? ` (${docRequesterRoleLabel})` : ''}
+                    {request.documentRequestedAt ? ` em ${formatDateTimeAO(request.documentRequestedAt)}` : ''}
+                  </p>
+                )}
+                {request.documentDeliveredAt && (
+                  <p className="text-[10px] font-semibold">
+                    Entregue / Enviado em {formatDateTimeAO(request.documentDeliveredAt)}
+                  </p>
+                )}
+              </div>
+
+              {!compact &&
+                (request.status === 'pendente' || request.status === 'em_analise') &&
+                request.documentRequestStatus !== 'entregue' && (
+                  <>
+                    {request.documentRequestMode === 'presencial' ? (
+                      <div className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-800 text-[11px]">
+                        Dirija-se presencialmente à Secretaria do Clube com os documentos indicados acima para concluir a validação da sua inscrição.
+                      </div>
+                    ) : (
+                      <form
+                        onSubmit={handleCandidateDocsSubmit}
+                        className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 space-y-2.5 text-[11px]"
+                      >
+                        <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Upload className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
+                          <span>
+                            {request.documentRequestStatus === 'enviado_digital'
+                              ? 'Atualizar / Reenviar Documentos Digitalmente (máx. 2 MB cada)'
+                              : 'Anexar Documentos Solicitados no Sistema (máx. 2 MB cada)'}
+                          </span>
+                        </div>
+
+                        {docUploadFeedback && (
+                          <div
+                            className={`p-2 rounded border text-[11px] font-semibold ${
+                              docUploadFeedback.type === 'success'
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                : 'bg-rose-50 border-rose-200 text-rose-900'
+                            }`}
+                          >
+                            {docUploadFeedback.message}
+                          </div>
+                        )}
+
+                        {(request.requestedDocuments || ['bi', 'foto']).includes('bi') && (
+                          <div className="space-y-1">
+                            <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                              Bilhete de Identidade (B.I.) — Imagem ou PDF *
+                            </label>
+                            <input
+                              type="file"
+                              accept="image/*,application/pdf"
+                              onChange={(e) => handleRequestedDocFileChange('bi', e)}
+                              disabled={isProcessingDocFile !== null || isSubmittingRequestedDocs}
+                              className="w-full text-[11px] file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-[11px] file:font-bold file:bg-blue-50 file:text-blue-900 hover:file:bg-blue-100"
+                            />
+                            {docUploadBi && (
+                              <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                                <FileCheck className="w-3 h-3" />
+                                <span>Selecionado: {docUploadBi.fileName}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {(request.requestedDocuments || ['bi', 'foto']).includes('foto') && (
+                          <div className="space-y-1">
+                            <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                              Fotografia tipo passe — Imagem ou PDF *
+                            </label>
+                            <input
+                              type="file"
+                              accept="image/*,application/pdf"
+                              onChange={(e) => handleRequestedDocFileChange('foto', e)}
+                              disabled={isProcessingDocFile !== null || isSubmittingRequestedDocs}
+                              className="w-full text-[11px] file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-[11px] file:font-bold file:bg-blue-50 file:text-blue-900 hover:file:bg-blue-100"
+                            />
+                            {docUploadPhoto && (
+                              <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                                <FileCheck className="w-3 h-3" />
+                                <span>Selecionado: {docUploadPhoto.fileName}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {(request.requestedDocuments || []).includes('outros') && (
+                          <div className="space-y-1.5">
+                            <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                              Outro Documento Solicitado *
+                            </label>
+                            <input
+                              type="text"
+                              value={docExtraTitle}
+                              onChange={(e) => setDocExtraTitle(e.target.value)}
+                              placeholder={
+                                request.documentRequestNote ||
+                                'Título do documento (ex: Autorização do Encarregado)'
+                              }
+                              className="w-full p-1.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded text-[11px]"
+                            />
+                            <input
+                              type="file"
+                              accept="image/*,application/pdf"
+                              onChange={(e) => handleRequestedDocFileChange('outros', e)}
+                              disabled={isProcessingDocFile !== null || isSubmittingRequestedDocs}
+                              className="w-full text-[11px] file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-[11px] file:font-bold file:bg-blue-50 file:text-blue-900 hover:file:bg-blue-100"
+                            />
+                            {docUploadExtra && (
+                              <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                                <FileText className="w-3 h-3" />
+                                <span>Selecionado: {docUploadExtra.fileName}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex justify-end pt-1">
+                          <button
+                            type="submit"
+                            disabled={isProcessingDocFile !== null || isSubmittingRequestedDocs}
+                            className="px-3.5 py-1.5 bg-blue-900 hover:bg-blue-800 text-white font-bold rounded-lg text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shadow-xs"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>
+                              {isSubmittingRequestedDocs
+                                ? 'A enviar documentos...'
+                                : isProcessingDocFile
+                                ? 'A processar ficheiro...'
+                                : request.documentRequestStatus === 'enviado_digital'
+                                ? 'Atualizar Documentos Enviados'
+                                : 'Enviar Documentos Solicitados'}
+                            </span>
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </>
+                )}
+            </div>
+          )}
+
           {request.status === 'rejeitado' && (
             <div className="p-3.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-950 dark:text-rose-200 space-y-3">
               <div className="space-y-1">
@@ -924,10 +1222,14 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
             )}
             {request.documentDeliveryMethod && (
               <div className="sm:col-span-2">
-                Documentos (B.I. e Fotografia):{' '}
+                Documentos (B.I., Fotografia e Anexos):{' '}
                 <strong className="text-slate-900 dark:text-white">
                   {request.documentDeliveryMethod === 'anexar_digital'
-                    ? `Anexados digitalmente (${[request.biDocumentFileName, request.photoDocumentFileName]
+                    ? `Anexados digitalmente (${[
+                        request.biDocumentFileName,
+                        request.photoDocumentFileName,
+                        request.extraRequestedDocumentFileName,
+                      ]
                         .filter(Boolean)
                         .join(' · ') || 'Ficheiro enviado'})`
                     : 'Entrega presencial na Secretaria'}

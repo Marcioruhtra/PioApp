@@ -7,6 +7,7 @@ import {
   RoleType,
 } from '../types';
 import { hasPermission } from '../services/permissionService';
+import { getTodayISODate } from './date';
 
 export const ACTIVITY_TYPE_LABELS: Record<ClubActivity['type'], string> = {
   actividade_regular: 'Actividade Regular',
@@ -173,7 +174,10 @@ export function getActivityDateOnly(dateValue?: string | null): string {
   if (match) return match[1];
   const parsed = new Date(str);
   if (isNaN(parsed.getTime())) return '';
-  return parsed.toISOString().split('T')[0];
+  const y = parsed.getFullYear();
+  const m = String(parsed.getMonth() + 1).padStart(2, '0');
+  const d = String(parsed.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 /**
@@ -284,7 +288,7 @@ export function buildActivityICS(
       .replace(/,/g, '\\,')
       .replace(/\r?\n/g, '\\n');
 
-  const startDateOnly = getActivityDateOnly(activity.startDate) || new Date().toISOString().split('T')[0];
+  const startDateOnly = getActivityDateOnly(activity.startDate) || getTodayISODate();
   const endDateOnly = getActivityDateOnly(activity.endDate) || startDateOnly;
   const timeRange = getActivityTimeRangeLabel(activity);
   const startTimeParts = (activity.startTime || (timeRange ? timeRange.split('–')[0].trim() : '') || '08:30').split(':');

@@ -8,6 +8,8 @@ import {
   AuditLogEntry,
   DeletionRequest,
   EnrollmentDocumentDeliveryMethod,
+  EnrollmentDocumentRequestMode,
+  EnrollmentRequestedDocItem,
   EnrollmentScheduleConfig,
   Member,
   MemberAttachedDocument,
@@ -24,15 +26,20 @@ import {
   formatDateAO,
   formatDateTimeAO,
   generateManualNumber,
+  getAngolaCurrentYear,
+  getNowAngolaTimeString,
   getNowISOString,
   getTodayISODate,
+  parseAngolaDateTime,
 } from '../utils/date';
 import { isMemberNumberUnique, findPotentialDuplicateMember } from './storageService';
 import { sanitizeMemberIntegrity } from './memberIntegrityService';
 import {
   getMemberTeamLabel,
-  syncMemberChangesToUsers,
+  isInstitutionalAccountRecord,
   isPendingMemberAccountConfirmation,
+  reconcileUsersAndMembers,
+  syncMemberChangesToUsers,
 } from './accountSyncService';
 import { hasExportEnrollmentReconfListsPermission } from './permissionService';
 import { jsPDF } from 'jspdf';
@@ -416,6 +423,238 @@ export function startEnrollmentReview(
   };
 }
 
+export const ENROLLMENT_DOC_ITEM_LABELS: Record<EnrollmentRequestedDocItem, string> = {
+  bi: 'Bilhete de Identidade (B.I.)',
+  foto: 'Fotografia tipo passe',
+  outros: 'Outro documento solicitado',
+};
+
+export const ENROLLMENT_DOC_REQUEST_MODE_LABELS: Record<EnrollmentDocumentRequestMode, string> = {
+  digital: 'Anexar Digitalmente no Sistema',
+  presencial: 'Entrega Presencial na Secretaria',
+  ambos: 'Digital no Sistema ou Presencial na Secretaria',
+};
+
+export function formatRequestedDocumentsSummary(items?: EnrollmentRequestedDocItem[]): string {
+  if (!Array.isArray(items) || items.length === 0) return 'Documentos da inscrição';
+  return items.map((item) => ENROLLMENT_DOC_ITEM_LABELS[item] || item).join(', ');
+}
+
+export function applyEnrollmentDocumentRequest(
+  req: MemberEnrollmentRequest,
+  params: {
+    requestedDocuments: EnrollmentRequestedDocItem[];
+    mode: EnrollmentDocumentRequestMode;
+    note?: string;
+  },
+  reviewer: Pick<UserAccount, 'id' | 'name' | 'role'>
+): { success: boolean; request?: MemberEnrollmentRequest; error?: string } {
+  if (req.status !== 'pendente' && req.status !== 'em_analise') {
+    return {
+      success: false,
+      error: 'Apenas inscrições pendentes ou em análise podem receber pedidos de entrega de documentos.',
+    };
+  }
+
+  const validItems: EnrollmentRequestedDocItem[] = ['bi', 'foto', 'outros'];
+  const uniqueDocs = Array.from(
+    new Set((params.requestedDocuments || []).filter((item): item is EnrollmentRequestedDocItem => validItems.includes(item)))
+  );
+  if (uniqueDocs.length === 0) {
+    return {
+      success: false,
+      error: 'Selecione pelo menos um documento para solicitar ao candidato.',
+    };
+  }
+
+  const mode: EnrollmentDocumentRequestMode =
+    params.mode === 'digital' || params.mode === 'presencial' || params.mode === 'ambos'
+      ? params.mode
+      : 'ambos';
+  const cleanNote = (params.note || '').trim();
+
+  if (uniqueDocs.includes('outros') && cleanNote.length < 3) {
+    return {
+      success: false,
+      error: 'Quando selecionar "Outro documento", especifique nas instruções qual documento o candidato deve entregar.',
+    };
+  }
+
+  const now = getNowISOString();
+  const updated: MemberEnrollmentRequest = {
+    ...req,
+    status: req.status === 'pendente' ? 'em_analise' : req.status,
+    underReviewStartedByUserId: req.underReviewStartedByUserId || reviewer.id,
+    underReviewStartedByName: req.underReviewStartedByName || reviewer.name,
+    underReviewStartedByRole: req.underReviewStartedByRole || (reviewer.role as RoleType),
+    underReviewStartedAt: req.underReviewStartedAt || now,
+    documentRequestStatus: 'solicitado',
+    documentRequestMode: mode,
+    requestedDocuments: uniqueDocs,
+    documentRequestNote: cleanNote || undefined,
+    documentRequestedAt: now,
+    documentRequestedByUserId: reviewer.id,
+    documentRequestedByName: reviewer.name,
+    documentRequestedByRole: reviewer.role as RoleType,
+    documentDeliveredAt: undefined,
+  };
+
+  return { success: true, request: updated };
+}
+
+export function applyCandidateDocumentDelivery(
+  req: MemberEnrollmentRequest,
+  submission: {
+    biDocumentFileName?: string;
+    biDocumentBase64?: string;
+    photoDocumentFileName?: string;
+    photoDocumentBase64?: string;
+    extraRequestedDocumentTitle?: string;
+    extraRequestedDocumentFileName?: string;
+    extraRequestedDocumentBase64?: string;
+  }
+): { success: boolean; request?: MemberEnrollmentRequest; error?: string } {
+  if (req.status !== 'pendente' && req.status !== 'em_analise') {
+    return {
+      success: false,
+      error: 'Esta inscrição já foi encerrada e não aceita novos envios de documentos.',
+    };
+  }
+
+  if (req.documentRequestStatus !== 'solicitado' && req.documentRequestStatus !== 'enviado_digital') {
+    return {
+      success: false,
+      error: 'Não existe uma solicitação ativa de entrega de documentos para esta inscrição.',
+    };
+  }
+
+  if (req.documentRequestMode === 'presencial') {
+    return {
+      success: false,
+      error: 'A Secretaria solicitou a entrega presencial destes documentos na sede do clube.',
+    };
+  }
+
+  const requested = req.requestedDocuments && req.requestedDocuments.length > 0
+    ? req.requestedDocuments
+    : (['bi', 'foto'] as EnrollmentRequestedDocItem[]);
+
+  const cleanBiBase64 = (submission.biDocumentBase64 || '').trim();
+  const cleanBiName = (submission.biDocumentFileName || '').trim();
+  const cleanPhotoBase64 = (submission.photoDocumentBase64 || '').trim();
+  const cleanPhotoName = (submission.photoDocumentFileName || '').trim();
+  const cleanExtraBase64 = (submission.extraRequestedDocumentBase64 || '').trim();
+  const cleanExtraName = (submission.extraRequestedDocumentFileName || '').trim();
+  const cleanExtraTitle = (submission.extraRequestedDocumentTitle || '').trim();
+
+  if (requested.includes('bi') && (!cleanBiBase64 || !cleanBiName)) {
+    return {
+      success: false,
+      error: 'Anexe o ficheiro do Bilhete de Identidade (B.I.) solicitado pela Secretaria.',
+    };
+  }
+
+  if (requested.includes('foto') && (!cleanPhotoBase64 || !cleanPhotoName)) {
+    return {
+      success: false,
+      error: 'Anexe a Fotografia tipo passe solicitada pela Secretaria.',
+    };
+  }
+
+  if (requested.includes('outros') && (!cleanExtraBase64 || !cleanExtraName)) {
+    return {
+      success: false,
+      error: 'Anexe o documento adicional solicitado pela Secretaria.',
+    };
+  }
+
+  const now = getNowISOString();
+  const updated: MemberEnrollmentRequest = {
+    ...req,
+    documentDeliveryMethod: 'anexar_digital',
+    documentRequestStatus: 'enviado_digital',
+    documentDeliveredAt: now,
+    biDocumentBase64: cleanBiBase64 || req.biDocumentBase64,
+    biDocumentFileName: cleanBiName || req.biDocumentFileName,
+    photoDocumentBase64: cleanPhotoBase64 || req.photoDocumentBase64,
+    photoDocumentFileName: cleanPhotoName || req.photoDocumentFileName,
+    extraRequestedDocumentBase64: cleanExtraBase64 || req.extraRequestedDocumentBase64,
+    extraRequestedDocumentFileName: cleanExtraName || req.extraRequestedDocumentFileName,
+    extraRequestedDocumentTitle:
+      cleanExtraTitle ||
+      req.extraRequestedDocumentTitle ||
+      (cleanExtraBase64 ? req.documentRequestNote || 'Documento Adicional' : undefined),
+  };
+
+  return { success: true, request: updated };
+}
+
+export function confirmEnrollmentDocumentsDelivered(
+  req: MemberEnrollmentRequest,
+  reviewer: Pick<UserAccount, 'id' | 'name' | 'role'>
+): { success: boolean; request?: MemberEnrollmentRequest; error?: string } {
+  if (req.status !== 'pendente' && req.status !== 'em_analise') {
+    return {
+      success: false,
+      error: 'Apenas inscrições pendentes ou em análise podem confirmar a receção de documentos.',
+    };
+  }
+  if (!req.documentRequestStatus) {
+    return {
+      success: false,
+      error: 'Não há solicitação de documentos ativa nesta inscrição.',
+    };
+  }
+
+  const now = getNowISOString();
+  return {
+    success: true,
+    request: {
+      ...req,
+      status: req.status === 'pendente' ? 'em_analise' : req.status,
+      underReviewStartedByUserId: req.underReviewStartedByUserId || reviewer.id,
+      underReviewStartedByName: req.underReviewStartedByName || reviewer.name,
+      underReviewStartedByRole: req.underReviewStartedByRole || (reviewer.role as RoleType),
+      underReviewStartedAt: req.underReviewStartedAt || now,
+      documentRequestStatus: 'entregue',
+      documentDeliveredAt: req.documentDeliveredAt || now,
+    },
+  };
+}
+
+export function cancelEnrollmentDocumentRequest(
+  req: MemberEnrollmentRequest
+): { success: boolean; request?: MemberEnrollmentRequest; error?: string } {
+  if (req.status !== 'pendente' && req.status !== 'em_analise') {
+    return {
+      success: false,
+      error: 'Apenas inscrições pendentes ou em análise podem cancelar uma solicitação de documentos.',
+    };
+  }
+  if (!req.documentRequestStatus) {
+    return {
+      success: false,
+      error: 'Não existe solicitação de entrega de documentos para cancelar.',
+    };
+  }
+
+  return {
+    success: true,
+    request: {
+      ...req,
+      documentRequestStatus: undefined,
+      documentRequestMode: undefined,
+      requestedDocuments: undefined,
+      documentRequestNote: undefined,
+      documentRequestedAt: undefined,
+      documentRequestedByUserId: undefined,
+      documentRequestedByName: undefined,
+      documentRequestedByRole: undefined,
+      documentDeliveredAt: undefined,
+    },
+  };
+}
+
 export function buildEnrollmentRequest(
   data: MemberRegistrationFormData,
   resolvedManualNumber: string,
@@ -541,14 +780,45 @@ export function buildApprovedMemberFromEnrollment(
   const now = getNowISOString();
   const newId = generateNextMemberId(existingMembers);
 
+  const hasPendingRequestedDocs = req.documentRequestStatus === 'solicitado';
+  const hasCompletedRequestedDocs =
+    req.documentRequestStatus === 'enviado_digital' || req.documentRequestStatus === 'entregue';
+
   const defaultDocStatus: MemberDocumentationStatus =
     overrides?.documentationStatus ??
-    (req.documentDeliveryMethod === 'presencial' ? 'falta_documento' : 'regularizado');
+    (hasPendingRequestedDocs
+      ? 'falta_documento'
+      : !hasCompletedRequestedDocs && req.documentDeliveryMethod === 'presencial'
+      ? 'falta_documento'
+      : 'regularizado');
   const resolvedMissingNote =
     defaultDocStatus === 'falta_documento'
       ? (overrides?.missingDocumentsNote || '').trim() ||
-        'Entrega presencial de documentos (B.I. e Fotografia) pendente na Secretaria'
+        (hasPendingRequestedDocs
+          ? (req.documentRequestNote || '').trim() ||
+            `Entrega pendente: ${formatRequestedDocumentsSummary(req.requestedDocuments)}`
+          : 'Entrega presencial de documentos (B.I. e Fotografia) pendente na Secretaria')
       : undefined;
+
+  const extraDocAttachments: MemberAttachedDocument[] =
+    req.extraRequestedDocumentBase64 && req.extraRequestedDocumentFileName
+      ? [
+          {
+            id: `DOC-INS-${Date.now()}`,
+            title: (
+              req.extraRequestedDocumentTitle ||
+              req.documentRequestNote ||
+              'Documento Adicional da Inscrição'
+            )
+              .trim()
+              .slice(0, 80),
+            fileName: req.extraRequestedDocumentFileName,
+            base64: req.extraRequestedDocumentBase64,
+            uploadedAt: req.documentDeliveredAt || now,
+            uploadedByName: req.fullName,
+          },
+        ]
+      : [];
 
   const rawMember: Member = {
     id: newId,
@@ -580,6 +850,7 @@ export function buildApprovedMemberFromEnrollment(
     biDocumentBase64: req.biDocumentBase64,
     photoDocumentFileName: req.photoDocumentFileName,
     photoDocumentBase64: req.photoDocumentBase64,
+    ...(extraDocAttachments.length > 0 ? { attachedDocuments: extraDocAttachments } : {}),
     documentationStatus: defaultDocStatus,
     missingDocumentsNote: resolvedMissingNote,
     documentationUpdatedAt: overrides?.updatedByName ? now : req.reviewedAt || now,
@@ -944,16 +1215,11 @@ export function lookupMemberOrEnrollmentStatus(
 }
 
 export function getLocalTodayDateString(now: Date = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getTodayISODate(now);
 }
 
 export function getLocalCurrentTimeString(now: Date = new Date()): string {
-  const h = String(now.getHours()).padStart(2, '0');
-  const min = String(now.getMinutes()).padStart(2, '0');
-  return `${h}:${min}`;
+  return getNowAngolaTimeString(now);
 }
 
 export function parseEnrollmentLocalDateTime(
@@ -962,36 +1228,7 @@ export function parseEnrollmentLocalDateTime(
   defaultTime: string = '00:00',
   defaultSeconds: number = 0
 ): Date | null {
-  const cleanDate = String(dateStr || '').trim();
-  if (!cleanDate) return null;
-
-  const dateMatch = cleanDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!dateMatch) return null;
-
-  const year = Number(dateMatch[1]);
-  const month = Number(dateMatch[2]);
-  const day = Number(dateMatch[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-
-  const cleanTime = String(timeStr || '').trim() || defaultTime;
-  const timeMatch = cleanTime.match(/^(\d{2}):(\d{2})$/);
-  if (!timeMatch) return null;
-
-  const hours = Number(timeMatch[1]);
-  const minutes = Number(timeMatch[2]);
-  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
-
-  const parsed = new Date(year, month - 1, day, hours, minutes, defaultSeconds, 0);
-  if (
-    isNaN(parsed.getTime()) ||
-    parsed.getFullYear() !== year ||
-    parsed.getMonth() !== month - 1 ||
-    parsed.getDate() !== day
-  ) {
-    return null;
-  }
-
-  return parsed;
+  return parseAngolaDateTime(dateStr, timeStr, defaultTime, defaultSeconds);
 }
 
 export function formatScheduleDateTimeLabel(
@@ -1458,7 +1695,7 @@ export function applyMemberReconfirmation(params: {
       ? [...(member.attachedDocuments || []), ...appendedAttachments]
       : undefined;
 
-  const currentYear = new Date(nowISO).getFullYear();
+  const currentYear = getAngolaCurrentYear(new Date(nowISO));
   const isAlreadyReconfirmedThisPeriod = Boolean(periodId && member.lastReconfirmedPeriodId === periodId);
 
   const mergedMember: Member = {
@@ -1904,7 +2141,7 @@ export function buildEnrollmentAndReconfirmationCsv(params: {
     users = [],
   } = params;
   const now = params.now || new Date();
-  const yearTag = params.currentYear || now.getFullYear();
+  const yearTag = params.currentYear || getAngolaCurrentYear(now);
 
   if (!hasExportEnrollmentReconfListsPermission(actorRole, permissionsMatrix)) {
     return {
@@ -2142,7 +2379,7 @@ export function buildEnrollmentAndReconfirmationPdf(params: {
     users = [],
   } = params;
   const now = params.now || new Date();
-  const yearTag = params.currentYear || now.getFullYear();
+  const yearTag = params.currentYear || getAngolaCurrentYear(now);
 
   if (!hasExportEnrollmentReconfListsPermission(actorRole, permissionsMatrix)) {
     return {
@@ -2364,6 +2601,126 @@ export function buildEnrollmentAndReconfirmationPdf(params: {
     listLabel,
   };
 }
+
+export function prepareReconciledLoginSnapshot(params: {
+  users: UserAccount[];
+  members: Member[];
+  enrollmentRequests?: MemberEnrollmentRequest[];
+  deletionRequests?: DeletionRequest[];
+  auditLogs?: AuditLogEntry[];
+  enrollmentConfig?: EnrollmentScheduleConfig;
+  currentYear?: number;
+  now?: Date;
+}): {
+  users: UserAccount[];
+  members: Member[];
+  enrollmentConfig?: EnrollmentScheduleConfig;
+} {
+  const {
+    users,
+    members,
+    enrollmentRequests = [],
+    deletionRequests = [],
+    auditLogs = [],
+    enrollmentConfig,
+    currentYear = getAngolaCurrentYear(),
+    now = new Date(),
+  } = params;
+
+  const reconciledEnrollments = reconcileApprovedEnrollmentsWithMembers(
+    members || [],
+    enrollmentRequests,
+    currentYear,
+    deletionRequests,
+    auditLogs
+  );
+  const reconciled = reconcileUsersAndMembers(users || [], reconciledEnrollments.members);
+  const finalized = finalizeEndedEnrollmentPeriod({
+    members: reconciled.members,
+    enrollmentRequests: reconciledEnrollments.enrollmentRequests,
+    config: enrollmentConfig,
+    now,
+  });
+
+  if (!finalized.hasChanges) {
+    return {
+      users: reconciled.users,
+      members: reconciled.members,
+      enrollmentConfig,
+    };
+  }
+
+  const postFinalized = reconcileUsersAndMembers(reconciled.users, finalized.members);
+  return {
+    users: postFinalized.users,
+    members: finalized.members,
+    enrollmentConfig: finalized.config || enrollmentConfig,
+  };
+}
+
+export function getAccountLoginBlockReason(params: {
+  user: UserAccount;
+  resolvedMember?: Member;
+  enrollmentConfig?: EnrollmentScheduleConfig;
+  now?: Date;
+  genericErrorMessage?: string;
+}): string | null {
+  const {
+    user,
+    resolvedMember,
+    enrollmentConfig,
+    now = new Date(),
+    genericErrorMessage = 'Não foi possível iniciar sessão. Verifique as credenciais ou contacte o administrador.',
+  } = params;
+
+  const isTechOrSafeguard =
+    isInstitutionalAccountRecord(user) ||
+    user.role === 'admin_tecnico' ||
+    user.id === 'INST-001' ||
+    user.id === 'USR-ADMIN';
+
+  if (isTechOrSafeguard) {
+    return user.active === false ? genericErrorMessage : null;
+  }
+
+  const availability = evaluateEnrollmentAvailability(enrollmentConfig, now);
+  const isReconfCurrentlyOpen = availability.isReconfirmationOpen;
+
+  if (user.active === false) {
+    if (isPendingMemberAccountConfirmation(user)) {
+      return 'A sua conta de login foi criada e aguarda confirmação do Diretor para ser ativada.';
+    }
+    if (isAutoArchivedForNonReconfirmation(resolvedMember)) {
+      return isReconfCurrentlyOpen
+        ? 'A sua ficha foi arquivada automaticamente por falta de reconfirmação no período anterior. Como a reconfirmação está aberta, utilize "Fazer Reconfirmação de Dados" ou "Consultar estado de inscrição" abaixo para reativar a sua conta.'
+        : 'A sua ficha encontra-se arquivada automaticamente por falta de reconfirmação no período indicado e não está ativa. Consulte o estado da sua inscrição abaixo ou aguarde um novo período de reconfirmação.';
+    }
+    if (user.deactivatedByArchive || resolvedMember?.status === 'arquivado') {
+      return 'A sua ficha de membro encontra-se arquivada e a sua conta de login foi desativada. Contacte a Direção ou Secretaria.';
+    }
+    if (
+      isReconfCurrentlyOpen &&
+      user.role !== 'diretor' &&
+      user.role !== 'secretario' &&
+      resolvedMember?.lastReconfirmedPeriodId !== enrollmentConfig?.periodId
+    ) {
+      return 'O período de reconfirmação de dados está aberto e a sua conta encontra-se temporariamente desativada até concluir a reconfirmação. Utilize "Fazer Reconfirmação de Dados" abaixo para atualizar a sua ficha e reativar a sua conta.';
+    }
+    return genericErrorMessage;
+  }
+
+  if (resolvedMember?.status === 'arquivado') {
+    if (isAutoArchivedForNonReconfirmation(resolvedMember)) {
+      return isReconfCurrentlyOpen
+        ? 'A sua ficha foi arquivada automaticamente por falta de reconfirmação no período anterior. Como a reconfirmação está aberta, utilize "Fazer Reconfirmação de Dados" ou "Consultar estado de inscrição" abaixo para reativar a sua conta.'
+        : 'A sua ficha encontra-se arquivada automaticamente por falta de reconfirmação no período indicado e não está ativa. Consulte o estado da sua inscrição abaixo ou aguarde um novo período de reconfirmação.';
+    }
+    return 'A sua ficha de membro encontra-se arquivada e a sua conta de login foi desativada. Contacte a Direção ou Secretaria.';
+  }
+
+  return null;
+}
+
 
 
 

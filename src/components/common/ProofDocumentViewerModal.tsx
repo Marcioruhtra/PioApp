@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   FileText,
   Download,
@@ -18,6 +19,8 @@ import { PaymentProofReport } from '../../types';
 import { formatDateAO } from '../../utils/date';
 import { formatKz } from '../../utils/currency';
 import { useClub } from '../../context/ClubContext';
+import { downloadDocumentFile } from '../../utils/fileUpload';
+import { Base64PdfFrame } from './Base64PdfFrame';
 
 interface ProofDocumentViewerModalProps {
   proof: PaymentProofReport | null;
@@ -54,12 +57,10 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
 
   const handleDownload = () => {
     if (proof.attachmentBase64) {
-      const link = document.createElement('a');
-      link.href = proof.attachmentBase64;
-      link.download = proof.attachmentFileName || `Comprovativo-${proof.id}`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      downloadDocumentFile(
+        proof.attachmentBase64,
+        proof.attachmentFileName || `Comprovativo-${proof.id}`
+      );
     } else {
       // Criação de ficheiro de texto descritivo se não houver base64
       const content = `COMPROVATIVO DE PAGAMENTO - CLUBE D'ALVORADA\n` +
@@ -89,7 +90,7 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
   const isPending = proof.status === 'submetido';
   const isTreasurerApprover = can('treasury', 'APPROVE');
 
-  return (
+  const modalContent = (
     <div className="print-modal-wrapper fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto print:p-0 print:bg-white print:z-auto print:overflow-visible">
       <div className="printable-document-modal relative w-full max-w-4xl bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden my-4 sm:my-6 flex flex-col max-h-[92vh] print:max-h-none print:border-none print:shadow-none print:m-0 print:rounded-none">
         
@@ -224,8 +225,8 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
 
               {isPdf && (
                 <div className="w-full flex flex-col items-center">
-                  <iframe
-                    src={proof.attachmentBase64}
+                  <Base64PdfFrame
+                    base64={proof.attachmentBase64}
                     className="w-full h-[520px] rounded-lg border border-slate-300 shadow-md bg-white"
                     title={`Comprovativo PDF - ${proof.id}`}
                   />
@@ -353,4 +354,10 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
       </div>
     </div>
   );
+
+  if (typeof document === 'undefined' || !document.body) {
+    return modalContent;
+  }
+
+  return createPortal(modalContent, document.body);
 };

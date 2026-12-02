@@ -1,9 +1,6 @@
-import { initializeApp, getApps } from 'firebase/app';
-import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, User, signOut } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
-
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
-const auth = getAuth(app);
+import { signInWithPopup, GoogleAuthProvider, onAuthStateChanged, User, signOut } from 'firebase/auth';
+import { auth } from '../firebase';
+import { ANGOLA_TIMEZONE } from '../utils/date';
 
 const provider = new GoogleAuthProvider();
 provider.addScope('https://www.googleapis.com/auth/calendar.events');
@@ -80,7 +77,7 @@ export async function syncActivityToGoogleCalendar(activity: {
     const dateOnly = dateStr.split('T')[0];
     if (/^\d{4}-\d{2}-\d{2}$/.test(dateOnly)) {
       const timePart = timeStr && /^\d{2}:\d{2}/.test(timeStr) ? timeStr.slice(0, 5) : fallbackHour;
-      return new Date(`${dateOnly}T${timePart}:00`);
+      return new Date(`${dateOnly}T${timePart}:00+01:00`);
     }
     return new Date(dateStr);
   };
@@ -107,9 +104,11 @@ export async function syncActivityToGoogleCalendar(activity: {
     location: activity.location || "Sede do Clube de Embaixadores Pioneiros D'Alvorada",
     start: {
       dateTime: startDateTime.toISOString(),
+      timeZone: ANGOLA_TIMEZONE,
     },
     end: {
       dateTime: safeEnd.toISOString(),
+      timeZone: ANGOLA_TIMEZONE,
     },
   };
 

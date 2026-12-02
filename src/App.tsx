@@ -18,7 +18,12 @@ import {
   INACTIVITY_WARNING_MS,
   isSessionInactive,
 } from './utils/inactivity';
-import { hasMemberPortalAccess } from './services/accountSyncService';
+import {
+  hasMemberPortalAccess,
+  isInstitutionalAccountRecord,
+  resolveLinkedMember,
+} from './services/accountSyncService';
+import { getAccountLoginBlockReason } from './services/enrollmentService';
 import { requestPushPermission } from './services/pushService';
 
 // Módulos
@@ -86,13 +91,36 @@ const MainAppContent: React.FC = () => {
       const liveUser = state.users.find(
         (u) =>
           u.id === currentUser.id ||
+          (u.linkedMemberId && currentUser.linkedMemberId && u.linkedMemberId === currentUser.linkedMemberId) ||
           (u.email && currentUser.email && u.email.toLowerCase() === currentUser.email.toLowerCase())
       );
-      if (!liveUser || liveUser.active === false) {
-        performLogout();
+      if (!liveUser) {
+        performLogout('A sua conta de utilizador foi removida ou já não se encontra registada no sistema.');
+        return;
+      }
+      const resolvedMember = isInstitutionalAccountRecord(liveUser)
+        ? undefined
+        : resolveLinkedMember(liveUser, state.members);
+      const blockReason = getAccountLoginBlockReason({
+        user: liveUser,
+        resolvedMember,
+        enrollmentConfig: state.settings.enrollmentConfig,
+        genericErrorMessage:
+          'A sua conta de utilizador encontra-se desativada. Contacte a Direção ou o Administrador.',
+      });
+      if (blockReason) {
+        performLogout(blockReason);
       }
     }
-  }, [isCloudLoading, isAuthenticated, currentUser, state.users, performLogout]);
+  }, [
+    isCloudLoading,
+    isAuthenticated,
+    currentUser,
+    state.users,
+    state.members,
+    state.settings.enrollmentConfig,
+    performLogout,
+  ]);
 
   // Função global de encerramento automático por inatividade (5 minutos)
   React.useEffect(() => {
@@ -193,6 +221,20 @@ const MainAppContent: React.FC = () => {
     [currentUser, state.members, state.settings.permissionsMatrix]
   );
 
+  const canAccessModule = React.useCallback(
+    (mod: ModuleName): boolean => {
+      if (mod === 'member_portal') return hasMemberPortalAccess(currentUser, state.members) && can('member_portal', 'VIEW');
+      if (mod === 'treasury') {
+        return can('treasury', 'VIEW') || can('treasury', 'CONFIGURE_QUOTAS') || can('treasury', 'WAIVE_QUOTA_DEBT');
+      }
+      if (mod === 'suggestions') {
+        return can('suggestions', 'VIEW') || currentUser.role === 'diretor' || currentUser.role === 'admin_tecnico';
+      }
+      return can(mod, 'VIEW');
+    },
+    [currentUser, state.members, can]
+  );
+
   const navigateToModule = React.useCallback(
     (mod: ModuleName) => {
       if (mod === 'member_portal' && !hasMemberPortalAccess(currentUser, state.members)) {
@@ -203,9 +245,17 @@ const MainAppContent: React.FC = () => {
         );
         return;
       }
+      if (!canAccessModule(mod)) {
+        addToast(
+          'Acesso Restrito',
+          'O seu perfil não possui permissão de visualização para este módulo.',
+          'warning'
+        );
+        return;
+      }
       setActiveModule(mod);
     },
-    [currentUser, state.members, addToast]
+    [currentUser, state.members, addToast, canAccessModule]
   );
 
   React.useEffect(() => {
@@ -302,27 +352,27 @@ const MainAppContent: React.FC = () => {
           }`}
         >
           <div className="w-full max-w-7xl mx-auto min-w-0">
-            {activeModule === 'dashboard' && (
+            {activeModule === 'dashboard' && canAccessModule('dashboard') && (
               <DashboardModule onNavigate={navigateToModule} />
             )}
-            {activeModule === 'associate_director' && can('associate_director', 'VIEW') && (
+            {activeModule === 'associate_director' && canAccessModule('associate_director') && (
               <AssociateDirectorModule onNavigate={navigateToModule} />
             )}
-            {activeModule === 'members' && <MembersModule />}
-            {activeModule === 'treasury' && <TreasuryModule />}
-            {activeModule === 'activities' && <ActivitiesModule />}
-            {activeModule === 'training' && <TrainingModule />}
-            {activeModule === 'documents' && <DocumentsModule />}
-            {activeModule === 'member_portal' && canAccessMemberPortal && <MemberPortalModule />}
-            {activeModule === 'requests' && <CircularsModule />}
-            {activeModule === 'reports' && <ReportsModule />}
-            {activeModule === 'settings' && <SettingsModule />}
-            {activeModule === 'audit' && <AuditAndAdminModule />}
-            {activeModule === 'chaplaincy' && <ChaplaincyModule />}
-            {activeModule === 'suggestions' && <SuggestionsModule />}
-            {activeModule === 'messaging' && <MessagingModule />}
-            {activeModule === 'music' && can('music', 'VIEW') && <MusicModule />}
-            {activeModule === 'my_team' && can('my_team', 'VIEW') && <MyTeamModule />}
+            {activeModule === 'members' && canAccessModule('members') && <MembersModule />}
+            {activeModule === 'treasury' && canAccessModule('treasury') && <TreasuryModule />}
+            {activeModule === 'activities' && canAccessModule('activities') && <ActivitiesModule />}
+            {activeModule === 'training' && canAccessModule('training') && <TrainingModule />}
+            {activeModule === 'documents' && canAccessModule('documents') && <DocumentsModule />}
+            {activeModule === 'member_portal' && canAccessModule('member_portal') && <MemberPortalModule />}
+            {activeModule === 'requests' && canAccessModule('requests') && <CircularsModule />}
+            {activeModule === 'reports' && canAccessModule('reports') && <ReportsModule />}
+            {activeModule === 'settings' && canAccessModule('settings') && <SettingsModule />}
+            {activeModule === 'audit' && canAccessModule('audit') && <AuditAndAdminModule />}
+            {activeModule === 'chaplaincy' && canAccessModule('chaplaincy') && <ChaplaincyModule />}
+            {activeModule === 'suggestions' && canAccessModule('suggestions') && <SuggestionsModule />}
+            {activeModule === 'messaging' && canAccessModule('messaging') && <MessagingModule />}
+            {activeModule === 'music' && canAccessModule('music') && <MusicModule />}
+            {activeModule === 'my_team' && canAccessModule('my_team') && <MyTeamModule />}
           </div>
         </main>
       </div>

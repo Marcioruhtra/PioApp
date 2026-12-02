@@ -109,3 +109,92 @@ export function getReconnectDelayMs(attempt: number): number {
   const safeAttempt = Math.max(0, attempt);
   return Math.min(15000, 1500 * Math.pow(2, safeAttempt));
 }
+
+export const FIRESTORE_MAX_SAFE_PAYLOAD_BYTES = 980_000;
+
+export function estimateJsonByteSize(value: unknown): number {
+  const serialized = JSON.stringify(value) || '';
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(serialized).length;
+  }
+  return serialized.length * 2;
+}
+
+export function getFirestoreWriteCooldownMs(attempt: number): number {
+  const safeAttempt = Math.max(1, Math.floor(attempt));
+  return Math.min(300_000, 30_000 * Math.pow(2, safeAttempt - 1));
+}
+
+export interface DifferentialCloudUpdateResult {
+  mode: 'noop' | 'update' | 'set';
+  payload: Record<string, unknown>;
+  changedKeys: string[];
+}
+
+/**
+ * Calcula o conjunto mínimo de campos alterados para enviar ao Firestore via updateDoc,
+ * evitando reenviar o documento monolítico inteiro (fotos/PDFs/anexos) quando apenas 1 ou 2 secções mudaram.
+ */
+export function computeDifferentialCloudUpdate(params: {
+  nextPayload: Record<string, unknown>;
+  lastConfirmedFields: Record<string, unknown> | null | undefined;
+  canUsePartialUpdate: boolean;
+}): DifferentialCloudUpdateResult {
+  const { nextPayload, lastConfirmedFields, canUsePartialUpdate } = params;
+
+  if (!lastConfirmedFields || !canUsePartialUpdate) {
+    return {
+      mode: 'set',
+      payload: nextPayload,
+      changedKeys: Object.keys(nextPayload).filter((k) => k !== 'updatedAt'),
+    };
+  }
+
+  const changedKeys: string[] = [];
+  const diffPayload: Record<string, unknown> = {};
+  let hasRemovedTopLevelKey = false;
+
+  for (const key of CLOUD_STATE_KEYS) {
+    const nextVal = nextPayload[key as string];
+    const prevVal = lastConfirmedFields[key as string];
+
+    const nextJson = nextVal === undefined ? undefined : JSON.stringify(nextVal);
+    const prevJson = prevVal === undefined ? undefined : JSON.stringify(prevVal);
+
+    if (nextJson !== prevJson) {
+      if (nextVal === undefined) {
+        hasRemovedTopLevelKey = true;
+      } else {
+        diffPayload[key as string] = nextVal;
+      }
+      changedKeys.push(key as string);
+    }
+  }
+
+  if (changedKeys.length === 0) {
+    return {
+      mode: 'noop',
+      payload: {},
+      changedKeys: [],
+    };
+  }
+
+  if (hasRemovedTopLevelKey || changedKeys.length >= CLOUD_STATE_KEYS.length) {
+    return {
+      mode: 'set',
+      payload: nextPayload,
+      changedKeys,
+    };
+  }
+
+  if (nextPayload.updatedAt !== undefined) {
+    diffPayload.updatedAt = nextPayload.updatedAt;
+  }
+
+  return {
+    mode: 'update',
+    payload: diffPayload,
+    changedKeys,
+  };
+}
+

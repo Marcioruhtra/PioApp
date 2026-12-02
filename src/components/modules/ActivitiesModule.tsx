@@ -43,8 +43,8 @@ import {
   PaymentMethod,
   ActivityTask,
 } from '../../types';
-import { formatKz } from '../../utils/currency';
-import { formatDateAO, getMonthNamePT } from '../../utils/date';
+import { formatKz, parseKzToCents } from '../../utils/currency';
+import { formatDateAO, getAngolaCurrentYear, getAngolaDateParts, getMonthNamePT, getTodayISODate } from '../../utils/date';
 import { Modal } from '../common/Modal';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { signInWithGoogleCalendar, getCalendarAccessToken, syncActivityToGoogleCalendar } from '../../services/googleCalendarService';
@@ -76,31 +76,6 @@ import {
 export const ActivitiesModule: React.FC = () => {
   const [isSyncingCalendar, setIsSyncingCalendar] = useState(false);
   const [calendarSyncMsg, setCalendarSyncMsg] = useState<string | null>(null);
-
-  const handleSyncToCalendar = async () => {
-    if (!currentActivity) return;
-    setCalendarSyncMsg(null);
-    setIsSyncingCalendar(true);
-    try {
-      let token = await getCalendarAccessToken();
-      if (!token) {
-        const authRes = await signInWithGoogleCalendar();
-        if (!authRes) {
-          setCalendarSyncMsg('Autenticação com Google cancelada.');
-          setIsSyncingCalendar(false);
-          return;
-        }
-        token = authRes.accessToken;
-      }
-      await syncActivityToGoogleCalendar(currentActivity, token);
-      setCalendarSyncMsg('Atividade sincronizada com sucesso no Google Calendar!');
-      setTimeout(() => setCalendarSyncMsg(null), 5000);
-    } catch (err: any) {
-      setCalendarSyncMsg(err.message || 'Erro ao sincronizar com Google Calendar.');
-    } finally {
-      setIsSyncingCalendar(false);
-    }
-  };
 
   const {
     state,
@@ -142,7 +117,10 @@ export const ActivitiesModule: React.FC = () => {
   const [activityTypeFilter, setActivityTypeFilter] = useState<string>('todos');
   const [activityStageFilter, setActivityStageFilter] = useState<string>('todas');
   const [activityMonthFilter, setActivityMonthFilter] = useState<string>('todos');
-  const [calendarCursorDate, setCalendarCursorDate] = useState<Date>(() => new Date());
+  const [calendarCursorDate, setCalendarCursorDate] = useState<Date>(() => {
+    const p = getAngolaDateParts(new Date());
+    return p ? new Date(Date.UTC(p.year, p.month - 1, 1, 12, 0, 0)) : new Date();
+  });
 
   useEffect(() => {
     if (!canViewAttendanceTab && mainTab === 'presencas') {
@@ -189,7 +167,7 @@ export const ActivitiesModule: React.FC = () => {
     type: 'actividade_regular' as ClubActivity['type'],
     department: state.settings.departments?.[0]?.name || 'Instrução Geral',
     location: '',
-    startDate: new Date().toISOString().split('T')[0],
+    startDate: getTodayISODate(),
     endDate: '',
     startTime: '08:30',
     endTime: '12:00',
@@ -213,7 +191,7 @@ export const ActivitiesModule: React.FC = () => {
 
   // Formulário Ata Estruturada
   const [minuteForm, setMinuteForm] = useState({
-    date: new Date().toISOString().split('T')[0],
+    date: getTodayISODate(),
     location: "Sede do Clube de Embaixadores Pioneiros D'Alvorada, Talatona",
     chairPerson: minuteOfficers.chairPerson,
     secretary: minuteOfficers.secretary,
@@ -241,7 +219,7 @@ export const ActivitiesModule: React.FC = () => {
     title: '',
     assigneeName: state.members[0]?.fullName || 'Membro Responsável',
     customAssigneeName: '',
-    dueDate: new Date().toISOString().split('T')[0],
+    dueDate: getTodayISODate(),
     priority: 'media' as ActivityTask['priority'],
     status: 'pendente' as ActivityTask['status'],
   });
@@ -262,7 +240,7 @@ export const ActivitiesModule: React.FC = () => {
     if (!currentActivity) return;
     setContribError(null);
 
-    const amountCents = Number(contribForm.amountStr) * 100;
+    const amountCents = parseKzToCents(contribForm.amountStr);
     if (amountCents <= 0) {
       setContribError('Indique um valor válido superior a zero.');
       return;
@@ -274,7 +252,7 @@ export const ActivitiesModule: React.FC = () => {
         title: `Contribuição / Doação: ${currentActivity.title}`,
         category: 'contribuicao_atividade',
         periodicity: 'unica',
-        year: new Date().getFullYear(),
+          year: getAngolaCurrentYear(),
         amountInCents: amountCents,
         active: true,
       });
@@ -318,7 +296,7 @@ export const ActivitiesModule: React.FC = () => {
     setActivityForm({
       ...defaultActivityForm,
       department: state.settings.departments?.[0]?.name || 'Instrução Geral',
-      startDate: new Date().toISOString().split('T')[0],
+      startDate: getTodayISODate(),
     });
     setIsNewActivityOpen(true);
   };
@@ -345,7 +323,7 @@ export const ActivitiesModule: React.FC = () => {
       type: normalizeActivityType(act.type),
       department: act.department || 'Instrução Geral',
       location: act.location,
-      startDate: startOnly || new Date().toISOString().split('T')[0],
+      startDate: startOnly || getTodayISODate(),
       endDate: endOnly && endOnly !== startOnly ? endOnly : '',
       startTime: extractTime(act.startDate, act.startTime) || '08:30',
       endTime: extractTime(act.endDate, act.endTime) || '12:00',
@@ -382,14 +360,14 @@ export const ActivitiesModule: React.FC = () => {
 
     const costInCents =
       activityForm.hasCost && activityForm.costEstimatedStr
-        ? Number(activityForm.costEstimatedStr) * 100
+        ? parseKzToCents(activityForm.costEstimatedStr)
         : 0;
 
     if (editingActivityId) {
       const existingAct = state.activities.find((a) => a.id === editingActivityId);
       let feeDefId = activityForm.hasMemberContribution ? existingAct?.feeDefinitionId : undefined;
       if (activityForm.hasMemberContribution && activityForm.contributionAmountStr) {
-        const contribAmount = Number(activityForm.contributionAmountStr) * 100;
+        const contribAmount = parseKzToCents(activityForm.contributionAmountStr);
         const targetCategoryValue =
           activityForm.contributionTargetCategory === 'todos'
             ? undefined
@@ -411,7 +389,7 @@ export const ActivitiesModule: React.FC = () => {
               category: 'contribuicao_atividade',
               targetCategory: targetCategoryValue,
               periodicity: 'unica',
-              year: state.settings.currentYear || new Date().getFullYear(),
+              year: state.settings.currentYear || getAngolaCurrentYear(),
               amountInCents: contribAmount,
               active: true,
             });
@@ -458,7 +436,7 @@ export const ActivitiesModule: React.FC = () => {
 
     let feeDefId: string | undefined = undefined;
     if (activityForm.hasMemberContribution && activityForm.contributionAmountStr) {
-      const contribAmount = Number(activityForm.contributionAmountStr) * 100;
+      const contribAmount = parseKzToCents(activityForm.contributionAmountStr);
       if (contribAmount > 0) {
         const feeRes = createFeeDefinition({
           title: activityForm.contributionTitle.trim() || `Contribuição: ${activityForm.title.trim()}`,
@@ -468,7 +446,7 @@ export const ActivitiesModule: React.FC = () => {
               ? undefined
               : activityForm.contributionTargetCategory,
           periodicity: 'unica',
-          year: state.settings.currentYear || new Date().getFullYear(),
+          year: state.settings.currentYear || getAngolaCurrentYear(),
           amountInCents: contribAmount,
           active: true,
         });
@@ -526,7 +504,7 @@ export const ActivitiesModule: React.FC = () => {
       date:
         existingMinute?.date ||
         getActivityDateOnly(activityRef?.startDate) ||
-        new Date().toISOString().split('T')[0],
+        getTodayISODate(),
       location:
         existingMinute?.location ||
         activityRef?.location ||
@@ -553,7 +531,7 @@ export const ActivitiesModule: React.FC = () => {
   const handleExtractTasksFromDeliberations = () => {
     const lines = parseDeliberationsToTaskDrafts(minuteForm.deliberations);
     const defaultAssignee = state.members.find((m) => m.status === 'ativo')?.fullName || currentUser.name;
-    const defaultDue = minuteForm.date || new Date().toISOString().split('T')[0];
+    const defaultDue = minuteForm.date || getTodayISODate();
     setMinuteTaskDrafts(
       lines.map((line) => ({
         include: true,
@@ -620,7 +598,7 @@ export const ActivitiesModule: React.FC = () => {
       title: '',
       assigneeName: state.members.find((m) => m.status === 'ativo')?.fullName || currentUser.name,
       customAssigneeName: '',
-      dueDate: getActivityDateOnly(currentActivity?.startDate) || new Date().toISOString().split('T')[0],
+      dueDate: getActivityDateOnly(currentActivity?.startDate) || getTodayISODate(),
       priority: 'media',
       status: 'pendente',
     });
@@ -679,6 +657,31 @@ export const ActivitiesModule: React.FC = () => {
   // Atividade ativa sincronizada
   const currentActivity = state.activities.find((a) => a.id === selectedActivity?.id) || state.activities[0];
 
+  const handleSyncToCalendar = async () => {
+    if (!currentActivity) return;
+    setCalendarSyncMsg(null);
+    setIsSyncingCalendar(true);
+    try {
+      let token = await getCalendarAccessToken();
+      if (!token) {
+        const authRes = await signInWithGoogleCalendar();
+        if (!authRes) {
+          setCalendarSyncMsg('Autenticação com Google cancelada.');
+          setIsSyncingCalendar(false);
+          return;
+        }
+        token = authRes.accessToken;
+      }
+      await syncActivityToGoogleCalendar(currentActivity, token);
+      setCalendarSyncMsg('Atividade sincronizada com sucesso no Google Calendar!');
+      setTimeout(() => setCalendarSyncMsg(null), 5000);
+    } catch (err: any) {
+      setCalendarSyncMsg(err.message || 'Erro ao sincronizar com Google Calendar.');
+    } finally {
+      setIsSyncingCalendar(false);
+    }
+  };
+
   // Lista filtrada de atividades (Calendário & Planeamento)
   const availableActivityMonths = Array.from(
     new Set(
@@ -702,26 +705,26 @@ export const ActivitiesModule: React.FC = () => {
     return matchesSearch && matchesType && matchesStage && matchesMonth;
   });
 
-  // Dados auxiliares do Calendário Mensal (Segunda -> Domingo)
+  // Dados auxiliares do Calendário Mensal (Segunda -> Domingo, fuso horário de Angola)
   const calendarMonthDays = React.useMemo(() => {
-    const year = calendarCursorDate.getFullYear();
-    const month = calendarCursorDate.getMonth();
-    const firstDayOfMonth = new Date(year, month, 1);
-    const offsetFromMonday = (firstDayOfMonth.getDay() + 6) % 7;
-    const gridStart = new Date(year, month, 1 - offsetFromMonday);
-    const todayISO = new Date().toISOString().split('T')[0];
+    const year = calendarCursorDate.getUTCFullYear();
+    const month = calendarCursorDate.getUTCMonth();
+    const firstDayOfMonth = new Date(Date.UTC(year, month, 1));
+    const offsetFromMonday = (firstDayOfMonth.getUTCDay() + 6) % 7;
+    const gridStart = new Date(Date.UTC(year, month, 1 - offsetFromMonday));
+    const todayISO = getTodayISODate();
 
     return Array.from({ length: 42 }, (_, idx) => {
-      const d = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + idx);
-      const y = d.getFullYear();
-      const m = d.getMonth() + 1;
-      const day = d.getDate();
+      const d = new Date(Date.UTC(gridStart.getUTCFullYear(), gridStart.getUTCMonth(), gridStart.getUTCDate() + idx, 12, 0, 0));
+      const y = d.getUTCFullYear();
+      const m = d.getUTCMonth() + 1;
+      const day = d.getUTCDate();
       const iso = `${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       return {
         date: d,
         iso,
         dayNumber: day,
-        isCurrentMonth: d.getMonth() === month,
+        isCurrentMonth: d.getUTCMonth() === month,
         isToday: iso === todayISO,
       };
     });
@@ -864,7 +867,7 @@ export const ActivitiesModule: React.FC = () => {
       );
     }
 
-    const todayISO = new Date().toISOString().split('T')[0];
+    const todayISO = getTodayISODate();
     const timeRangeLabel = getActivityTimeRangeLabel(currentActivity);
     const endDateOnly = getActivityDateOnly(currentActivity.endDate);
     const startDateOnly = getActivityDateOnly(currentActivity.startDate);
@@ -1784,14 +1787,14 @@ export const ActivitiesModule: React.FC = () => {
               <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
                 <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                   <h3 className="text-sm font-black text-slate-900">
-                    {getMonthNamePT(calendarCursorDate.getMonth() + 1)} de {calendarCursorDate.getFullYear()}
+                    {getMonthNamePT(calendarCursorDate.getUTCMonth() + 1)} de {calendarCursorDate.getUTCFullYear()}
                   </h3>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() =>
                         setCalendarCursorDate(
-                          new Date(calendarCursorDate.getFullYear(), calendarCursorDate.getMonth() - 1, 1)
+                          new Date(Date.UTC(calendarCursorDate.getUTCFullYear(), calendarCursorDate.getUTCMonth() - 1, 1, 12, 0, 0))
                         )
                       }
                       className="p-1.5 text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
@@ -1801,7 +1804,10 @@ export const ActivitiesModule: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setCalendarCursorDate(new Date())}
+                      onClick={() => {
+                        const p = getAngolaDateParts(new Date());
+                        setCalendarCursorDate(p ? new Date(Date.UTC(p.year, p.month - 1, 1, 12, 0, 0)) : new Date());
+                      }}
                       className="px-3 py-1 text-xs font-bold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
                     >
                       Hoje
@@ -1810,7 +1816,7 @@ export const ActivitiesModule: React.FC = () => {
                       type="button"
                       onClick={() =>
                         setCalendarCursorDate(
-                          new Date(calendarCursorDate.getFullYear(), calendarCursorDate.getMonth() + 1, 1)
+                          new Date(Date.UTC(calendarCursorDate.getUTCFullYear(), calendarCursorDate.getUTCMonth() + 1, 1, 12, 0, 0))
                         )
                       }
                       className="p-1.5 text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"

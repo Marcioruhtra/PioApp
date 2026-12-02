@@ -35,7 +35,8 @@ import {
 import { ROLE_LABELS } from '../../services/permissionService';
 import { calculateTeamAttendanceStats } from '../../utils/activityUtils';
 import { ModuleName } from '../../types';
-import { isDirectionMember } from '../../services/accountSyncService';
+import { getStrictLinkedMember, isDirectionMember } from '../../services/accountSyncService';
+import { calculateMemberQuotaSummary, resolveQuotaConfig } from '../../services/quotaService';
 import {
   evaluateEnrollmentAvailability,
   getPendingReconfirmationMembers,
@@ -56,6 +57,23 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
   const embPct = totalMembers > 0 ? Math.round((embaixadoresCount / totalMembers) * 100) : 0;
   const lidPct = totalMembers > 0 ? Math.round((lideresCount / totalMembers) * 100) : 0;
   const aspPct = totalMembers > 0 ? Math.round((aspirantesCount / totalMembers) * 100) : 0;
+
+  const linkedMember = React.useMemo(
+    () => getStrictLinkedMember(currentUser, state.members),
+    [currentUser, state.members]
+  );
+  const memberQuotaSummary = React.useMemo(() => {
+    if (!linkedMember || currentUser.role !== 'membro') return null;
+    const quotaConfig = resolveQuotaConfig(state.settings, state.fees);
+    return calculateMemberQuotaSummary(
+      linkedMember,
+      quotaConfig,
+      state.fees,
+      state.receipts,
+      undefined,
+      state.quotaWaivers || []
+    );
+  }, [linkedMember, currentUser.role, state.settings, state.fees, state.receipts, state.quotaWaivers]);
 
   // Tesouraria (visível apenas para papéis com permissão treasury:VIEW)
   const canViewTreasury = can('treasury', 'VIEW');
@@ -260,8 +278,39 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
               <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Minhas Quotas</span>
               <Wallet className="w-4 h-4 text-blue-900 shrink-0" />
             </div>
-            <div className="text-lg font-bold text-slate-900">Em Dia</div>
-            <div className="text-xs text-slate-500 mt-2">Ano {state.settings.currentYear} regularizado</div>
+            {memberQuotaSummary ? (
+              <>
+                <div
+                  className={`text-lg font-bold ${
+                    memberQuotaSummary.status === 'regularizado' || memberQuotaSummary.status === 'antecipado'
+                      ? 'text-emerald-700'
+                      : memberQuotaSummary.status === 'parcial'
+                      ? 'text-amber-700'
+                      : 'text-rose-700'
+                  }`}
+                >
+                  {memberQuotaSummary.status === 'antecipado'
+                    ? 'Crédito Antecipado'
+                    : memberQuotaSummary.status === 'regularizado'
+                    ? 'Regularizado'
+                    : memberQuotaSummary.status === 'parcial'
+                    ? 'Pagamento Parcial'
+                    : 'Em Atraso'}
+                </div>
+                <div className="text-xs text-slate-500 mt-2">
+                  {memberQuotaSummary.balanceDueInCents > 0
+                    ? `Saldo em aberto: ${formatKz(memberQuotaSummary.balanceDueInCents)}`
+                    : memberQuotaSummary.creditInCents > 0
+                    ? `Crédito disponível: ${formatKz(memberQuotaSummary.creditInCents)}`
+                    : `Ciclo ${state.settings.currentYear} regularizado (${memberQuotaSummary.progressPercent}%)`}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-lg font-bold text-slate-700">Sem Ficha Vinculada</div>
+                <div className="text-xs text-slate-500 mt-2">Contacte a Secretaria para vincular a sua ficha</div>
+              </>
+            )}
           </div>
         ) : (
           <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs w-full max-w-full min-w-0">
@@ -788,28 +837,34 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
           </div>
 
           <div className="divide-y divide-slate-100">
-            {state.activities.map((act) => (
-              <div key={act.id} className="p-4 hover:bg-slate-50 transition-colors">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="text-xs font-bold text-slate-900">{act.title}</h3>
-                    <div className="text-[11px] text-slate-500 mt-1 flex flex-wrap items-center gap-2">
-                      <span>{formatDateAO(act.startDate)}</span>
-                      <span>·</span>
-                      <span>{act.location}</span>
-                      <span>·</span>
-                      <span className="capitalize font-medium text-slate-700">{act.stage}</span>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => onNavigate('activities')}
-                    className="text-xs font-medium text-blue-900 hover:underline shrink-0"
-                  >
-                    Detalhes
-                  </button>
-                </div>
+            {state.activities.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">
+                Sem atividades registadas para este período.
               </div>
-            ))}
+            ) : (
+              state.activities.slice(0, 6).map((act) => (
+                <div key={act.id} className="p-4 hover:bg-slate-50 transition-colors">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-900">{act.title}</h3>
+                      <div className="text-[11px] text-slate-500 mt-1 flex flex-wrap items-center gap-2">
+                        <span>{formatDateAO(act.startDate)}</span>
+                        <span>·</span>
+                        <span>{act.location}</span>
+                        <span>·</span>
+                        <span className="capitalize font-medium text-slate-700">{act.stage}</span>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => onNavigate('activities')}
+                      className="text-xs font-medium text-blue-900 hover:underline shrink-0"
+                    >
+                      Detalhes
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
 

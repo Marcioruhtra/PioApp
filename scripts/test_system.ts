@@ -77,10 +77,22 @@ import {
   getNonReconfirmedMembersForExport,
   buildEnrollmentAndReconfirmationCsv,
   buildEnrollmentAndReconfirmationPdf,
+  prepareReconciledLoginSnapshot,
+  getAccountLoginBlockReason,
+  applyEnrollmentDocumentRequest,
+  applyCandidateDocumentDelivery,
+  confirmEnrollmentDocumentsDelivered,
+  cancelEnrollmentDocumentRequest,
 } from '../src/services/enrollmentService';
-import { formatKz } from '../src/utils/currency';
+import { formatKz, parseKzToCents } from '../src/utils/currency';
 import {
+  ANGOLA_TIMEZONE,
   formatDateAO,
+  formatDateTimeAO,
+  formatTimeAO,
+  getTodayISODate,
+  getNowAngolaTimeString,
+  parseAngolaDateTime,
   calculateAgeYears,
   evaluateIdentityCardValidity,
   getWeeklyBirthdayMembers,
@@ -96,6 +108,8 @@ import {
   MAX_MESSAGE_ATTACHMENT_BYTES,
   validateUploadFileSize,
   validateMessageAttachmentSize,
+  sanitizeCsvCell,
+  buildSafeCsv,
 } from '../src/utils/fileUpload';
 import { resolveMinuteOfficers } from '../src/utils/documentSigner';
 import {
@@ -135,6 +149,8 @@ import {
   confirmPendingMemberAccount,
   rejectPendingMemberAccount,
   isInstitutionalAccountRecord,
+  resolveLinkedMember,
+  sanitizeUserForStorage,
 } from '../src/services/accountSyncService';
 import {
   DEFAULT_QUOTA_FEE_ID,
@@ -167,6 +183,9 @@ import {
   isSafeCloudWritePayload,
   shouldSkipIncomingSnapshot,
   getReconnectDelayMs,
+  computeDifferentialCloudUpdate,
+  estimateJsonByteSize,
+  getFirestoreWriteCooldownMs,
 } from '../src/services/realtimeSyncService';
 import {
   Member,
@@ -537,7 +556,12 @@ function runTests() {
   assert(cleanedState.messages.length === 0, "Todas as mensagens foram eliminadas");
 
   // Validações do que foi MANTIDO vs ELIMINADO
-  assert(cleanedState.members.every(m => m.status === 'ativo'), "Membros arquivados/inativos foram eliminados e apenas membros ativos foram preservados");
+  assert(
+    cleanedState.members.length === preCleanMembersCount &&
+      cleanedState.members.some((m) => m.status === 'ativo') &&
+      cleanedState.members.some((m) => m.status === 'arquivado'),
+    "Membros ativos e membros arquivados foram integralmente preservados após a limpeza da nuvem"
+  );
   assert(cleanedState.users.length === preCleanUsersCount, "Todas as contas de login de utilizadores foram integralmente preservadas");
   
   const balancesPreserved = cleanedState.accounts.every(acc => {
@@ -2408,8 +2432,8 @@ function runTests() {
     "Quando revogada pelo Administrador na Grelha de Permissões, o Diretor perde acesso mesmo após sincronização"
   );
 
-  // Validação de datas e horários de abertura e encerramento
-  const refNow = new Date(2026, 10, 17, 10, 0, 0); // 17/11/2026 10:00 local
+  // Validação de datas e horários de abertura e encerramento (Fuso horário de Angola: UTC+01:00)
+  const refNow = new Date('2026-11-17T10:00:00+01:00'); // 17/11/2026 10:00 Angola
   const invalidNoDateOpen = validateEnrollmentScheduleInput({ openTime: '08:00' }, refNow);
   const invalidCloseBeforeOpen = validateEnrollmentScheduleInput(
     {
@@ -2450,10 +2474,10 @@ function runTests() {
     closeDate: '2026-11-25',
     closeTime: '17:30',
   };
-  const beforeOpenEval = evaluateEnrollmentAvailability(scheduledConfig, new Date(2026, 10, 18, 7, 59, 0));
-  const atOpenEval = evaluateEnrollmentAvailability(scheduledConfig, new Date(2026, 10, 18, 8, 0, 0));
-  const duringWindowEval = evaluateEnrollmentAvailability(scheduledConfig, new Date(2026, 10, 20, 14, 0, 0));
-  const atCloseEval = evaluateEnrollmentAvailability(scheduledConfig, new Date(2026, 10, 25, 17, 30, 0));
+  const beforeOpenEval = evaluateEnrollmentAvailability(scheduledConfig, new Date('2026-11-18T07:59:00+01:00'));
+  const atOpenEval = evaluateEnrollmentAvailability(scheduledConfig, new Date('2026-11-18T08:00:00+01:00'));
+  const duringWindowEval = evaluateEnrollmentAvailability(scheduledConfig, new Date('2026-11-20T14:00:00+01:00'));
+  const atCloseEval = evaluateEnrollmentAvailability(scheduledConfig, new Date('2026-11-25T17:30:00+01:00'));
 
   assert(
     defaultOpenEval.isCurrentlyOpen === true &&
@@ -5004,9 +5028,9 @@ function runTests() {
   );
 
   // =========================================================================
-  // TESTE 57: Limpeza de Dados da Nuvem Apaga Módulos, Medalhas e Requisitos (Training Progress)
+  // TESTE 57: Limpeza de Dados da Nuvem Preserva Módulos, Medalhas e Desenvolvimento (Training Progress)
   // =========================================================================
-  console.log("\n[TESTE 57] Limpeza de nuvem limpa módulos, medalhas e progressos/requisitos formativos...");
+  console.log("\n[TESTE 57] Limpeza de nuvem preserva módulos, medalhas e desenvolvimento/progresso dos membros...");
   const sampleCleanState57: ClubDatabaseState = {
     ...state,
     classes: [
@@ -5022,10 +5046,14 @@ function runTests() {
 
   const cleaned57 = cleanSystemStorageSpace(sampleCleanState57, sampleCleanState57.currentUser, '2026-11-19');
   assert(
-    cleaned57.classes.length === 0 &&
-      cleaned57.specialties.length === 0 &&
-      cleaned57.trainingProgress.length === 0,
-    "Botão 'Limpar dados da nuvem' apaga corretamente todos os módulos, medalhas e respetivos requisitos (trainingProgress)"
+    cleaned57.classes.length === 1 &&
+      cleaned57.classes[0].id === 'CLS-1' &&
+      cleaned57.specialties.length === 1 &&
+      cleaned57.specialties[0].id === 'ESP-1' &&
+      cleaned57.trainingProgress.length === 1 &&
+      cleaned57.trainingProgress[0].id === 'TP-1' &&
+      cleaned57.trainingProgress[0].completedRequirements[0] === 1,
+    "Botão 'Limpar dados da nuvem' preserva integralmente todos os módulos, medalhas e respetivo desenvolvimento dos membros (trainingProgress)"
   );
 
   // =========================================================================
@@ -6925,6 +6953,468 @@ function runTests() {
       batchRenewRes76.updatedMembers.find((m) => m.id === 'M-76-A')?.annualRenewalYear === 2026 &&
       batchRenewRes76.updatedMembers.find((m) => m.id === 'M-76-B')?.annualRenewalYear === 2026,
     "Ações em lote em Gestão de Membros respeitam proteção da Direção, atualizam categoria/documentação e renovam apenas elegíveis"
+  );
+
+  // =========================================================================
+  // TESTE 77: Datas Locais, Segurança de Exportação CSV, Sanitização de Sessão e Precisão Monetária
+  // =========================================================================
+  console.log("\n=== TESTE 77: Datas Locais, CSV Seguro, Sessão e Precisão Monetária ===");
+
+  const nowLocal77 = new Date();
+  const expectedAngolaIso77 = new Intl.DateTimeFormat('en-CA', {
+    timeZone: ANGOLA_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(nowLocal77);
+  assert(
+    formatDateAO('2026-12-01') === '01/12/2026' &&
+      getTodayISODate(nowLocal77) === expectedAngolaIso77,
+    "formatDateAO formata datas ISO puras sem desvio de fuso e getTodayISODate devolve a data local de Angola (Africa/Luanda)"
+  );
+
+  const safeFormula77 = sanitizeCsvCell('=CMD("calc")');
+  const safePlus77 = sanitizeCsvCell(' +SUM(A1:A2)');
+  const safeQuote77 = sanitizeCsvCell('Clube "Alvorada"');
+  const safeCsvDoc77 = buildSafeCsv(['Nome', 'Valor'], [['=1+1', 'Clube "Alvorada"']]);
+  assert(
+    safeFormula77 === `"'=CMD(""calc"")"` &&
+      safePlus77 === `"' +SUM(A1:A2)"` &&
+      safeQuote77 === `"Clube ""Alvorada"""` &&
+      safeCsvDoc77.startsWith('\uFEFF') &&
+      safeCsvDoc77.includes(`"'=1+1";"Clube ""Alvorada"""`),
+    "buildSafeCsv e sanitizeCsvCell neutralizam fórmulas CSV, escapam aspas duplas e incluem BOM UTF-8"
+  );
+
+  const rawSessionUser77: UserAccount = {
+    id: 'USR-77',
+    name: 'Membro Sessão Segura',
+    email: 'sessao77@clubedalvorada.ao',
+    password: 'SegredoSuperConfidencial123',
+    role: 'invalid_role' as unknown as UserAccount['role'],
+    active: true,
+    createdAt: '2026-06-01T10:00:00.000Z',
+  };
+  const sanitizedSessionUser77 = sanitizeUserForStorage(rawSessionUser77);
+  assert(
+    !('password' in sanitizedSessionUser77) &&
+      sanitizedSessionUser77.id === 'USR-77' &&
+      sanitizedSessionUser77.email === 'sessao77@clubedalvorada.ao' &&
+      sanitizedSessionUser77.role === 'membro',
+    "sanitizeUserForStorage remove a palavra-passe do objeto de sessão e normaliza cargos inválidos"
+  );
+
+  assert(
+    parseKzToCents('1500,50') === 150050 &&
+      parseKzToCents('2500') === 250000 &&
+      parseKzToCents('invalid') === 0,
+    "parseKzToCents converte corretamente montantes em Kwanzas para cêntimos inteiros"
+  );
+
+  // =========================================================================
+  // TESTE 78: Login com Conta Desativada por Arquivamento Automático & Reconciliação de Snapshot Expirado
+  // =========================================================================
+  console.log("\n=== TESTE 78: Bloqueio e Mensagem no Login para Contas Arquivadas Automaticamente ===");
+
+  const staleMember78: Member = {
+    ...autoArchivedMember73,
+    id: 'M-78-STALE',
+    manualNumber: 'EBX-7801',
+    fullName: 'Daniela Pendente Reconfirmacao',
+    identityCardNumber: '007801001LA040',
+    email: 'daniela78@club.ao',
+    status: 'ativo',
+    archiveReason: undefined,
+    archivedAt: undefined,
+    lastReconfirmedPeriodId: 'PER-OLD-78',
+    createdAt: '2025-01-01T10:00:00.000Z',
+  };
+
+  const staleUser78: UserAccount = {
+    id: 'USR-78-STALE',
+    name: staleMember78.fullName,
+    email: staleMember78.email || 'daniela78@club.ao',
+    manualNumber: staleMember78.manualNumber,
+    linkedMemberId: staleMember78.id,
+    role: 'membro',
+    password: 'Password123',
+    active: true,
+    createdAt: '2025-01-01T10:00:00.000Z',
+  };
+
+  const expiredUnfinalizedConfig78: EnrollmentScheduleConfig = {
+    isOpen: true,
+    periodId: 'PER-78-EXP',
+    enableEnrollments: false,
+    enableReconfirmation: true,
+    openedAt: '2026-04-01T08:00:00.000Z',
+    openDate: '2026-04-01',
+    openTime: '08:00',
+    closeDate: '2026-04-15',
+    closeTime: '18:00',
+  };
+
+  const reconciledSnap78 = prepareReconciledLoginSnapshot({
+    users: [staleUser78],
+    members: [staleMember78],
+    enrollmentConfig: expiredUnfinalizedConfig78,
+    now: new Date(2026, 3, 20, 10, 0, 0),
+  });
+
+  const postMember78 = reconciledSnap78.members.find((m) => m.id === 'M-78-STALE');
+  const postUser78 = reconciledSnap78.users.find((u) => u.id === 'USR-78-STALE');
+
+  assert(
+    postMember78?.status === 'arquivado' &&
+      isAutoArchivedForNonReconfirmation(postMember78) &&
+      postUser78?.active === false &&
+      postUser78?.deactivatedByArchive === true &&
+      reconciledSnap78.enrollmentConfig?.finalizedPeriodId === 'PER-78-EXP',
+    "prepareReconciledLoginSnapshot arquiva membros não reconfirmados e desativa contas após o fecho do período antes da autenticação"
+  );
+
+  const msgClosedPeriod78 = getAccountLoginBlockReason({
+    user: postUser78!,
+    resolvedMember: postMember78,
+    enrollmentConfig: reconciledSnap78.enrollmentConfig,
+    now: new Date(2026, 3, 20, 10, 0, 0),
+  });
+
+  const msgOpenNewPeriod78 = getAccountLoginBlockReason({
+    user: postUser78!,
+    resolvedMember: postMember78,
+    enrollmentConfig: {
+      isOpen: true,
+      periodId: 'PER-78-NEW',
+      enableEnrollments: false,
+      enableReconfirmation: true,
+      openDate: '2026-05-01',
+      openTime: '08:00',
+      closeDate: '2026-05-30',
+      closeTime: '18:00',
+    },
+    now: new Date(2026, 4, 10, 10, 0, 0),
+  });
+
+  const msgStaleActiveFlagWithArchivedMember78 = getAccountLoginBlockReason({
+    user: { ...staleUser78, active: true },
+    resolvedMember: postMember78,
+    enrollmentConfig: reconciledSnap78.enrollmentConfig,
+    now: new Date(2026, 3, 20, 10, 0, 0),
+  });
+
+  const msgUnlinkedAutoArchived78 = getAccountLoginBlockReason({
+    user: { ...postUser78!, linkedMemberId: undefined },
+    resolvedMember: resolveLinkedMember({ ...postUser78!, linkedMemberId: undefined }, [postMember78!]),
+    enrollmentConfig: reconciledSnap78.enrollmentConfig,
+    now: new Date(2026, 3, 20, 10, 0, 0),
+  });
+
+  const msgActiveMemberAllowed78 = getAccountLoginBlockReason({
+    user: { ...staleUser78, active: true },
+    resolvedMember: { ...staleMember78, status: 'ativo' },
+    enrollmentConfig: reconciledSnap78.enrollmentConfig,
+    now: new Date(2026, 3, 20, 10, 0, 0),
+  });
+
+  assert(
+    Boolean(msgClosedPeriod78 && msgClosedPeriod78.includes('arquivada automaticamente')) &&
+      Boolean(msgOpenNewPeriod78 && msgOpenNewPeriod78.includes('Fazer Reconfirmação de Dados')) &&
+      Boolean(msgStaleActiveFlagWithArchivedMember78 && msgStaleActiveFlagWithArchivedMember78.includes('arquivada automaticamente')) &&
+      Boolean(msgUnlinkedAutoArchived78 && msgUnlinkedAutoArchived78.includes('arquivada automaticamente')) &&
+      msgActiveMemberAllowed78 === null,
+    "getAccountLoginBlockReason devolve mensagem clara para contas desativadas por arquivamento automático (com período aberto, fechado ou fallback sem linkedMemberId) e liberta contas ativas"
+  );
+
+  // =========================================================================
+  // TESTE 79: Escritas Diferenciais no Firestore e Pausa Exponencial de Banda
+  // =========================================================================
+  console.log("\n=== TESTE 79: Otimização de Largura de Banda e Cooldown Exponencial no Firestore ===");
+
+  const baseDocFields79: Record<string, unknown> = {
+    users: [staleUser78],
+    members: [staleMember78],
+    messages: [{ id: 'M1', subject: 'Pesado', body: 'X'.repeat(5000) }],
+    settings: { currentYear: 2026, clubName: 'Clube Alvorada' },
+    updatedAt: '2026-12-02T09:00:00.000Z',
+  };
+
+  const noopDiff79 = computeDifferentialCloudUpdate({
+    nextPayload: { ...baseDocFields79, updatedAt: '2026-12-02T09:01:00.000Z' },
+    lastConfirmedFields: baseDocFields79,
+    canUsePartialUpdate: true,
+  });
+
+  const partialSettingsDiff79 = computeDifferentialCloudUpdate({
+    nextPayload: {
+      ...baseDocFields79,
+      settings: { currentYear: 2027, clubName: 'Clube Alvorada' },
+      updatedAt: '2026-12-02T09:02:00.000Z',
+    },
+    lastConfirmedFields: baseDocFields79,
+    canUsePartialUpdate: true,
+  });
+
+  const fullFallbackDiff79 = computeDifferentialCloudUpdate({
+    nextPayload: baseDocFields79,
+    lastConfirmedFields: null,
+    canUsePartialUpdate: false,
+  });
+
+  assert(
+    noopDiff79.mode === 'noop' &&
+      noopDiff79.changedKeys.length === 0 &&
+      partialSettingsDiff79.mode === 'update' &&
+      partialSettingsDiff79.changedKeys.length === 1 &&
+      partialSettingsDiff79.changedKeys[0] === 'settings' &&
+      !('members' in partialSettingsDiff79.payload) &&
+      !('messages' in partialSettingsDiff79.payload) &&
+      estimateJsonByteSize(partialSettingsDiff79.payload) < estimateJsonByteSize(baseDocFields79) &&
+      fullFallbackDiff79.mode === 'set' &&
+      getFirestoreWriteCooldownMs(1) === 30_000 &&
+      getFirestoreWriteCooldownMs(2) === 60_000 &&
+      getFirestoreWriteCooldownMs(10) === 300_000,
+    "computeDifferentialCloudUpdate envia apenas os campos modificados (poupando banda), ignora no-ops e aplica backoff exponencial de escrita"
+  );
+
+  // =========================================================================
+  // TESTE 80: Preservação Integral de Membros Arquivados ao Limpar Dados da Nuvem
+  // =========================================================================
+  console.log("\n=== TESTE 80: Limpeza da Nuvem Preserva Membros Arquivados (Manuais e Automáticos) ===");
+
+  const manualArchivedMember80: Member = {
+    ...state.members[0],
+    id: 'MEM-ARQ-MANUAL-80',
+    manualNumber: '2026/880',
+    fullName: 'Carlos Alberto Arquivado Manual',
+    status: 'arquivado',
+    archiveReason: 'Transferência temporária de residência.',
+    archivedAt: '2026-08-10T12:00:00.000Z',
+    biDocumentFileName: 'bi-carlos-80.pdf',
+    biDocumentBase64: 'data:application/pdf;base64,CARLOS_BI_80',
+    photoUrl: 'data:image/jpeg;base64,CARLOS_FOTO_80',
+    attachedDocuments: [
+      {
+        id: 'DOC-CARLOS-80',
+        title: 'Ficha Médica',
+        fileName: 'ficha-medica-carlos.pdf',
+        base64: 'data:application/pdf;base64,CARLOS_MED_80',
+        uploadedAt: '2026-08-01T10:00:00.000Z',
+      },
+    ],
+  };
+
+  const autoArchivedMember80: Member = {
+    ...state.members[0],
+    id: 'MEM-ARQ-AUTO-80',
+    manualNumber: '2026/881',
+    fullName: 'Beatriz Auto Arquivada',
+    status: 'arquivado',
+    archiveReason: 'Arquivado automaticamente por falta de reconfirmação no período 2026-S1.',
+    archivedAt: '2026-09-01T00:00:00.000Z',
+    lastReconfirmedPeriodId: 'PER-2025-1',
+    biDocumentFileName: 'bi-beatriz-80.pdf',
+    biDocumentBase64: 'data:application/pdf;base64,BEATRIZ_BI_80',
+  };
+
+  const stateWithArchivedMembers80: ClubDatabaseState = {
+    ...state,
+    members: [
+      { ...state.members[0], id: 'MEM-ATIVO-80', status: 'ativo' },
+      manualArchivedMember80,
+      autoArchivedMember80,
+    ],
+  };
+
+  const cleanedWithArchived80 = cleanSystemStorageSpace(stateWithArchivedMembers80, adminActor, '2026-12-02');
+  const preservedManual80 = cleanedWithArchived80.members.find((m) => m.id === 'MEM-ARQ-MANUAL-80');
+  const preservedAuto80 = cleanedWithArchived80.members.find((m) => m.id === 'MEM-ARQ-AUTO-80');
+  const preservedActive80 = cleanedWithArchived80.members.find((m) => m.id === 'MEM-ATIVO-80');
+
+  assert(
+    cleanedWithArchived80.members.length === 3 &&
+      Boolean(preservedActive80) &&
+      preservedManual80?.status === 'arquivado' &&
+      preservedManual80?.archiveReason === 'Transferência temporária de residência.' &&
+      preservedManual80?.archivedAt === '2026-08-10T12:00:00.000Z' &&
+      preservedManual80?.biDocumentBase64 === 'data:application/pdf;base64,CARLOS_BI_80' &&
+      preservedManual80?.attachedDocuments?.length === 1 &&
+      preservedAuto80?.status === 'arquivado' &&
+      Boolean(preservedAuto80?.archiveReason?.includes('Arquivado automaticamente')) &&
+      preservedAuto80?.lastReconfirmedPeriodId === 'PER-2025-1' &&
+      preservedAuto80?.biDocumentBase64 === 'data:application/pdf;base64,BEATRIZ_BI_80' &&
+      cleanedWithArchived80.receipts.length === 0 &&
+      cleanedWithArchived80.documents.length === 0 &&
+      cleanedWithArchived80.auditLogs.length === 0,
+    "Limpar dados da nuvem preserva 100% intactos membros arquivados (manuais e automáticos), seus motivos/datas de arquivo e documentos anexados"
+  );
+
+  // =========================================================================
+  // TESTE 81: Fuso Horário Local de Angola (Africa/Luanda, UTC+01:00) em Todo o Sistema
+  // =========================================================================
+  console.log("\n=== TESTE 81: Fuso Horário Local de Angola (Africa/Luanda, UTC+01:00) ===");
+
+  // 23:30 UTC do dia 01/12/2026 equivale a 00:30 do dia 02/12/2026 em Luanda (Angola)
+  const utcLateNight81 = new Date('2026-12-01T23:30:00.000Z');
+  const parsedLuanda81 = parseAngolaDateTime('2026-12-02', '08:00');
+  const luandaSchedule81 = {
+    isOpen: true,
+    openDate: '2026-12-02',
+    openTime: '08:00',
+    closeDate: '2026-12-02',
+    closeTime: '18:00',
+  };
+
+  assert(
+    ANGOLA_TIMEZONE === 'Africa/Luanda' &&
+      getTodayISODate(utcLateNight81) === '2026-12-02' &&
+      getNowAngolaTimeString(utcLateNight81) === '00:30' &&
+      formatDateAO(utcLateNight81) === '02/12/2026' &&
+      formatDateTimeAO(utcLateNight81) === '02/12/2026 às 00:30' &&
+      formatTimeAO(utcLateNight81) === '00:30' &&
+      parsedLuanda81?.toISOString() === '2026-12-02T07:00:00.000Z' &&
+      evaluateEnrollmentAvailability(luandaSchedule81, new Date('2026-12-02T06:59:00.000Z')).status === 'agendadas' &&
+      evaluateEnrollmentAvailability(luandaSchedule81, new Date('2026-12-02T07:00:00.000Z')).status === 'abertas' &&
+      evaluateEnrollmentAvailability(luandaSchedule81, new Date('2026-12-02T17:00:00.000Z')).status === 'encerradas',
+    "Datas, horas e agendamentos operam estritamente no fuso horário de Angola (Africa/Luanda, UTC+01:00)"
+  );
+
+  // =========================================================================
+  // TESTE 82: Solicitação e Entrega de Documentos na Análise de Inscrição
+  // =========================================================================
+  console.log("\n=== TESTE 82: Solicitação e Entrega de Documentos na Análise de Inscrição ===");
+
+  const baseEnroll82: MemberEnrollmentRequest = {
+    id: 'INS-2026-8200',
+    protocolNumber: 'INS-2026-8200',
+    manualNumber: '2026/8200',
+    fullName: 'Daniela Candidata Teste',
+    birthDate: '2009-05-14',
+    gender: 'F',
+    identityCardNumber: '009820011LA048',
+    phone: '923820011',
+    email: 'daniela.82@clube.ao',
+    address: 'Luanda - Maianga',
+    category: 'aspirante',
+    emergencyContact: {
+      name: 'Rosa Teste',
+      relationship: 'Mãe',
+      phone: '923820000',
+      phoneVerified: true,
+    },
+    documentDeliveryMethod: 'presencial',
+    status: 'pendente',
+    submittedAt: '2026-12-02T09:00:00.000Z',
+  };
+
+  const secretaryActor82 = {
+    id: 'USR-SEC-82',
+    name: 'Secretário Teste 82',
+    role: 'secretario' as const,
+  };
+
+  // 1. Validação de inputs no pedido de documentos
+  const invalidEmptyDocs82 = applyEnrollmentDocumentRequest(
+    baseEnroll82,
+    { requestedDocuments: [], mode: 'ambos', note: 'Teste' },
+    secretaryActor82
+  );
+  const invalidOutrosNoNote82 = applyEnrollmentDocumentRequest(
+    baseEnroll82,
+    { requestedDocuments: ['outros'], mode: 'digital', note: 'Oi' },
+    secretaryActor82
+  );
+  assert(
+    invalidEmptyDocs82.success === false && invalidOutrosNoNote82.success === false,
+    "applyEnrollmentDocumentRequest exige pelo menos 1 documento e instrução clara quando seleciona 'outros'"
+  );
+
+  // 2. Pedido presencial puro impede envio digital pelo candidato
+  const presencialReq82 = applyEnrollmentDocumentRequest(
+    baseEnroll82,
+    { requestedDocuments: ['bi'], mode: 'presencial', note: 'Trazer cópia física do B.I.' },
+    secretaryActor82
+  );
+  const blockedDigitalAttempt82 = applyCandidateDocumentDelivery(presencialReq82.request!, {
+    biDocumentFileName: 'bi.pdf',
+    biDocumentBase64: 'data:application/pdf;base64,BI82',
+  });
+  assert(
+    presencialReq82.success === true &&
+      presencialReq82.request?.status === 'em_analise' &&
+      presencialReq82.request?.documentRequestStatus === 'solicitado' &&
+      blockedDigitalAttempt82.success === false,
+    "Pedido em modo presencial coloca inscrição em análise e bloqueia submissão digital direta"
+  );
+
+  // 3. Aprovação com pedido ainda 'solicitado' marca membro como 'falta_documento'
+  const approvedWhilePendingDocs82 = buildApprovedMemberFromEnrollment(
+    presencialReq82.request!,
+    [],
+    2026
+  );
+  assert(
+    approvedWhilePendingDocs82.success === true &&
+      approvedWhilePendingDocs82.member?.documentationStatus === 'falta_documento' &&
+      approvedWhilePendingDocs82.member?.missingDocumentsNote === 'Trazer cópia física do B.I.',
+    "Aprovar inscrição com pedido de documentos ainda 'solicitado' inicia membro com 'falta_documento'"
+  );
+
+  // 4. Pedido digital/ambos (BI + Foto + Outros), entrega pelo candidato, confirmação e aprovação
+  const digitalReq82 = applyEnrollmentDocumentRequest(
+    baseEnroll82,
+    {
+      requestedDocuments: ['bi', 'foto', 'outros'],
+      mode: 'ambos',
+      note: 'Enviar B.I., Foto tipo passe e Autorização do Encarregado',
+    },
+    secretaryActor82
+  );
+  const missingExtraUpload82 = applyCandidateDocumentDelivery(digitalReq82.request!, {
+    biDocumentFileName: 'bi-daniela.pdf',
+    biDocumentBase64: 'data:application/pdf;base64,DANIELA_BI',
+    photoDocumentFileName: 'foto-daniela.jpg',
+    photoDocumentBase64: 'data:image/jpeg;base64,DANIELA_FOTO',
+  });
+  const validUpload82 = applyCandidateDocumentDelivery(digitalReq82.request!, {
+    biDocumentFileName: 'bi-daniela.pdf',
+    biDocumentBase64: 'data:application/pdf;base64,DANIELA_BI',
+    photoDocumentFileName: 'foto-daniela.jpg',
+    photoDocumentBase64: 'data:image/jpeg;base64,DANIELA_FOTO',
+    extraRequestedDocumentTitle: 'Autorização do Encarregado',
+    extraRequestedDocumentFileName: 'autorizacao.pdf',
+    extraRequestedDocumentBase64: 'data:application/pdf;base64,DANIELA_AUTH',
+  });
+  const confirmedDelivered82 = confirmEnrollmentDocumentsDelivered(validUpload82.request!, secretaryActor82);
+  const approvedAfterDocs82 = buildApprovedMemberFromEnrollment(
+    confirmedDelivered82.request!,
+    [],
+    2026
+  );
+
+  assert(
+    missingExtraUpload82.success === false &&
+      validUpload82.success === true &&
+      validUpload82.request?.documentRequestStatus === 'enviado_digital' &&
+      validUpload82.request?.documentDeliveryMethod === 'anexar_digital' &&
+      confirmedDelivered82.success === true &&
+      confirmedDelivered82.request?.documentRequestStatus === 'entregue' &&
+      approvedAfterDocs82.success === true &&
+      approvedAfterDocs82.member?.documentationStatus === 'regularizado' &&
+      approvedAfterDocs82.member?.biDocumentBase64 === 'data:application/pdf;base64,DANIELA_BI' &&
+      approvedAfterDocs82.member?.photoDocumentBase64 === 'data:image/jpeg;base64,DANIELA_FOTO' &&
+      approvedAfterDocs82.member?.attachedDocuments?.length === 1 &&
+      approvedAfterDocs82.member?.attachedDocuments?.[0]?.title === 'Autorização do Encarregado',
+    "Candidato envia documentos digitais solicitados, Secretaria confirma receção e ficha aprovada recebe anexo extra e estado regularizado"
+  );
+
+  // 5. Cancelamento de solicitação limpa os metadados de pedido
+  const cancelledDocReq82 = cancelEnrollmentDocumentRequest(digitalReq82.request!);
+  assert(
+    cancelledDocReq82.success === true &&
+      cancelledDocReq82.request?.documentRequestStatus === undefined &&
+      cancelledDocReq82.request?.requestedDocuments === undefined,
+    "cancelEnrollmentDocumentRequest remove solicitação de documentos ativa mantendo a inscrição em análise"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

@@ -87,7 +87,7 @@ export function buildMemberDossierData(
   >,
   referenceDateStr: string = getTodayISODate()
 ): MemberDossierData {
-  const refDate = referenceDateStr ? new Date(`${referenceDateStr}T12:00:00`) : new Date();
+  const refDate = referenceDateStr ? new Date(`${referenceDateStr}T12:00:00+01:00`) : new Date();
   const ageYears = calculateAgeYears(member.birthDate, isNaN(refDate.getTime()) ? new Date() : refDate);
   const isMinor = ageYears !== null && ageYears < 18;
   const missingGuardianInfo =
