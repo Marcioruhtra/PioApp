@@ -17,7 +17,7 @@ import { Modal } from '../common/Modal';
 import { MemberRegistrationForm } from '../members/MemberRegistrationForm';
 import { MemberReconfirmationForm } from '../members/MemberReconfirmationForm';
 import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
-import { Member, MemberEnrollmentRequest } from '../../types';
+import { Member, MemberEnrollmentRequest, MemberReconfirmationReviewRequest } from '../../types';
 import { formatDateTimeAO, getAngolaCurrentYear } from '../../utils/date';
 import {
   evaluateEnrollmentAvailability,
@@ -76,6 +76,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [reconfLookupError, setReconfLookupError] = useState<string | null>(null);
   const [reconfTargetMember, setReconfTargetMember] = useState<Member | null>(null);
   const [reconfirmedMember, setReconfirmedMember] = useState<Member | null>(null);
+  const [reconfPendingReview, setReconfPendingReview] = useState<MemberReconfirmationReviewRequest | null>(null);
   const [isSearchingReconf, setIsSearchingReconf] = useState(false);
 
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
@@ -94,7 +95,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     if (!enrollmentAvailability.isEnrollmentsOpen && enrollmentModalTab === 'form' && !submittedRequest) {
       setEnrollmentModalTab(enrollmentAvailability.isReconfirmationOpen ? 'reconfirmation' : 'status');
     }
-    if (!enrollmentAvailability.isReconfirmationOpen && enrollmentModalTab === 'reconfirmation' && !reconfirmedMember) {
+    if (!enrollmentAvailability.isReconfirmationOpen && enrollmentModalTab === 'reconfirmation' && !reconfirmedMember && !reconfPendingReview) {
       setEnrollmentModalTab('status');
     }
   }, [
@@ -103,6 +104,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     enrollmentModalTab,
     submittedRequest,
     reconfirmedMember,
+    reconfPendingReview,
   ]);
 
   const GENERIC_LOGIN_ERROR = 'Não foi possível iniciar sessão. Verifique as credenciais ou contacte o administrador.';
@@ -743,8 +745,65 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 }}
               />
             )
-          ) : enrollmentModalTab === 'reconfirmation' && (enrollmentAvailability.isReconfirmationOpen || reconfirmedMember) ? (
-            reconfirmedMember ? (
+          ) : enrollmentModalTab === 'reconfirmation' && (enrollmentAvailability.isReconfirmationOpen || reconfirmedMember || reconfPendingReview) ? (
+            reconfPendingReview ? (
+              <div className="p-5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl space-y-4 text-xs">
+                <div className="flex items-start gap-3">
+                  <Clock className="w-6 h-6 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <h3 className="text-sm font-black text-amber-950 dark:text-amber-200">
+                      Reconfirmação com Alterações Enviada para Análise da Secretaria
+                    </h3>
+                    <p className="text-amber-900 dark:text-amber-300 mt-1 leading-relaxed">
+                      Como efetuou alterações nos seus dados cadastrais ou documentos, o pedido{' '}
+                      <strong className="font-mono">{reconfPendingReview.id}</strong> foi encaminhado para análise da Secretaria. Os seus dados anteriores mantêm-se inalterados até à devida <strong>validação ou rejeição</strong> pela Secretaria.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-800 p-4 rounded-lg border border-amber-200 dark:border-amber-800/60 space-y-2 text-xs">
+                  <div className="font-bold text-slate-800 dark:text-white">
+                    Alterações Submetidas para Análise ({reconfPendingReview.changedFields.length}):
+                  </div>
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {reconfPendingReview.changedFields.map((ch) => (
+                      <div key={ch.field} className="p-2 rounded bg-slate-50 dark:bg-slate-900/70 border border-slate-100 dark:border-slate-700">
+                        <span className="font-bold text-slate-700 dark:text-slate-200">{ch.label}:</span>{' '}
+                        <span className="line-through text-slate-400 mr-1.5">{ch.beforeValue}</span>
+                        →{' '}
+                        <span className="font-semibold text-blue-900 dark:text-blue-300 ml-1">{ch.afterValue}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReconfPendingReview(null);
+                      setReconfirmedMember(null);
+                      setReconfTargetMember(null);
+                    }}
+                    className="px-4 py-2 text-xs font-semibold text-amber-900 dark:text-amber-300 bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                  >
+                    Reconfirmar Outro Membro
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEnrollmentModalOpen(false);
+                      setReconfPendingReview(null);
+                      setReconfirmedMember(null);
+                      setReconfTargetMember(null);
+                    }}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors"
+                  >
+                    Concluir
+                  </button>
+                </div>
+              </div>
+            ) : reconfirmedMember ? (
               <div className="p-5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl space-y-4 text-xs">
                 <div className="flex items-start gap-3">
                   <CheckCircle2 className="w-6 h-6 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
@@ -753,7 +812,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       Reconfirmação de Dados Concluída com Sucesso!
                     </h3>
                     <p className="text-emerald-900 dark:text-emerald-300 mt-1 leading-relaxed">
-                      Os seus dados cadastrais e documentos foram atualizados e confirmados na Secretaria. O seu estado está agora <strong>Ativo</strong> (e a sua conta de acesso vinculada, caso exista, foi reativada) e permanecerá Ativo após o encerramento do período.
+                      Os seus dados cadastrais e documentos foram confirmados na Secretaria. O seu estado está agora <strong>Ativo</strong> (e a sua conta de acesso vinculada, caso exista, foi reativada) e permanecerá Ativo após o encerramento do período.
                     </p>
                   </div>
                 </div>
@@ -826,9 +885,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   currentPeriodId={enrollmentAvailability.periodId}
                   onSubmit={async (formData) => {
                     const res = await submitMemberReconfirmation(reconfTargetMember.id, formData);
-                    if (res.success && res.member) {
-                      setReconfirmedMember(res.member);
-                      setReconfTargetMember(res.member);
+                    if (res.success) {
+                      if (res.pendingReview && res.reviewRequest) {
+                        setReconfPendingReview(res.reviewRequest);
+                        setReconfirmedMember(null);
+                      } else if (res.member) {
+                        setReconfPendingReview(null);
+                        setReconfirmedMember(res.member);
+                        setReconfTargetMember(res.member);
+                      }
                     }
                     return res;
                   }}

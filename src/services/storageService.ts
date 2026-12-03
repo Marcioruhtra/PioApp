@@ -35,6 +35,7 @@ import {
   QuotaDebtWaiver,
   MusicItem,
   MemberEnrollmentRequest,
+  MemberReconfirmationReviewRequest,
   TeamChatMessage,
   TeamTask,
   TeamNote,
@@ -101,6 +102,7 @@ export interface ClubDatabaseState {
   quotaWaivers?: QuotaDebtWaiver[];
   musicItems?: MusicItem[];
   enrollmentRequests?: MemberEnrollmentRequest[];
+  reconfirmationRequests?: MemberReconfirmationReviewRequest[];
   requests?: MemberPortalRequest[];
   teamChatMessages?: TeamChatMessage[];
   teamTasks?: TeamTask[];
@@ -156,6 +158,7 @@ export function createCleanCloudShellState(): ClubDatabaseState {
     quotaWaivers: [],
     musicItems: [],
     enrollmentRequests: [],
+    reconfirmationRequests: [],
     requests: [],
     teamChatMessages: [],
     teamTasks: [],
@@ -346,6 +349,8 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
     quotaWaivers: [],
     musicItems: [],
     enrollmentRequests: [],
+    reconfirmationRequests: [],
+    requests: [],
     teamChatMessages: [],
     updatedAt: now,
   };
@@ -368,7 +373,7 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
  * - Todas as atividades, reuniões, tarefas e atas
  * - Todas as sugestões confidenciais enviadas por membros à Direção
  * - Todos os avisos, editais, publicações e relatórios
- * - Todas as solicitações de membros e pedidos de capelania
+ * - Todas as solicitações e pedidos de atualização de dados submetidos no portal (requests) e pedidos de capelania
  * - Todos os recibos oficiais emitidos
  * - Todas as despesas e aprovações
  */
@@ -481,6 +486,10 @@ export function cleanSystemStorageSpace(
     enrollmentRequests: (currentState.enrollmentRequests || []).filter(
       (req) => req.status === 'pendente' || req.status === 'em_analise'
     ),
+    reconfirmationRequests: (currentState.reconfirmationRequests || []).filter(
+      (req) => req.status === 'pendente'
+    ),
+    requests: [],
     currentUser: currentState.currentUser,
     updatedAt: now,
   };

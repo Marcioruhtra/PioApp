@@ -5,6 +5,7 @@ import {
   MemberReconfirmationInput,
   MemberRegistrationFormData,
 } from '../../services/enrollmentService';
+import { useClub } from '../../context/ClubContext';
 import { MemberRegistrationForm } from './MemberRegistrationForm';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO } from '../../utils/date';
@@ -30,6 +31,7 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
   onSubmit,
   onCancel,
 }) => {
+  const { state } = useClub();
   const alreadyReconfirmedThisPeriod = Boolean(
     currentPeriodId && member.lastReconfirmedPeriodId === currentPeriodId
   );
@@ -154,7 +156,7 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
 
       <MemberRegistrationForm
         mode="self_enrollment"
-        units={[]}
+        units={state.settings.units || []}
         initialData={initialData}
         initialCategory={member.category}
         onSubmit={handleFormSubmit}

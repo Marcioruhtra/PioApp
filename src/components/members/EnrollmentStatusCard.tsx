@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Edit3,
   Eye,
   EyeOff,
   FileCheck,
@@ -25,7 +26,9 @@ import { MemberRegistrationForm } from './MemberRegistrationForm';
 import { Member, MemberEnrollmentRequest, UserAccount } from '../../types';
 import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO } from '../../utils/date';
 import {
+  ALL_ENROLLMENT_EDIT_SCOPES,
   ENROLLMENT_DOC_REQUEST_MODE_LABELS,
+  ENROLLMENT_EDIT_SCOPE_LABELS,
   formatRequestedDocumentsSummary,
   getEnrollmentPhaseInfo,
   isAutoArchivedForNonReconfirmation,
@@ -67,7 +70,12 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
   reconfirmationInfo,
   selfServiceAccount,
 }) => {
-  const { state, resubmitEnrollmentRequest, submitEnrollmentRequestedDocuments } = useClub();
+  const {
+    state,
+    resubmitEnrollmentRequest,
+    submitEnrollmentRequestedDocuments,
+    updateCandidateEnrollmentData,
+  } = useClub();
   const request = requestProp
     ? state.enrollmentRequests?.find(
         (r) => r.id === requestProp.id || r.protocolNumber === requestProp.protocolNumber
@@ -82,6 +90,8 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
   const [accountError, setAccountError] = useState<string | null>(null);
   const [justCreatedAccount, setJustCreatedAccount] = useState<UserAccount | null>(null);
   const [isResubmitModalOpen, setIsResubmitModalOpen] = useState(false);
+  const [isCandidateEditModalOpen, setIsCandidateEditModalOpen] = useState(false);
+  const [candidateEditSuccessMsg, setCandidateEditSuccessMsg] = useState<string | null>(null);
 
   const [docUploadBi, setDocUploadBi] = useState<{ fileName: string; base64: string } | null>(null);
   const [docUploadPhoto, setDocUploadPhoto] = useState<{ fileName: string; base64: string } | null>(null);
@@ -488,6 +498,65 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
             </div>
           )}
 
+          {(() => {
+            const memberReconfReviews = (state.reconfirmationRequests || [])
+              .filter((r) => r.memberId === registeredMember.id)
+              .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
+            const pendingReconf = memberReconfReviews.find((r) => r.status === 'pendente');
+            const latestDecidedReconf = !pendingReconf ? memberReconfReviews[0] : undefined;
+
+            if (pendingReconf) {
+              return (
+                <div className="p-3.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 space-y-2">
+                  <div className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                    <span>Reconfirmação com Alteração de Dados em Análise pela Secretaria</span>
+                  </div>
+                  <p className="text-[11px]">
+                    Submetido em <strong>{formatDateTimeAO(pendingReconf.submittedAt)}</strong> (Pedido{' '}
+                    <span className="font-mono font-bold">{pendingReconf.id}</span>). Os seus dados oficiais permanecem inalterados até validação ou rejeição pela Secretaria.
+                  </p>
+                  <div className="bg-white/80 dark:bg-slate-900/60 border border-amber-200 dark:border-amber-800/60 rounded p-2 space-y-1 text-[11px]">
+                    <div className="font-bold text-slate-800 dark:text-slate-200">
+                      Alterações submetidas ({pendingReconf.changedFields.length}):
+                    </div>
+                    {pendingReconf.changedFields.map((ch) => (
+                      <div key={ch.field} className="text-slate-700 dark:text-slate-300">
+                        <strong>{ch.label}:</strong>{' '}
+                        <span className="line-through text-slate-400 mr-1">{ch.beforeValue}</span> →{' '}
+                        <span className="font-semibold text-blue-900 dark:text-blue-300">{ch.afterValue}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            }
+
+            if (latestDecidedReconf && latestDecidedReconf.status === 'rejeitado') {
+              return (
+                <div className="p-3.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-950 dark:text-rose-200 space-y-1.5">
+                  <div className="font-bold text-rose-900 dark:text-rose-200 flex items-center gap-1.5">
+                    <XCircle className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0" />
+                    <span>Alterações de Reconfirmação Rejeitadas pela Secretaria</span>
+                  </div>
+                  <p className="text-[11px]">
+                    <strong>Motivo da Secretaria:</strong>{' '}
+                    {latestDecidedReconf.decisionReason || 'Não especificado.'}
+                  </p>
+                  <p className="text-[10px] opacity-85">
+                    Analisado por {latestDecidedReconf.reviewedByName || 'Secretaria'}
+                    {latestDecidedReconf.reviewedAt
+                      ? ` em ${formatDateTimeAO(latestDecidedReconf.reviewedAt)}`
+                      : ''}
+                    . Os dados cadastrais originais foram mantidos sem alteração.
+                  </p>
+                </div>
+              );
+            }
+
+            return null;
+          })()}
+
           {reconfirmationInfo?.isReconfirmationOpen &&
             registeredMember.status !== 'transferido' &&
             (registeredMember.status !== 'arquivado' || isAutoArchivedForNonReconfirmation(registeredMember)) && (
@@ -879,6 +948,126 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
               <p className="text-[10px] text-blue-900/80 dark:text-blue-300/80">
                 Enviada pelo responsável pela análise da Secretaria.
               </p>
+            </div>
+          )}
+
+          {!compact && candidateEditSuccessMsg && (
+            <div className="p-3 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200 flex items-center justify-between gap-2">
+              <span className="font-semibold flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                <span>{candidateEditSuccessMsg}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setCandidateEditSuccessMsg(null)}
+                className="text-[11px] font-bold hover:underline"
+              >
+                Fechar
+              </button>
+            </div>
+          )}
+
+          {request.allowCandidateEdit && (request.status === 'pendente' || request.status === 'em_analise') && (
+            <div className="p-3.5 rounded-lg border border-indigo-300 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-950 dark:text-indigo-200 space-y-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                    <Edit3 className="w-4 h-4 text-indigo-700 dark:text-indigo-400 shrink-0" />
+                    <span>Alteração de Dados Autorizada pela Secretaria</span>
+                  </div>
+                  <p className="text-[11px]">
+                    O responsável pela análise autorizou a correção de dados nas seguintes secções:{' '}
+                    <strong>
+                      {(request.candidateEditAllowedScopes && request.candidateEditAllowedScopes.length > 0
+                        ? request.candidateEditAllowedScopes
+                        : ALL_ENROLLMENT_EDIT_SCOPES
+                      )
+                        .map((s) => ENROLLMENT_EDIT_SCOPE_LABELS[s] || s)
+                        .join(' · ')}
+                    </strong>
+                  </p>
+                  {request.candidateEditNote && (
+                    <p className="text-[11px]">
+                      <strong>Nota da Secretaria:</strong> "{request.candidateEditNote}"
+                    </p>
+                  )}
+                </div>
+                {!compact && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCandidateEditSuccessMsg(null);
+                      setIsCandidateEditModalOpen(true);
+                    }}
+                    className="px-3.5 py-2 bg-indigo-800 hover:bg-indigo-900 text-white font-bold rounded-lg text-[11px] inline-flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Editar Dados Autorizados</span>
+                  </button>
+                )}
+              </div>
+
+              {isCandidateEditModalOpen && !compact && (
+                <Modal
+                  isOpen={isCandidateEditModalOpen}
+                  onClose={() => setIsCandidateEditModalOpen(false)}
+                  title={`Editar Dados da Inscrição · ${request.protocolNumber}`}
+                  description="Apenas as secções autorizadas pelo responsável pela análise podem ser alteradas."
+                  maxWidth="2xl"
+                >
+                  <MemberRegistrationForm
+                    mode="self_enrollment"
+                    units={[]}
+                    allowedEditScopes={
+                      request.candidateEditAllowedScopes && request.candidateEditAllowedScopes.length > 0
+                        ? request.candidateEditAllowedScopes
+                        : ALL_ENROLLMENT_EDIT_SCOPES
+                    }
+                    candidateEditNote={request.candidateEditNote}
+                    submitLabel="Guardar Alterações Submetidas"
+                    initialData={{
+                      fullName: request.fullName,
+                      birthDate: request.birthDate,
+                      gender: request.gender,
+                      identityCardNumber: request.identityCardNumber,
+                      identityCardExpiryDate: request.identityCardExpiryDate || '',
+                      phone: request.phone,
+                      email: request.email,
+                      address: request.address,
+                      category: request.category,
+                      guardianName: request.guardianName,
+                      guardianPhone: request.guardianPhone,
+                      emergencyName: request.emergencyContact?.name,
+                      emergencyRelationship: request.emergencyContact?.relationship,
+                      emergencyPhone: request.emergencyContact?.phone,
+                      bloodType: request.bloodType,
+                      allergiesOrMedicalNotes: request.allergiesOrMedicalNotes,
+                      investitureDate: request.investitureDate,
+                      professionalCourse: request.professionalCourse,
+                      documentDeliveryMethod: request.documentDeliveryMethod || 'presencial',
+                      biDocumentFileName: request.biDocumentFileName,
+                      biDocumentBase64: request.biDocumentBase64,
+                      photoDocumentFileName: request.photoDocumentFileName,
+                      photoDocumentBase64: request.photoDocumentBase64,
+                    }}
+                    onSubmit={async (data) => {
+                      const res = await updateCandidateEnrollmentData(request.protocolNumber, data);
+                      if (res.success) {
+                        setIsCandidateEditModalOpen(false);
+                        setCandidateEditSuccessMsg(
+                          'Alterações guardadas com sucesso! A sua inscrição voltou para análise da Secretaria.'
+                        );
+                        return { success: true };
+                      }
+                      return {
+                        success: false,
+                        error: res.error || 'Erro ao guardar alterações da inscrição.',
+                      };
+                    }}
+                    onCancel={() => setIsCandidateEditModalOpen(false)}
+                  />
+                </Modal>
+              )}
             </div>
           )}
 

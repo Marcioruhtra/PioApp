@@ -140,6 +140,14 @@
         "extraRequestedDocumentFileName": { "type": "string" },
         "extraRequestedDocumentBase64": { "type": "string" },
         "reviewMessage": { "type": "string" },
+        "allowCandidateEdit": { "type": "boolean" },
+        "candidateEditAllowedScopes": { "type": "array", "items": { "type": "string" } },
+        "candidateEditNote": { "type": "string" },
+        "candidateEditAllowedAt": { "type": "string" },
+        "candidateEditAllowedByUserId": { "type": "string" },
+        "candidateEditAllowedByName": { "type": "string" },
+        "candidateEditAllowedByRole": { "type": "string" },
+        "candidateEditedAt": { "type": "string" },
         "underReviewStartedByUserId": { "type": "string" },
         "underReviewStartedByName": { "type": "string" },
         "underReviewStartedByRole": { "type": "string" },
@@ -149,6 +157,30 @@
         "memberDeletedByName": { "type": "string" }
       },
       "required": ["id", "protocolNumber", "fullName", "birthDate", "identityCardNumber", "phone", "category", "status", "submittedAt"]
+    },
+    "MemberReconfirmationReviewRequest": {
+      "title": "MemberReconfirmationReviewRequest",
+      "description": "Member reconfirmation submission containing altered data pending Secretariat validation or rejection",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "memberId": { "type": "string" },
+        "memberManualNumber": { "type": "string" },
+        "memberName": { "type": "string" },
+        "memberCategory": { "type": "string" },
+        "periodId": { "type": "string" },
+        "status": { "type": "string", "enum": ["pendente", "validado", "rejeitado"] },
+        "submittedAt": { "type": "string" },
+        "changedFields": { "type": "array" },
+        "previousSnapshot": { "type": "object" },
+        "proposedData": { "type": "object" },
+        "reviewedByUserId": { "type": "string" },
+        "reviewedByName": { "type": "string" },
+        "reviewedByRole": { "type": "string" },
+        "reviewedAt": { "type": "string" },
+        "decisionReason": { "type": "string" }
+      },
+      "required": ["id", "memberId", "memberName", "status", "submittedAt", "changedFields"]
     },
     "Member": {
       "title": "Member",

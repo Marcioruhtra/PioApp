@@ -1741,7 +1741,7 @@ export const AuditAndAdminModule: React.FC = () => {
                   <li><strong>Todas as Atividades e Reuniões</strong>, atas oficiais e tarefas.</li>
                   <li><strong>Todas as Sugestões Confidenciais</strong> de membros para a Direção.</li>
                   <li><strong>Todos os Avisos, Editais</strong> e publicações institucionais.</li>
-                  <li><strong>Todas as Solicitações</strong> efetuadas pelos membros e pedidos de capelania.</li>
+                  <li><strong>Pedidos de Atualização de Dados e Solicitações</strong> submetidos pelos membros no portal (incluindo anexos) e pedidos de capelania.</li>
                   <li><strong>Histórico de Recibos, Pagamentos e Dívidas Zeradas</strong> anteriores (sem exibir valores zerados antigos).</li>
                   <li><strong>Todas as Despesas</strong> e respetivas aprovações.</li>
                   <li><strong>Todos os Registos de Auditoria</strong> (trilha de auditoria e logs do sistema).</li>

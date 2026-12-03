@@ -43,6 +43,8 @@ import {
   EnrollmentRequestedDocItem,
   MemberDocumentationStatus,
   EnrollmentScheduleConfig,
+  EnrollmentEditScope,
+  MemberReconfirmationReviewRequest,
   ActivityRsvpStatus,
   ActivityTask,
   TeamChatMessage,
@@ -140,6 +142,13 @@ import {
   applyCandidateDocumentDelivery,
   confirmEnrollmentDocumentsDelivered as confirmEnrollmentDocumentsDeliveredService,
   cancelEnrollmentDocumentRequest as cancelEnrollmentDocumentRequestService,
+  ENROLLMENT_EDIT_SCOPE_LABELS,
+  toggleEnrollmentCandidateEdit as toggleEnrollmentCandidateEditService,
+  applyCandidateEnrollmentUpdate,
+  detectReconfirmationDataChanges,
+  buildReconfirmationReviewRequest,
+  approveReconfirmationReviewRequest as approveReconfirmationReviewRequestService,
+  rejectReconfirmationReviewRequest as rejectReconfirmationReviewRequestService,
 } from '../services/enrollmentService';
 import { createAuditLog } from '../services/auditService';
 import { getAngolaCurrentYear, getNowISOString, formatDateAO, generateManualNumber } from '../utils/date';
@@ -254,6 +263,18 @@ interface ClubContextValue {
       extraRequestedDocumentBase64?: string;
     }
   ) => Promise<{ success: boolean; request?: MemberEnrollmentRequest; error?: string }>;
+  toggleEnrollmentCandidateEdit: (
+    requestId: string,
+    options: {
+      allow: boolean;
+      allowedScopes?: EnrollmentEditScope[];
+      note?: string;
+    }
+  ) => { success: boolean; request?: MemberEnrollmentRequest; error?: string };
+  updateCandidateEnrollmentData: (
+    protocolOrRequestId: string,
+    data: MemberRegistrationFormData
+  ) => Promise<{ success: boolean; request?: MemberEnrollmentRequest; error?: string }>;
   approveEnrollmentRequest: (
     requestId: string,
     options?: {
@@ -291,7 +312,21 @@ interface ClubContextValue {
   submitMemberReconfirmation: (
     memberId: string,
     data: MemberReconfirmationInput
-  ) => Promise<{ success: boolean; member?: Member; error?: string }>;
+  ) => Promise<{
+    success: boolean;
+    member?: Member;
+    pendingReview?: boolean;
+    reviewRequest?: MemberReconfirmationReviewRequest;
+    error?: string;
+  }>;
+  approveMemberReconfirmationRequest: (
+    reviewRequestId: string,
+    reason?: string
+  ) => { success: boolean; member?: Member; request?: MemberReconfirmationReviewRequest; error?: string };
+  rejectMemberReconfirmationRequest: (
+    reviewRequestId: string,
+    reason: string
+  ) => { success: boolean; request?: MemberReconfirmationReviewRequest; error?: string };
   finalizeEnrollmentPeriodIfEnded: () => {
     finalized: boolean;
     summary?: EnrollmentScheduleConfig['finalizationSummary'];
@@ -923,6 +958,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       quotaWaivers: Array.isArray(remoteData.quotaWaivers) ? remoteData.quotaWaivers : [],
       musicItems: Array.isArray(remoteData.musicItems) ? remoteData.musicItems : (prev.musicItems || []),
       enrollmentRequests: reconciledEnrollments.enrollmentRequests,
+      reconfirmationRequests: Array.isArray(remoteData.reconfirmationRequests) ? remoteData.reconfirmationRequests : [],
+      requests: Array.isArray(remoteData.requests) ? remoteData.requests : [],
       teamChatMessages: Array.isArray(remoteData.teamChatMessages) ? remoteData.teamChatMessages : [],
       teamTasks: Array.isArray(remoteData.teamTasks) ? remoteData.teamTasks : [],
       teamNotes: Array.isArray(remoteData.teamNotes) ? remoteData.teamNotes : [],
@@ -2207,7 +2244,11 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const existingRequests = baseState.enrollmentRequests || [];
-    const validation = validateEnrollmentSubmission(data, baseState.members, existingRequests);
+    const validation = validateEnrollmentSubmission(
+      data,
+      baseState.members,
+      existingRequests
+    );
     if (!validation.valid || !validation.resolvedManualNumber) {
       return { success: false, error: validation.error || 'Dados de inscrição inválidos.' };
     }
@@ -2311,7 +2352,11 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const activeRequestsForValidation = existingRequests.filter(
       (r) => r.protocolNumber !== rejectedReq.protocolNumber
     );
-    const validation = validateEnrollmentSubmission(data, baseState.members, activeRequestsForValidation);
+    const validation = validateEnrollmentSubmission(
+      data,
+      baseState.members,
+      activeRequestsForValidation
+    );
     if (!validation.valid || !validation.resolvedManualNumber) {
       return { success: false, error: validation.error || 'Dados de inscrição inválidos.' };
     }
@@ -2716,6 +2761,161 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     const now = getNowISOString();
+    const newState: ClubDatabaseState = {
+      ...baseState,
+      enrollmentRequests: existingRequests.map((r) =>
+        r.id === updatedRequest.id ? updatedRequest : r
+      ),
+      notifications: [newNotification, ...(baseState.notifications || [])],
+      auditLogs: [auditEntry, ...(baseState.auditLogs || [])],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    await pushToFirestore(newState);
+
+    return { success: true, request: updatedRequest };
+  };
+
+  const toggleEnrollmentCandidateEditAction = (
+    requestId: string,
+    options: {
+      allow: boolean;
+      allowedScopes?: EnrollmentEditScope[];
+      note?: string;
+    }
+  ): { success: boolean; request?: MemberEnrollmentRequest; error?: string } => {
+    if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
+      return {
+        success: false,
+        error: 'Sem permissão na Grelha de Permissões para autorizar alterações de dados pelo candidato.',
+      };
+    }
+
+    const existingRequests = state.enrollmentRequests || [];
+    const targetReq = existingRequests.find((r) => r.id === requestId);
+    if (!targetReq) {
+      return { success: false, error: 'Solicitação de inscrição não encontrada.' };
+    }
+
+    const now = getNowISOString();
+    const toggled = toggleEnrollmentCandidateEditService(targetReq, options, currentUser, now);
+    if (!toggled.success || !toggled.request) {
+      return { success: false, error: toggled.error || 'Não foi possível atualizar a autorização de edição.' };
+    }
+
+    const updatedRequest = toggled.request;
+    const scopesSummary = (updatedRequest.candidateEditAllowedScopes || [])
+      .map((s) => ENROLLMENT_EDIT_SCOPE_LABELS[s] || s)
+      .join('; ');
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      options.allow ? 'PERMITIR_EDICAO_DADOS_INSCRICAO' : 'BLOQUEAR_EDICAO_DADOS_INSCRICAO',
+      options.allow
+        ? `Autorizada alteração pelo candidato na inscrição ${targetReq.protocolNumber} (${targetReq.fullName}) nas secções: ${scopesSummary}.`
+        : `Autorização de alteração pelo candidato revogada na inscrição ${targetReq.protocolNumber} (${targetReq.fullName}).`,
+      targetReq.id,
+      targetReq.fullName,
+      options.note
+    );
+
+    const newState: ClubDatabaseState = {
+      ...state,
+      enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, request: updatedRequest };
+  };
+
+  const updateCandidateEnrollmentData = async (
+    protocolOrRequestId: string,
+    data: MemberRegistrationFormData
+  ): Promise<{ success: boolean; request?: MemberEnrollmentRequest; error?: string }> => {
+    let baseState = state;
+    if (db && (db as any).app) {
+      try {
+        let snap: any = null;
+        try {
+          snap = await getDocFromServer(doc(db, 'club_data', 'main_state'));
+        } catch {
+          snap = await getDoc(doc(db, 'club_data', 'main_state')).catch(() => null);
+        }
+        if (snap && snap.exists()) {
+          const cloudData = snap.data() as ClubDatabaseState;
+          if (cloudData) {
+            baseState = normalizeCloudState(cloudData, state);
+          }
+        }
+      } catch {
+        // Fallback para estado local
+      }
+    }
+
+    const existingRequests = baseState.enrollmentRequests || [];
+    const targetReq = existingRequests.find(
+      (r) => r.id === protocolOrRequestId || r.protocolNumber === protocolOrRequestId
+    );
+    if (!targetReq) {
+      return { success: false, error: 'Ficha de inscrição não encontrada.' };
+    }
+
+    const now = getNowISOString();
+    const applied = applyCandidateEnrollmentUpdate(
+      targetReq,
+      data,
+      baseState.members || [],
+      existingRequests,
+      now
+    );
+
+    if (!applied.success || !applied.request) {
+      return {
+        success: false,
+        error: applied.error || 'Não foi possível guardar as alterações nos dados da inscrição.',
+      };
+    }
+
+    const updatedRequest = applied.request;
+    const activeMatrix = baseState.settings.permissionsMatrix || ROLE_PERMISSIONS_MATRIX;
+    const targetRoles = (Object.keys(ROLE_LABELS) as RoleType[]).filter((r) =>
+      hasApproveEnrollmentPermission(r, activeMatrix)
+    );
+
+    const newNotification: ClubNotification = {
+      id: `NOTIF-EDIT-INS-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: 'Dados da Inscrição Alterados pelo Candidato',
+      message: `${updatedRequest.fullName} (Protocolo: ${updatedRequest.protocolNumber}) corrigiu os dados autorizados na sua inscrição. Pronta para análise.`,
+      timestamp: now,
+      read: false,
+      category: 'member',
+      targetModule: 'members',
+      targetId: updatedRequest.id,
+      recipientRoles: targetRoles.length > 0 ? targetRoles : ['secretario', 'admin_tecnico'],
+      priority: 'alta',
+    };
+
+    const auditEntry = createAuditLog(
+      currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.id : 'AUTO-INSCRICAO',
+      currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.name : updatedRequest.fullName,
+      currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.role : 'membro',
+      'members',
+      'EDICAO_DADOS_CANDIDATO_INSCRICAO',
+      `Candidato ${updatedRequest.fullName} atualizou os dados autorizados da inscrição · Protocolo ${updatedRequest.protocolNumber}.`,
+      updatedRequest.id,
+      updatedRequest.fullName
+    );
+
     const newState: ClubDatabaseState = {
       ...baseState,
       enrollmentRequests: existingRequests.map((r) =>
@@ -3294,7 +3494,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const submitMemberReconfirmation = async (
     memberId: string,
     data: MemberReconfirmationInput
-  ): Promise<{ success: boolean; member?: Member; error?: string }> => {
+  ): Promise<{
+    success: boolean;
+    member?: Member;
+    pendingReview?: boolean;
+    reviewRequest?: MemberReconfirmationReviewRequest;
+    error?: string;
+  }> => {
     let baseState = state;
 
     if (db && (db as any).app) {
@@ -3330,6 +3536,91 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const now = getNowISOString();
+    const changedFields = detectReconfirmationDataChanges(
+      targetMember,
+      data
+    );
+
+    // Se o membro alterou qualquer dado ou documento, encaminha para análise da Secretaria
+    if (changedFields.length > 0) {
+      const existingReviewRequests = baseState.reconfirmationRequests || [];
+      const built = buildReconfirmationReviewRequest({
+        member: targetMember,
+        data,
+        existingMembers: baseState.members,
+        existingRequests: existingReviewRequests,
+        periodId: baseState.settings.enrollmentConfig?.periodId,
+        nowISO: now,
+      });
+
+      if (!built.success || !built.reviewRequest) {
+        return {
+          success: false,
+          error: built.error || 'Não foi possível validar os dados submetidos para análise.',
+        };
+      }
+
+      const reviewReq = built.reviewRequest;
+      const nextReviewRequests = [
+        reviewReq,
+        ...existingReviewRequests.filter(
+          (r) => !(r.memberId === targetMember.id && r.status === 'pendente')
+        ),
+      ];
+
+      const activeMatrix = baseState.settings.permissionsMatrix || ROLE_PERMISSIONS_MATRIX;
+      const approverRoles = (Object.keys(ROLE_LABELS) as RoleType[]).filter((r) =>
+        hasApproveEnrollmentPermission(r, activeMatrix)
+      );
+      const recipients = Array.from(
+        new Set<RoleType>(['secretario', 'diretor', 'admin_tecnico', ...approverRoles])
+      );
+
+      const newNotification: ClubNotification = {
+        id: `NOTIF-REC-REV-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: 'Reconfirmação com Alteração de Dados',
+        message: `${targetMember.fullName} (${targetMember.manualNumber}) submeteu reconfirmação com ${changedFields.length} alteração(ões) de dados para validação ou rejeição pela Secretaria.`,
+        timestamp: now,
+        read: false,
+        category: 'member',
+        targetModule: 'members',
+        targetId: reviewReq.id,
+        recipientRoles: recipients,
+        priority: 'alta',
+      };
+
+      const auditEntry = createAuditLog(
+        currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.id : targetMember.id,
+        currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.name : targetMember.fullName,
+        currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.role : 'membro',
+        'members',
+        'RECONFIRMACAO_ALTERACAO_PENDENTE',
+        `Reconfirmação de ${targetMember.fullName} (${targetMember.manualNumber}) encaminhada à Secretaria com ${changedFields.length} alteração(ões) de dados para validação.`,
+        reviewReq.id,
+        targetMember.fullName
+      );
+
+      const newState: ClubDatabaseState = {
+        ...baseState,
+        reconfirmationRequests: nextReviewRequests,
+        notifications: [newNotification, ...(baseState.notifications || [])],
+        auditLogs: [auditEntry, ...(baseState.auditLogs || [])],
+        updatedAt: now,
+      };
+
+      setState(newState);
+      saveStateToStorage(newState);
+      await pushToFirestore(newState);
+
+      return {
+        success: true,
+        member: targetMember,
+        pendingReview: true,
+        reviewRequest: reviewReq,
+      };
+    }
+
+    // Sem alterações nos dados cadastrais: reconfirmação imediata
     const applied = applyMemberReconfirmation({
       member: targetMember,
       existingMembers: baseState.members,
@@ -3361,7 +3652,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const newNotification: ClubNotification = {
       id: `NOTIF-REC-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: 'Reconfirmação de Dados Concluída',
-      message: `${updatedMember.fullName} (${updatedMember.manualNumber}) reconfirmou e atualizou os seus dados cadastrais e documentos.`,
+      message: `${updatedMember.fullName} (${updatedMember.manualNumber}) reconfirmou a sua permanência sem alterações de dados.`,
       timestamp: now,
       read: false,
       category: 'member',
@@ -3377,7 +3668,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.role : 'membro',
       'members',
       'RECONFIRMACAO_MEMBRO',
-      `Reconfirmação de dados e documentos concluída por ${updatedMember.fullName} (Matrícula: ${updatedMember.manualNumber}).`,
+      `Reconfirmação de dados concluída por ${updatedMember.fullName} (Matrícula: ${updatedMember.manualNumber}).`,
       updatedMember.id,
       updatedMember.fullName
     );
@@ -3396,7 +3687,175 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     saveStateToStorage(newState);
     await pushToFirestore(newState);
 
-    return { success: true, member: updatedMember };
+    return { success: true, member: updatedMember, pendingReview: false };
+  };
+
+  const approveMemberReconfirmationRequest = (
+    reviewRequestId: string,
+    reason?: string
+  ): { success: boolean; member?: Member; request?: MemberReconfirmationReviewRequest; error?: string } => {
+    const canReview =
+      currentUser.role === 'secretario' ||
+      currentUser.role === 'admin_tecnico' ||
+      hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix) ||
+      can('members', 'EDIT');
+    if (!canReview) {
+      return {
+        success: false,
+        error: 'Sem permissão na Secretaria para validar alterações de reconfirmação.',
+      };
+    }
+
+    const existingReviews = state.reconfirmationRequests || [];
+    const targetReview = existingReviews.find((r) => r.id === reviewRequestId);
+    if (!targetReview) {
+      return { success: false, error: 'Pedido de análise de reconfirmação não encontrado.' };
+    }
+
+    const now = getNowISOString();
+    const res = approveReconfirmationReviewRequestService({
+      request: targetReview,
+      members: state.members,
+      users: state.users,
+      reviewer: currentUser,
+      reason,
+      nowISO: now,
+    });
+
+    if (!res.success || !res.updatedRequest || !res.updatedMember) {
+      return {
+        success: false,
+        error: res.error || 'Não foi possível validar as alterações da reconfirmação.',
+      };
+    }
+
+    const updatedMember = res.updatedMember;
+    const updatedReview = res.updatedRequest;
+    const nextUsers = res.updatedUsers || state.users;
+
+    const newNotification: ClubNotification = {
+      id: `NOTIF-REC-VAL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: 'Alterações da Reconfirmação Validadas',
+      message: `A Secretaria validou as alterações de reconfirmação de ${updatedMember.fullName} (${updatedMember.manualNumber}). Dados e matrícula atualizados.`,
+      timestamp: now,
+      read: false,
+      category: 'member',
+      targetModule: 'member_portal',
+      targetId: updatedMember.id,
+      recipientRoles: ['membro', 'secretario', 'diretor', 'admin_tecnico'],
+      priority: 'normal',
+    };
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'VALIDAR_ALTERACAO_RECONFIRMACAO',
+      `Alterações de reconfirmação de ${updatedMember.fullName} (${updatedMember.manualNumber}) validadas pela Secretaria.`,
+      updatedReview.id,
+      updatedMember.fullName,
+      reason
+    );
+
+    const newState: ClubDatabaseState = {
+      ...state,
+      members: state.members.map((m) => (m.id === updatedMember.id ? updatedMember : m)),
+      users: nextUsers,
+      reconfirmationRequests: existingReviews.map((r) =>
+        r.id === updatedReview.id ? updatedReview : r
+      ),
+      notifications: [newNotification, ...(state.notifications || [])],
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, member: updatedMember, request: updatedReview };
+  };
+
+  const rejectMemberReconfirmationRequest = (
+    reviewRequestId: string,
+    reason: string
+  ): { success: boolean; request?: MemberReconfirmationReviewRequest; error?: string } => {
+    const canReview =
+      currentUser.role === 'secretario' ||
+      currentUser.role === 'admin_tecnico' ||
+      hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix) ||
+      can('members', 'EDIT');
+    if (!canReview) {
+      return {
+        success: false,
+        error: 'Sem permissão na Secretaria para rejeitar alterações de reconfirmação.',
+      };
+    }
+
+    const existingReviews = state.reconfirmationRequests || [];
+    const targetReview = existingReviews.find((r) => r.id === reviewRequestId);
+    if (!targetReview) {
+      return { success: false, error: 'Pedido de análise de reconfirmação não encontrado.' };
+    }
+
+    const now = getNowISOString();
+    const res = rejectReconfirmationReviewRequestService({
+      request: targetReview,
+      reviewer: currentUser,
+      reason,
+      nowISO: now,
+    });
+
+    if (!res.success || !res.updatedRequest) {
+      return {
+        success: false,
+        error: res.error || 'Não foi possível rejeitar o pedido de alteração.',
+      };
+    }
+
+    const updatedReview = res.updatedRequest;
+
+    const newNotification: ClubNotification = {
+      id: `NOTIF-REC-REJ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: 'Alteração de Reconfirmação Rejeitada',
+      message: `A Secretaria rejeitou as alterações submetidas na reconfirmação de ${updatedReview.memberName} (${updatedReview.memberManualNumber}). Motivo: ${updatedReview.decisionReason}`,
+      timestamp: now,
+      read: false,
+      category: 'member',
+      targetModule: 'member_portal',
+      targetId: updatedReview.memberId,
+      recipientRoles: ['membro', 'secretario', 'diretor', 'admin_tecnico'],
+      priority: 'alta',
+    };
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'REJEITAR_ALTERACAO_RECONFIRMACAO',
+      `Alterações da reconfirmação de ${updatedReview.memberName} (${updatedReview.memberManualNumber}) rejeitadas pela Secretaria. Motivo: ${updatedReview.decisionReason}`,
+      updatedReview.id,
+      updatedReview.memberName,
+      updatedReview.decisionReason
+    );
+
+    const newState: ClubDatabaseState = {
+      ...state,
+      reconfirmationRequests: existingReviews.map((r) =>
+        r.id === updatedReview.id ? updatedReview : r
+      ),
+      notifications: [newNotification, ...(state.notifications || [])],
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, request: updatedReview };
   };
 
   const updateMemberDocumentationStatus = (
@@ -6181,7 +6640,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ? {
           id: `NOTIF-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           title: `Agenda do Clube: ${target.title}`,
-          message: `Nova atividade disponível no Portal do Membro para ${formatDateAO(target.startDate)} em ${target.location}. Confirme a sua presença!`,
+          message: `Nova atividade disponível no Portal do Membro para ${formatDateAO(target.startDate)} em ${target.location}.`,
           category: 'announcement',
           targetModule: 'member_portal',
           targetId: target.id,
@@ -9737,8 +10196,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (currentUser.role !== 'admin_tecnico' && !can('audit', 'ADMIN')) {
       return { success: false, error: 'Apenas o Administrador Técnico possui permissão para executar a limpeza de armazenamento do sistema.' };
     }
-    const cleaned = cleanSystemStorageSpace(state, currentUser);
+    const cleaned = cleanSystemStorageSpace(stateRef.current, currentUser);
     hasLoadedFromCloudRef.current = true;
+    stateRef.current = cleaned;
     setState(cleaned);
     const pushRes = await pushToFirestore(cleaned, { allowEmptyWrite: true });
     if (!pushRes.success && !pushRes.queuedOffline) {
@@ -10810,12 +11270,16 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         confirmEnrollmentDocumentsDelivered,
         cancelEnrollmentDocumentRequest,
         submitEnrollmentRequestedDocuments,
+        toggleEnrollmentCandidateEdit: toggleEnrollmentCandidateEditAction,
+        updateCandidateEnrollmentData,
         approveEnrollmentRequest,
         rejectEnrollmentRequest,
         updateMemberDocumentationStatus,
         reopenEnrollments,
         closeEnrollmentsImmediately,
         submitMemberReconfirmation,
+        approveMemberReconfirmationRequest,
+        rejectMemberReconfirmationRequest,
         finalizeEnrollmentPeriodIfEnded,
         exportEnrollmentReconfirmationList,
         createReceipt,

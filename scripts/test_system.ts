@@ -5,6 +5,7 @@ import {
   isMemberNumberUnique,
   findPotentialDuplicateMember,
   cleanSystemStorageSpace,
+  resetToCleanAdminOnlyState,
   openNewFiscalYear,
   ClubDatabaseState,
 } from '../src/services/storageService';
@@ -83,6 +84,12 @@ import {
   applyCandidateDocumentDelivery,
   confirmEnrollmentDocumentsDelivered,
   cancelEnrollmentDocumentRequest,
+  toggleEnrollmentCandidateEdit,
+  applyCandidateEnrollmentUpdate,
+  detectReconfirmationDataChanges,
+  buildReconfirmationReviewRequest,
+  approveReconfirmationReviewRequest,
+  rejectReconfirmationReviewRequest,
 } from '../src/services/enrollmentService';
 import { formatKz, parseKzToCents } from '../src/utils/currency';
 import {
@@ -7415,6 +7422,302 @@ function runTests() {
       cancelledDocReq82.request?.documentRequestStatus === undefined &&
       cancelledDocReq82.request?.requestedDocuments === undefined,
     "cancelEnrollmentDocumentRequest remove solicitação de documentos ativa mantendo a inscrição em análise"
+  );
+
+  // =========================================================================
+  // TESTE 83: Edição Seletiva pelo Candidato e Análise de Alterações na Reconfirmação
+  // =========================================================================
+  console.log("\n=== TESTE 83: Edição Seletiva na Inscrição & Análise de Reconfirmação pela Secretaria ===");
+
+  const enroll83: MemberEnrollmentRequest = {
+    ...baseEnroll82,
+    id: 'INS-2026-8300',
+    protocolNumber: 'INS-2026-8300',
+    manualNumber: 'EBX-0010509',
+    fullName: 'Daniela Original Nome',
+    identityCardNumber: '009830011LA048',
+    identityCardExpiryDate: '2030-05-14',
+    allergiesOrMedicalNotes: 'Nenhuma',
+    documentDeliveryMethod: 'presencial',
+    status: 'pendente',
+  };
+
+  // 1. Sem autorização prévia, o candidato não pode editar
+  const blockedEdit83 = applyCandidateEnrollmentUpdate(
+    enroll83,
+    {
+      manualNumber: enroll83.manualNumber,
+      fullName: 'Tentativa Não Autorizada',
+      birthDate: enroll83.birthDate,
+      gender: enroll83.gender,
+      identityCardNumber: enroll83.identityCardNumber,
+      identityCardExpiryDate: enroll83.identityCardExpiryDate || '',
+      phone: '923999999',
+      email: enroll83.email || 'daniela.83@clube.ao',
+      address: 'Talatona Novo',
+      category: enroll83.category,
+      unitOrTeam: '',
+      guardianName: '',
+      guardianPhone: '',
+      emergencyName: enroll83.emergencyContact.name,
+      emergencyRelationship: enroll83.emergencyContact.relationship,
+      emergencyPhone: enroll83.emergencyContact.phone,
+      bloodType: '',
+      allergiesOrMedicalNotes: 'Nenhuma',
+      investitureDate: '',
+      professionalCourse: '',
+      joinedDate: '',
+      documentDeliveryMethod: 'presencial',
+    },
+    [],
+    [enroll83]
+  );
+  assert(
+    blockedEdit83.success === false,
+    "applyCandidateEnrollmentUpdate bloqueia alteração quando o responsável não autorizou edição"
+  );
+
+  // 2. Responsável autoriza edição APENAS em 'contactos'; tentativa de mudar 'identificacao' é ignorada/preservada
+  const allowedContacts83 = toggleEnrollmentCandidateEdit(
+    enroll83,
+    {
+      allow: true,
+      allowedScopes: ['contactos'],
+      note: 'Corrija apenas telefone e morada',
+    },
+    secretaryActor82
+  );
+  const appliedScoped83 = applyCandidateEnrollmentUpdate(
+    allowedContacts83.request!,
+    {
+      manualNumber: enroll83.manualNumber,
+      fullName: 'Nome Alterado Indevidamente',
+      birthDate: enroll83.birthDate,
+      gender: enroll83.gender,
+      identityCardNumber: enroll83.identityCardNumber,
+      identityCardExpiryDate: enroll83.identityCardExpiryDate || '',
+      phone: '923888777',
+      email: 'daniela.atualizada@clube.ao',
+      address: 'Luanda - Kilamba',
+      category: 'lider',
+      unitOrTeam: '',
+      guardianName: '',
+      guardianPhone: '',
+      emergencyName: enroll83.emergencyContact.name,
+      emergencyRelationship: enroll83.emergencyContact.relationship,
+      emergencyPhone: enroll83.emergencyContact.phone,
+      bloodType: '',
+      allergiesOrMedicalNotes: 'Alergia Inventada',
+      investitureDate: '',
+      professionalCourse: '',
+      joinedDate: '',
+      documentDeliveryMethod: 'presencial',
+    },
+    [],
+    [allowedContacts83.request!]
+  );
+
+  assert(
+    allowedContacts83.success === true &&
+      allowedContacts83.request?.status === 'em_analise' &&
+      appliedScoped83.success === true &&
+      appliedScoped83.request?.phone === '923888777' &&
+      appliedScoped83.request?.address === 'Luanda - Kilamba' &&
+      appliedScoped83.request?.fullName === 'Daniela Original Nome' &&
+      appliedScoped83.request?.category === 'aspirante' &&
+      appliedScoped83.request?.allergiesOrMedicalNotes === 'Nenhuma' &&
+      appliedScoped83.request?.allowCandidateEdit === false &&
+      Boolean(appliedScoped83.request?.candidateEditedAt),
+    "Edição autorizada em 'contactos' atualiza apenas contactos, protege secções não autorizadas e fecha permissão após envio"
+  );
+
+  // 3. Reconfirmação sem alterações vs com alterações analisadas pela Secretaria
+  const member83: Member = {
+    id: 'EMB-8300',
+    manualNumber: 'EBX-0010101',
+    fullName: 'Mateus Membro Teste',
+    birthDate: '2005-03-10',
+    gender: 'M',
+    identityCardNumber: '005830011LA041',
+    identityCardExpiryDate: '2030-03-10',
+    phone: '923100100',
+    email: 'mateus.83@clube.ao',
+    address: 'Luanda - Viana',
+    category: 'embaixador',
+    unitOrTeam: 'Águias',
+    guardianName: 'João Teste',
+    guardianPhone: '923000111',
+    emergencyContact: {
+      name: 'João Teste',
+      relationship: 'Pai',
+      phone: '923000111',
+      phoneVerified: true,
+    },
+    bloodType: 'O+',
+    allergiesOrMedicalNotes: 'Nenhuma',
+    investitureDate: '2022-05-01',
+    joinedDate: '2022-05-01',
+    status: 'arquivado',
+    archiveReason: AUTO_ARCHIVE_NO_RECONFIRMATION_REASON,
+    annualRenewalYear: 2025,
+    createdAt: '2022-05-01T10:00:00.000Z',
+    updatedAt: '2025-05-01T10:00:00.000Z',
+  };
+  const linkedUser83: UserAccount = {
+    id: 'USR-MEM-83',
+    name: member83.fullName,
+    email: member83.email!,
+    role: 'membro',
+    linkedMemberId: member83.id,
+    active: false,
+    password: 'hash-83',
+    createdAt: '2022-05-01T10:00:00.000Z',
+  };
+
+  const unchangedReconfInput83 = {
+    fullName: member83.fullName,
+    birthDate: member83.birthDate,
+    gender: member83.gender,
+    identityCardNumber: member83.identityCardNumber,
+    identityCardExpiryDate: member83.identityCardExpiryDate || '',
+    phone: member83.phone,
+    email: member83.email || '',
+    address: member83.address,
+    guardianName: member83.guardianName || '',
+    guardianPhone: member83.guardianPhone || '',
+    emergencyName: member83.emergencyContact.name,
+    emergencyRelationship: member83.emergencyContact.relationship,
+    emergencyPhone: member83.emergencyContact.phone,
+    bloodType: member83.bloodType || '',
+    allergiesOrMedicalNotes: member83.allergiesOrMedicalNotes || '',
+    investitureDate: member83.investitureDate || '',
+    professionalCourse: member83.professionalCourse || '',
+  };
+  const noChangesDetected83 = detectReconfirmationDataChanges(member83, unchangedReconfInput83);
+
+  const alteredReconfInput83 = {
+    ...unchangedReconfInput83,
+    phone: '923777666',
+    address: 'Luanda - Cacuaco',
+  };
+  const changesDetected83 = detectReconfirmationDataChanges(member83, alteredReconfInput83);
+  const builtReview83 = buildReconfirmationReviewRequest({
+    member: member83,
+    data: alteredReconfInput83,
+    existingMembers: [member83],
+    existingRequests: [],
+    periodId: 'PER-2026',
+  });
+
+  const invalidReject83 = rejectReconfirmationReviewRequest({
+    request: builtReview83.reviewRequest!,
+    reviewer: secretaryActor82,
+    reason: 'no',
+  });
+  const validReject83 = rejectReconfirmationReviewRequest({
+    request: builtReview83.reviewRequest!,
+    reviewer: secretaryActor82,
+    reason: 'Morada necessita comprovativo',
+  });
+  const validApprove83 = approveReconfirmationReviewRequest({
+    request: builtReview83.reviewRequest!,
+    members: [member83],
+    users: [linkedUser83],
+    reviewer: secretaryActor82,
+    reason: 'Validado pela Secretaria',
+  });
+
+  const baseState83 = createCleanCloudShellState();
+  const stateToClean83: ClubDatabaseState = {
+    ...baseState83,
+    reconfirmationRequests: [builtReview83.reviewRequest!, validReject83.updatedRequest!],
+  };
+  const cleanedState83 = cleanSystemStorageSpace(stateToClean83);
+
+  assert(
+    noChangesDetected83.length === 0 &&
+      changesDetected83.length === 2 &&
+      builtReview83.success === true &&
+      builtReview83.reviewRequest?.status === 'pendente' &&
+      invalidReject83.success === false &&
+      validReject83.success === true &&
+      validReject83.updatedRequest?.status === 'rejeitado' &&
+      validApprove83.success === true &&
+      validApprove83.updatedRequest?.status === 'validado' &&
+      validApprove83.updatedMember?.phone === '923777666' &&
+      validApprove83.updatedMember?.address === 'Luanda - Cacuaco' &&
+      validApprove83.updatedMember?.status === 'ativo' &&
+      validApprove83.updatedUsers?.[0]?.active === true &&
+      (cleanedState83.reconfirmationRequests || []).length === 1 &&
+      cleanedState83.reconfirmationRequests?.[0]?.status === 'pendente',
+    "Alterações na reconfirmação exigem análise (validação ou rejeição) da Secretaria e limpezas preservam pedidos pendentes"
+  );
+
+  // 84. LIMPEZA DA NUVEM REMOVE PEDIDOS DE ATUALIZAÇÃO DE DADOS DO PORTAL (REQUESTS)
+  console.log("\n84. Teste de Limpeza da Nuvem sobre Pedidos de Atualização de Dados do Portal:");
+  const targetMember84 = stateWithArchivedMembers80.members[0];
+  const stateWithPortalUpdateReqs85 = {
+    ...stateWithArchivedMembers80,
+    requests: [
+      {
+        id: 'REQ-2026-0001',
+        memberId: targetMember84.id,
+        memberName: targetMember84.fullName,
+        category: 'atualizacao_dados' as const,
+        subject: 'Atualização de Contactos / Morada',
+        details: 'Novo telefone e morada',
+        attachmentFileName: 'comprovativo.pdf',
+        attachmentBase64: 'data:application/pdf;base64,JVBERi0xLjQ=',
+        proposedChanges: { phone: '923999000', address: 'Talatona Sul' },
+        status: 'pendente' as const,
+        assignedRole: 'secretario' as const,
+        history: [],
+        createdAt: '2026-12-03T10:00:00.000Z',
+        updatedAt: '2026-12-03T10:00:00.000Z',
+      },
+      {
+        id: 'REQ-2026-0002',
+        memberId: targetMember84.id,
+        memberName: targetMember84.fullName,
+        category: 'atualizacao_dados' as const,
+        subject: 'Renovação / Atualização de B.I.',
+        details: 'B.I. renovado',
+        status: 'aprovado' as const,
+        assignedRole: 'secretario' as const,
+        history: [],
+        createdAt: '2026-12-03T11:00:00.000Z',
+        updatedAt: '2026-12-03T11:05:00.000Z',
+      },
+      {
+        id: 'REQ-2026-0003',
+        memberId: targetMember84.id,
+        memberName: targetMember84.fullName,
+        category: 'atualizacao_dados' as const,
+        subject: 'Atualização de Encarregado / Emergência',
+        details: 'Pedido antigo rejeitado',
+        status: 'rejeitado' as const,
+        assignedRole: 'secretario' as const,
+        history: [],
+        createdAt: '2026-12-03T11:30:00.000Z',
+        updatedAt: '2026-12-03T11:45:00.000Z',
+      },
+    ],
+  };
+
+  const cleanedPortalReqs85 = cleanSystemStorageSpace(
+    stateWithPortalUpdateReqs85,
+    adminActor,
+    '2026-12-03'
+  );
+  const resetZero85 = resetToCleanAdminOnlyState(adminActor);
+
+  assert(
+    Array.isArray(cleanedPortalReqs85.requests) &&
+      cleanedPortalReqs85.requests.length === 0 &&
+      cleanedPortalReqs85.members.length === stateWithPortalUpdateReqs85.members.length &&
+      Array.isArray(resetZero85.requests) &&
+      resetZero85.requests.length === 0,
+    "Botão 'Limpar dados na nuvem' e reinicialização do zero removem integralmente os registos de pedidos de 'Atualização de dados' do portal mantendo membros intactos"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

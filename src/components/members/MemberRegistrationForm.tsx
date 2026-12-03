@@ -6,12 +6,17 @@ import {
   FileText,
   Image as ImageIcon,
   Loader2,
+  Lock,
   Paperclip,
   RefreshCw,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { EnrollmentDocumentDeliveryMethod, MemberCategory } from '../../types';
+import {
+  EnrollmentDocumentDeliveryMethod,
+  EnrollmentEditScope,
+  MemberCategory,
+} from '../../types';
 import {
   evaluateIdentityCardValidity,
   formatDateAO,
@@ -21,6 +26,8 @@ import {
 import { downloadDocumentFile, processProofFile } from '../../utils/fileUpload';
 import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentViewerModal';
 import {
+  ALL_ENROLLMENT_EDIT_SCOPES,
+  ENROLLMENT_EDIT_SCOPE_LABELS,
   MemberRegistrationFormData,
   validateRegistrationFields,
 } from '../../services/enrollmentService';
@@ -44,6 +51,9 @@ interface MemberRegistrationFormProps {
   initialCategory?: MemberCategory;
   initialData?: Partial<MemberRegistrationFormData>;
   isResubmission?: boolean;
+  allowedEditScopes?: EnrollmentEditScope[];
+  candidateEditNote?: string;
+  submitLabel?: string;
 }
 
 const createEmptyFormData = (
@@ -89,9 +99,24 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
   initialCategory,
   initialData,
   isResubmission = false,
+  allowedEditScopes,
+  candidateEditNote,
+  submitLabel,
 }) => {
   const defaultCategory: MemberCategory =
-    initialCategory || initialData?.category || (mode === 'self_enrollment' ? 'aspirante' : 'embaixador');
+    initialCategory ||
+    initialData?.category ||
+    (mode === 'self_enrollment' ? 'aspirante' : 'embaixador');
+
+  const isScopedEdit = Array.isArray(allowedEditScopes) && allowedEditScopes.length > 0;
+  const activeScopes = isScopedEdit ? allowedEditScopes : ALL_ENROLLMENT_EDIT_SCOPES;
+  const canEditScope = (scope: EnrollmentEditScope) => activeScopes.includes(scope);
+
+  const canEditIdentificacao = canEditScope('identificacao');
+  const canEditContactos = canEditScope('contactos');
+  const canEditEncarregado = canEditScope('encarregado_emergencia');
+  const canEditCategoriaSaude = canEditScope('categoria_saude');
+  const canEditDocumentos = canEditScope('documentos');
 
   const [formData, setFormData] = useState<MemberRegistrationFormData>(() => {
     const empty = createEmptyFormData(defaultCategory, mode);
@@ -101,16 +126,18 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
       ...initialData,
       category: initialData.category || empty.category,
       gender: initialData.gender || empty.gender,
-      documentDeliveryMethod: initialData.documentDeliveryMethod || empty.documentDeliveryMethod,
+      documentDeliveryMethod:
+        initialData.documentDeliveryMethod || empty.documentDeliveryMethod,
     };
   });
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isProcessingAttachment, setIsProcessingAttachment] = useState<'bi' | 'photo' | null>(null);
+  const [isProcessingAttachment, setIsProcessingAttachment] = useState<
+    'bi' | 'photo' | null
+  >(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [previewDoc, setPreviewDoc] = useState<ViewingDocumentPayload | null>(null);
 
-  const showJoinedDateField = mode === 'secretary' && formData.category !== 'aspirante';
   const biValidity = evaluateIdentityCardValidity(formData.identityCardExpiryDate);
 
   const handleRegBirthDateChange = (dateVal: string) => {
@@ -180,12 +207,22 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
     e.preventDefault();
     setFormError(null);
 
-    const autoManualNumber = generateManualNumber(formData.identityCardNumber, formData.birthDate);
+    const autoManualNumber = generateManualNumber(
+      formData.identityCardNumber,
+      formData.birthDate
+    );
+
     const normalizedPayload: MemberRegistrationFormData = {
       ...formData,
-      manualNumber: mode === 'self_enrollment' ? autoManualNumber : formData.manualNumber,
-      unitOrTeam: mode === 'self_enrollment' ? '' : formData.unitOrTeam,
-      joinedDate: showJoinedDateField ? formData.joinedDate : '',
+      manualNumber:
+        mode === 'secretary'
+          ? formData.manualNumber || autoManualNumber
+          : autoManualNumber,
+      unitOrTeam: mode === 'secretary' ? formData.unitOrTeam : '',
+      joinedDate:
+        mode === 'secretary' && formData.category !== 'aspirante'
+          ? formData.joinedDate
+          : '',
       investitureDate:
         formData.category === 'embaixador' || formData.category === 'lider'
           ? formData.investitureDate
@@ -216,6 +253,9 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
     }
   };
 
+  const inputBaseClass =
+    'w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400 disabled:opacity-60 disabled:bg-slate-100 dark:disabled:bg-slate-900 disabled:cursor-not-allowed';
+
   return (
     <form onSubmit={handleFormSubmit} className="space-y-6">
       {isResubmission && (
@@ -230,6 +270,26 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         </div>
       )}
 
+      {isScopedEdit && (
+        <div className="p-3.5 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-lg text-xs text-indigo-950 dark:text-indigo-200 space-y-1.5">
+          <div className="font-bold flex items-center gap-1.5">
+            <Lock className="w-4 h-4 text-indigo-800 dark:text-indigo-400" />
+            <span>Edição Controlada pela Secretaria · Campos Autorizados</span>
+          </div>
+          <p>
+            Apenas as secções autorizadas pelo responsável pela análise podem ser alteradas agora:{' '}
+            <strong>
+              {activeScopes.map((s) => ENROLLMENT_EDIT_SCOPE_LABELS[s]).join(' · ')}
+            </strong>.
+          </p>
+          {candidateEditNote && (
+            <p className="pt-1 border-t border-indigo-200 dark:border-indigo-800">
+              <strong>Orientação da Secretaria:</strong> "{candidateEditNote}"
+            </p>
+          )}
+        </div>
+      )}
+
       {formError && (
         <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-lg text-xs flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
@@ -237,15 +297,24 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         </div>
       )}
 
-      {/* Secção 1: Identificação */}
+      {/* SECÇÃO 1: IDENTIFICAÇÃO CIVIL */}
       <div className="space-y-3">
-        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 border-b border-slate-100 dark:border-slate-800 pb-1">
-          1. Identificação Pessoal
-        </h4>
+        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+            Identificação Civil & Matrícula
+          </h4>
+          {isScopedEdit && !canEditIdentificacao && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+              <Lock className="w-3 h-3" />
+              Protegido pela Secretaria
+            </span>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           {mode === 'secretary' && (
             <div>
-              <div className="flex items-center justify-between mb-1">
+              <div className="flex items-center justify-between gap-1 mb-1">
                 <label className="block text-slate-700 dark:text-slate-200 font-semibold">
                   Nº de Matrícula <span className="text-rose-500">*</span>
                 </label>
@@ -257,8 +326,11 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                 type="text"
                 placeholder="Gerado automático (EBX-XXXMMAA)"
                 value={formData.manualNumber}
-                onChange={(e) => setFormData({ ...formData, manualNumber: e.target.value })}
-                className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded font-mono font-bold bg-slate-50 dark:bg-slate-800 text-blue-900 dark:text-white focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
+                onChange={(e) =>
+                  setFormData({ ...formData, manualNumber: e.target.value })
+                }
+                disabled={!canEditIdentificacao}
+                className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded font-mono font-bold bg-slate-50 dark:bg-slate-800 text-blue-900 dark:text-white focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400 disabled:opacity-60"
                 required
               />
             </div>
@@ -273,92 +345,106 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
               placeholder="Nome completo de registo civil"
               value={formData.fullName}
               onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
-              className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
+              disabled={!canEditIdentificacao}
+              className={inputBaseClass}
               required
             />
           </div>
 
-          <div className="sm:col-span-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-                Data de Nascimento <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="date"
-                value={formData.birthDate}
-                onChange={(e) => handleRegBirthDateChange(e.target.value)}
-                className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
-                required
-              />
-            </div>
+          <div>
+            <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+              Data de Nascimento <span className="text-rose-500">*</span>
+            </label>
+            <input
+              type="date"
+              value={formData.birthDate}
+              onChange={(e) => handleRegBirthDateChange(e.target.value)}
+              disabled={!canEditIdentificacao}
+              className={inputBaseClass}
+              required
+            />
+          </div>
 
-            <div>
-              <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-                Sexo <span className="text-rose-500">*</span>
-              </label>
-              <select
-                value={formData.gender}
-                onChange={(e) => setFormData({ ...formData, gender: e.target.value as 'M' | 'F' })}
-                className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
-                required
-              >
-                <option value="M">Masculino</option>
-                <option value="F">Feminino</option>
-              </select>
-            </div>
+          <div>
+            <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+              Género <span className="text-rose-500">*</span>
+            </label>
+            <select
+              value={formData.gender}
+              onChange={(e) =>
+                setFormData({ ...formData, gender: e.target.value as 'M' | 'F' })
+              }
+              disabled={!canEditIdentificacao}
+              className={inputBaseClass}
+              required
+            >
+              <option value="M">Masculino</option>
+              <option value="F">Feminino</option>
+            </select>
+          </div>
 
-            <div>
-              <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-                B.I. (Angola) <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                placeholder="007849312LA041"
-                value={formData.identityCardNumber}
-                onChange={(e) => handleRegBIChange(e.target.value)}
-                className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded font-mono uppercase bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
-                required
-              />
-            </div>
+          <div>
+            <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+              Bilhete de Identidade (B.I.) <span className="text-rose-500">*</span>
+            </label>
+            <input
+              type="text"
+              placeholder="007849312LA041"
+              value={formData.identityCardNumber}
+              onChange={(e) => handleRegBIChange(e.target.value)}
+              disabled={!canEditIdentificacao}
+              className={`${inputBaseClass} font-mono uppercase`}
+              required
+            />
+          </div>
 
-            <div>
-              <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-                Validade do B.I. <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="date"
-                value={formData.identityCardExpiryDate}
-                onChange={(e) =>
-                  setFormData({ ...formData, identityCardExpiryDate: e.target.value })
-                }
-                className={`w-full p-2 border rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400 ${
-                  biValidity.isExpired
-                    ? 'border-rose-400 dark:border-rose-700'
-                    : 'border-slate-200 dark:border-slate-700'
-                }`}
-                required
-              />
-              {biValidity.isExpired && (
-                <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-1 flex items-center gap-1">
-                  <AlertTriangle className="w-3 h-3 shrink-0" />
-                  <span>B.I. Expirado ({formatDateAO(formData.identityCardExpiryDate)})</span>
-                </p>
-              )}
-              {biValidity.isExpiringSoon && (
-                <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 mt-1">
-                  {biValidity.label}
-                </p>
-              )}
-            </div>
+          <div>
+            <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+              Validade do B.I. <span className="text-rose-500">*</span>
+            </label>
+            <input
+              type="date"
+              value={formData.identityCardExpiryDate}
+              onChange={(e) =>
+                setFormData({ ...formData, identityCardExpiryDate: e.target.value })
+              }
+              disabled={!canEditIdentificacao}
+              className={`w-full p-2 border rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400 disabled:opacity-60 disabled:bg-slate-100 dark:disabled:bg-slate-900 disabled:cursor-not-allowed ${
+                biValidity.isExpired
+                  ? 'border-rose-400 dark:border-rose-700'
+                  : 'border-slate-200 dark:border-slate-700'
+              }`}
+              required
+            />
+            {biValidity.isExpired && (
+              <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-1 flex items-center gap-1">
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span>B.I. Expirado ({formatDateAO(formData.identityCardExpiryDate)})</span>
+              </p>
+            )}
+            {biValidity.isExpiringSoon && (
+              <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 mt-1">
+                {biValidity.label}
+              </p>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Secção 2: Contactos e Localização */}
+      {/* SECÇÃO 2: CONTACTOS & RESIDÊNCIA */}
       <div className="space-y-3">
-        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 border-b border-slate-100 dark:border-slate-800 pb-1">
-          2. Contactos e Residência
-        </h4>
+        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+            Contactos & Residência
+          </h4>
+          {isScopedEdit && !canEditContactos && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+              <Lock className="w-3 h-3" />
+              Protegido pela Secretaria
+            </span>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
@@ -369,7 +455,8 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
               placeholder="+244 9XX XXX XXX"
               value={formData.phone}
               onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-              className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
+              disabled={!canEditContactos}
+              className={inputBaseClass}
               required
             />
           </div>
@@ -383,7 +470,8 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
               placeholder="exemplo@dominio.ao"
               value={formData.email}
               onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-              className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
+              disabled={!canEditContactos}
+              className={inputBaseClass}
               required
             />
           </div>
@@ -397,18 +485,28 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
               placeholder="Ex: Talatona, Benfica"
               value={formData.address}
               onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-              className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
+              disabled={!canEditContactos}
+              className={inputBaseClass}
               required
             />
           </div>
         </div>
       </div>
 
-      {/* Secção 3: Informação do Clube */}
+      {/* SECÇÃO 3: ENQUADRAMENTO INSTITUCIONAL */}
       <div className="space-y-3">
-        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 border-b border-slate-100 dark:border-slate-800 pb-1">
-          3. Enquadramento Institucional
-        </h4>
+        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+            Categoria & Enquadramento no Clube
+          </h4>
+          {isScopedEdit && !canEditCategoriaSaude && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+              <Lock className="w-3 h-3" />
+              Protegido pela Secretaria
+            </span>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
@@ -417,7 +515,8 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
             <select
               value={formData.category}
               onChange={(e) => handleCategoryChange(e.target.value as MemberCategory)}
-              className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+              disabled={!canEditCategoriaSaude}
+              className={inputBaseClass}
               required
             >
               <option value="embaixador">Embaixador</option>
@@ -435,7 +534,8 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                 <select
                   value={formData.unitOrTeam}
                   onChange={(e) => setFormData({ ...formData, unitOrTeam: e.target.value })}
-                  className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  disabled={!canEditCategoriaSaude}
+                  className={inputBaseClass}
                   required
                 >
                   <option value="">Selecione a equipa...</option>
@@ -451,14 +551,15 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                   placeholder="Nome da Equipa / Unidade (ex: Águias)"
                   value={formData.unitOrTeam}
                   onChange={(e) => setFormData({ ...formData, unitOrTeam: e.target.value })}
-                  className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  disabled={!canEditCategoriaSaude}
+                  className={inputBaseClass}
                   required
                 />
               )}
             </div>
           )}
 
-          {showJoinedDateField && (
+          {mode === 'secretary' && formData.category !== 'aspirante' && (
             <div>
               <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
                 Data de Admissão <span className="text-rose-500">*</span>
@@ -467,7 +568,8 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                 type="date"
                 value={formData.joinedDate}
                 onChange={(e) => setFormData({ ...formData, joinedDate: e.target.value })}
-                className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
+                disabled={!canEditCategoriaSaude}
+                className={inputBaseClass}
                 required
               />
             </div>
@@ -480,57 +582,75 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                   Data Oficial de Investidura ({formData.category === 'lider' ? 'Líder' : 'Embaixador'}){' '}
                   <span className="text-rose-500">*</span>
                 </label>
-                <span className="text-[10px] text-amber-800 dark:text-amber-300 font-medium">Exibida no Cartão Digital</span>
+                <span className="text-[10px] text-amber-800 dark:text-amber-300 font-medium">
+                  Exibida no Cartão Digital
+                </span>
               </div>
               <input
                 type="date"
                 value={formData.investitureDate}
-                onChange={(e) => setFormData({ ...formData, investitureDate: e.target.value })}
-                className="w-full p-2 border border-amber-300 dark:border-amber-700 rounded focus:ring-1 focus:ring-amber-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold"
+                onChange={(e) =>
+                  setFormData({ ...formData, investitureDate: e.target.value })
+                }
+                disabled={!canEditCategoriaSaude}
+                className="w-full p-2 border border-amber-300 dark:border-amber-700 rounded focus:ring-1 focus:ring-amber-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold disabled:opacity-60 disabled:bg-slate-100 dark:disabled:bg-slate-900 disabled:cursor-not-allowed"
                 required
               />
-              <p className="text-[10px] text-amber-700 dark:text-amber-400 mt-1">
-                Indique a data da cerimónia oficial em que o membro/líder foi investido com o lenço/insígnia oficial.
-              </p>
             </div>
           )}
 
           <div className="sm:col-span-3">
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-              Curso Profissional / Área Académica <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
+              Curso Profissional / Área Académica{' '}
+              <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
             </label>
             <input
               type="text"
               placeholder="Ex: Informática de Gestão, Enfermagem, Mecânica..."
               value={formData.professionalCourse}
-              onChange={(e) => setFormData({ ...formData, professionalCourse: e.target.value })}
-              className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
+              onChange={(e) =>
+                setFormData({ ...formData, professionalCourse: e.target.value })
+              }
+              disabled={!canEditCategoriaSaude}
+              className={inputBaseClass}
             />
           </div>
         </div>
       </div>
 
-      {/* Secção 4: Encarregado de Educação e Emergência */}
+      {/* SECÇÃO 4: ENCARREGADO DE EDUCAÇÃO */}
       <div className="space-y-3">
-        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 border-b border-slate-100 dark:border-slate-800 pb-1">
-          4. Encarregado de Educação e Emergência (Acesso Restrito)
-        </h4>
+        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+            Encarregado de Educação
+          </h4>
+          {isScopedEdit && !canEditEncarregado && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+              <Lock className="w-3 h-3" />
+              Protegido pela Secretaria
+            </span>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
               Nome do Encarregado{' '}
-              {mode === 'self_enrollment' ? (
-                <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
-              ) : (
+              {mode === 'secretary' ? (
                 <span className="text-rose-500">*</span>
+              ) : (
+                <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
               )}
             </label>
             <input
               type="text"
               placeholder="Nome do Pai/Mãe/Tutor"
               value={formData.guardianName}
-              onChange={(e) => setFormData({ ...formData, guardianName: e.target.value })}
-              className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
+              onChange={(e) =>
+                setFormData({ ...formData, guardianName: e.target.value })
+              }
+              disabled={!canEditEncarregado}
+              className={inputBaseClass}
               required={mode === 'secretary'}
             />
           </div>
@@ -538,311 +658,376 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
               Telefone do Encarregado{' '}
-              {mode === 'self_enrollment' ? (
-                <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
-              ) : (
+              {mode === 'secretary' ? (
                 <span className="text-rose-500">*</span>
+              ) : (
+                <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
               )}
             </label>
             <input
               type="tel"
               placeholder="+244 9XX XXX XXX"
               value={formData.guardianPhone}
-              onChange={(e) => setFormData({ ...formData, guardianPhone: e.target.value })}
-              className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
+              onChange={(e) =>
+                setFormData({ ...formData, guardianPhone: e.target.value })
+              }
+              disabled={!canEditEncarregado}
+              className={inputBaseClass}
               required={mode === 'secretary'}
             />
           </div>
+        </div>
+      </div>
 
+      {/* SECÇÃO 5: SAÚDE & ALERGIAS */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+            Saúde & Cuidados Médicos
+          </h4>
+          {isScopedEdit && !canEditCategoriaSaude && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+              <Lock className="w-3 h-3" />
+              Protegido pela Secretaria
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-              Grupo Sanguíneo <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
+              Grupo Sanguíneo{' '}
+              <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
             </label>
             <select
               value={formData.bloodType}
               onChange={(e) => setFormData({ ...formData, bloodType: e.target.value })}
-              className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
+              disabled={!canEditCategoriaSaude}
+              className={inputBaseClass}
             >
               <option value="">Não informado (Opcional)</option>
-              <option value="O+">O+</option>
-              <option value="O-">O-</option>
-              <option value="A+">A+</option>
-              <option value="A-">A-</option>
-              <option value="B+">B+</option>
-              <option value="B-">B-</option>
-              <option value="AB+">AB+</option>
-              <option value="AB-">AB-</option>
+              {['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-'].map((bt) => (
+                <option key={bt} value={bt}>
+                  {bt}
+                </option>
+              ))}
             </select>
           </div>
 
-          <div className="sm:col-span-3">
+          <div className="sm:col-span-2">
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-              Alergias ou Cuidados Médicos <span className="text-rose-500">*</span>
+              Alergias / Cuidados Médicos <span className="text-rose-500">*</span>
             </label>
             <input
               type="text"
               placeholder="Ex: Nenhuma alergia conhecida, ou indicar alergias/cuidados médicos"
               value={formData.allergiesOrMedicalNotes}
-              onChange={(e) => setFormData({ ...formData, allergiesOrMedicalNotes: e.target.value })}
-              className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
+              onChange={(e) =>
+                setFormData({ ...formData, allergiesOrMedicalNotes: e.target.value })
+              }
+              disabled={!canEditCategoriaSaude}
+              className={inputBaseClass}
               required
             />
           </div>
         </div>
       </div>
 
-      {/* Secção 5: Entrega / Anexo de Documentos (B.I. e Fotografia) */}
+      {/* SECÇÃO 6: DOCUMENTAÇÃO ANEXADA */}
       <div className="space-y-3">
-        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 border-b border-slate-100 dark:border-slate-800 pb-1">
-          {mode === 'self_enrollment'
-            ? '5. Documentação Obrigatória (B.I. e Fotografia)'
-            : '5. Documentação do Membro (B.I. e Fotografia - Opcional)'}
-        </h4>
-
-        <div className="space-y-3 text-xs">
-          {mode === 'self_enrollment' && (
-            <div>
-              <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-                Como pretende entregar o B.I. e a Fotografia? <span className="text-rose-500">*</span>
-              </label>
-              <select
-                value={formData.documentDeliveryMethod || ''}
-                onChange={(e) => {
-                  const nextMethod = e.target.value as EnrollmentDocumentDeliveryMethod | '';
-                  setAttachmentError(null);
-                  setFormData((prev) => ({
-                    ...prev,
-                    documentDeliveryMethod: nextMethod,
-                    ...(nextMethod !== 'anexar_digital'
-                      ? {
-                          biDocumentFileName: '',
-                          biDocumentBase64: '',
-                          photoDocumentFileName: '',
-                          photoDocumentBase64: '',
-                        }
-                      : {}),
-                  }));
-                }}
-                className="w-full p-2.5 border border-slate-200 dark:border-slate-700 rounded-lg focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400 bg-white dark:bg-slate-800 font-medium text-slate-800 dark:text-white"
-                required
-              >
-                <option value="">Selecione uma opção de entrega...</option>
-                <option value="anexar_digital">Vou anexar os documentos agora (PDF, Imagem ou Documento)</option>
-                <option value="presencial">Entregarei de forma presencial na Secretaria do Clube</option>
-              </select>
-            </div>
+        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+            Documentação (B.I. e Fotografia)
+          </h4>
+          {isScopedEdit && !canEditDocumentos && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+              <Lock className="w-3 h-3" />
+              Protegido pela Secretaria
+            </span>
           )}
+        </div>
 
-          {(mode === 'secretary' || formData.documentDeliveryMethod === 'anexar_digital') && (
-            <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/50 dark:bg-slate-800/80 space-y-3">
-              <div className="flex items-start gap-2 text-blue-950 dark:text-blue-200">
-                <Paperclip className="w-4 h-4 shrink-0 mt-0.5 text-blue-800 dark:text-blue-400" />
-                <p className="text-[11px] leading-relaxed">
-                  {mode === 'self_enrollment' ? (
-                    <>
-                      <strong>Anexar Documentos (B.I. e Fotografia):</strong> Pode enviar um{' '}
-                      <strong>PDF ou outro documento</strong> único com o B.I. e a Fotografia juntos, ou anexar o B.I. e a
-                      Fotografia em ficheiros separados (PDF, JPG, PNG, Word/DOCX, etc.).
-                    </>
-                  ) : (
-                    <>
-                      <strong>Anexar Documentos na Ficha (Opcional):</strong> Pode anexar já o Bilhete de Identidade e/ou
-                      Fotografia do membro, ou anexar posteriormente diretamente na ficha cadastral.
-                    </>
-                  )}
-                </p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="sm:col-span-3 space-y-3">
+            {mode === 'self_enrollment' && (
+              <div>
+                <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                  Forma de Entrega dos Documentos <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  value={formData.documentDeliveryMethod || ''}
+                  onChange={(e) => {
+                    const nextMethod = e.target.value as
+                      | EnrollmentDocumentDeliveryMethod
+                      | '';
+                    setAttachmentError(null);
+                    setFormData((prev) => ({
+                      ...prev,
+                      documentDeliveryMethod: nextMethod,
+                      ...(nextMethod !== 'anexar_digital'
+                        ? {
+                            biDocumentFileName: '',
+                            biDocumentBase64: '',
+                            photoDocumentFileName: '',
+                            photoDocumentBase64: '',
+                          }
+                        : {}),
+                    }));
+                  }}
+                  disabled={!canEditDocumentos}
+                  className="w-full p-2.5 border border-slate-200 dark:border-slate-700 rounded-lg focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400 bg-white dark:bg-slate-800 font-medium text-slate-800 dark:text-white disabled:opacity-60 disabled:bg-slate-100 dark:disabled:bg-slate-900 disabled:cursor-not-allowed"
+                  required
+                >
+                  <option value="">Selecione uma opção de entrega...</option>
+                  <option value="anexar_digital">
+                    Vou anexar os documentos agora (PDF, Imagem ou Documento)
+                  </option>
+                  <option value="presencial">
+                    Entregarei de forma presencial na Secretaria do Clube
+                  </option>
+                </select>
               </div>
+            )}
 
-              {attachmentError && (
-                <div className="p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-lg text-[11px] flex items-center gap-2">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                  <span>{attachmentError}</span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Anexo 1: B.I. ou Documento Único */}
-                <div className="p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 space-y-2">
-                  <label className="block font-semibold text-slate-800 dark:text-slate-200 text-[11px]">
+            {(mode === 'secretary' ||
+              formData.documentDeliveryMethod === 'anexar_digital') && (
+              <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/50 dark:bg-slate-800/80 space-y-3">
+                <div className="flex items-start gap-2 text-blue-950 dark:text-blue-200">
+                  <Paperclip className="w-4 h-4 shrink-0 mt-0.5 text-blue-800 dark:text-blue-400" />
+                  <p className="text-[11px] leading-relaxed">
                     {mode === 'self_enrollment' ? (
                       <>
-                        Anexo do B.I. ou PDF Único (B.I. + Fotografia) <span className="text-rose-500">*</span>
+                        <strong>Anexar Documentos (B.I. e Fotografia):</strong> Pode enviar um{' '}
+                        <strong>PDF ou outro documento</strong> único com o B.I. e a Fotografia juntos, ou anexar o B.I. e a Fotografia em ficheiros separados (PDF, JPG, PNG, Word/DOCX, etc.).
                       </>
                     ) : (
                       <>
-                        Bilhete de Identidade / Documento{' '}
-                        <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
+                        <strong>Anexar Documentos na Ficha (Opcional):</strong> Pode anexar já o Bilhete de Identidade e/ou Fotografia do membro, ou anexar posteriormente diretamente na ficha cadastral.
                       </>
                     )}
-                  </label>
-                  {formData.biDocumentBase64 ? (
-                    <div className="flex items-center justify-between gap-1.5 p-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded text-[11px] text-emerald-900 dark:text-emerald-200">
-                      <span className="flex items-center gap-1.5 truncate font-medium min-w-0">
-                        <FileText className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
-                        <span className="truncate">{formData.biDocumentFileName}</span>
-                      </span>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPreviewDoc({
-                              title: 'Documento de Identificação (B.I.)',
-                              fileName: formData.biDocumentFileName || 'documento-bi',
-                              base64: formData.biDocumentBase64 || '',
-                            })
-                          }
-                          className="p-1 text-blue-800 hover:text-blue-950 dark:text-blue-300 dark:hover:text-blue-100"
-                          title="Visualizar ficheiro"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadDocumentFile(
-                              formData.biDocumentBase64 || '',
-                              formData.biDocumentFileName || 'documento-bi'
-                            )
-                          }
-                          className="p-1 text-slate-700 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
-                          title="Baixar ficheiro"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setFormData((prev) => ({
-                              ...prev,
-                              biDocumentFileName: '',
-                              biDocumentBase64: '',
-                            }))
-                          }
-                          className="p-1 text-rose-600 hover:text-rose-800 dark:text-rose-400 dark:hover:text-rose-300"
-                          title="Remover ficheiro"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <label className="flex flex-col items-center justify-center p-3 border border-dashed border-slate-300 dark:border-slate-600 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700/50 cursor-pointer text-center gap-1">
-                      {isProcessingAttachment === 'bi' ? (
-                        <Loader2 className="w-4 h-4 animate-spin text-blue-800 dark:text-blue-400" />
-                      ) : (
-                        <Upload className="w-4 h-4 text-blue-800 dark:text-blue-400" />
-                      )}
-                      <span className="text-[11px] font-semibold text-blue-900 dark:text-blue-300">
-                        {isProcessingAttachment === 'bi'
-                          ? 'A processar ficheiro...'
-                          : 'Selecionar PDF, Documento ou Imagem'}
-                      </span>
-                      <span className="text-[10px] text-slate-500 dark:text-slate-400">PDF, JPG, PNG, DOC/DOCX</span>
-                      <input
-                        type="file"
-                        accept=".pdf,image/*,.doc,.docx,.odt,.rtf,.txt"
-                        onChange={(e) => handleAttachmentUpload('bi', e)}
-                        className="hidden"
-                      />
-                    </label>
-                  )}
+                  </p>
                 </div>
 
-                {/* Anexo 2: Fotografia */}
-                <div className="p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 space-y-2">
-                  <label className="block font-semibold text-slate-800 dark:text-slate-200 text-[11px]">
-                    Anexo da Fotografia{' '}
-                    <span className="text-slate-400 dark:text-slate-500 font-normal">
-                      {mode === 'self_enrollment' ? '(separada ou adicional)' : '(Opcional)'}
-                    </span>
-                  </label>
-                  {formData.photoDocumentBase64 ? (
-                    <div className="flex items-center justify-between gap-1.5 p-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded text-[11px] text-emerald-900 dark:text-emerald-200">
-                      <span className="flex items-center gap-1.5 truncate font-medium min-w-0">
-                        {formData.photoDocumentBase64.startsWith('data:image/') ? (
-                          <img
-                            src={formData.photoDocumentBase64}
-                            alt="Fotografia"
-                            className="w-6 h-6 rounded object-cover border border-emerald-300 dark:border-emerald-700 shrink-0"
-                          />
-                        ) : (
-                          <ImageIcon className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
-                        )}
-                        <span className="truncate">{formData.photoDocumentFileName}</span>
-                      </span>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPreviewDoc({
-                              title: 'Fotografia Anexada',
-                              fileName: formData.photoDocumentFileName || 'fotografia',
-                              base64: formData.photoDocumentBase64 || '',
-                            })
-                          }
-                          className="p-1 text-blue-800 hover:text-blue-950 dark:text-blue-300 dark:hover:text-blue-100"
-                          title="Visualizar fotografia"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadDocumentFile(
-                              formData.photoDocumentBase64 || '',
-                              formData.photoDocumentFileName || 'fotografia'
-                            )
-                          }
-                          className="p-1 text-slate-700 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
-                          title="Baixar fotografia"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setFormData((prev) => ({
-                              ...prev,
-                              photoDocumentFileName: '',
-                              photoDocumentBase64: '',
-                            }))
-                          }
-                          className="p-1 text-rose-600 hover:text-rose-800 dark:text-rose-400 dark:hover:text-rose-300"
-                          title="Remover fotografia"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <label className="flex flex-col items-center justify-center p-3 border border-dashed border-slate-300 dark:border-slate-600 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700/50 cursor-pointer text-center gap-1">
-                      {isProcessingAttachment === 'photo' ? (
-                        <Loader2 className="w-4 h-4 animate-spin text-blue-800 dark:text-blue-400" />
+                {attachmentError && (
+                  <div className="p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-lg text-[11px] flex items-center gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                    <span>{attachmentError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Anexo 1: B.I. */}
+                  <div className="p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 space-y-2">
+                    <label className="block font-semibold text-slate-800 dark:text-slate-200 text-[11px]">
+                      {mode === 'self_enrollment' ? (
+                        <>
+                          Anexo do B.I. ou PDF Único (B.I. + Fotografia){' '}
+                          <span className="text-rose-500">*</span>
+                        </>
                       ) : (
-                        <ImageIcon className="w-4 h-4 text-blue-800 dark:text-blue-400" />
+                        <>
+                          Bilhete de Identidade / Documento{' '}
+                          <span className="text-slate-400 dark:text-slate-500 font-normal">
+                            (Opcional)
+                          </span>
+                        </>
                       )}
-                      <span className="text-[11px] font-semibold text-blue-900 dark:text-blue-300">
-                        {isProcessingAttachment === 'photo'
-                          ? 'A processar fotografia...'
-                          : 'Anexar Fotografia (Imagem ou PDF)'}
-                      </span>
-                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                        {mode === 'self_enrollment'
-                          ? 'Opcional se já incluída no documento ao lado'
-                          : 'Opcional — exibe também no Cartão Digital'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*,.pdf,.doc,.docx,.odt,.rtf,.txt"
-                        onChange={(e) => handleAttachmentUpload('photo', e)}
-                        className="hidden"
-                      />
                     </label>
-                  )}
+                    {formData.biDocumentBase64 ? (
+                      <div className="flex items-center justify-between gap-1.5 p-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded text-[11px] text-emerald-900 dark:text-emerald-200">
+                        <span className="flex items-center gap-1.5 truncate font-medium min-w-0">
+                          <FileText className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                          <span className="truncate">{formData.biDocumentFileName}</span>
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewDoc({
+                                title: 'Documento de Identificação (B.I.)',
+                                fileName: formData.biDocumentFileName || 'documento-bi',
+                                base64: formData.biDocumentBase64 || '',
+                              })
+                            }
+                            className="p-1 text-blue-800 hover:text-blue-950 dark:text-blue-300 dark:hover:text-blue-100"
+                            title="Visualizar ficheiro"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadDocumentFile(
+                                formData.biDocumentBase64 || '',
+                                formData.biDocumentFileName || 'documento-bi'
+                              )
+                            }
+                            className="p-1 text-slate-700 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+                            title="Baixar ficheiro"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                          {canEditDocumentos && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  biDocumentFileName: '',
+                                  biDocumentBase64: '',
+                                }))
+                              }
+                              className="p-1 text-rose-600 hover:text-rose-800 dark:text-rose-400 dark:hover:text-rose-300"
+                              title="Remover ficheiro"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <label
+                        className={`flex flex-col items-center justify-center p-3 border border-dashed border-slate-300 dark:border-slate-600 rounded-lg text-center gap-1 ${
+                          canEditDocumentos
+                            ? 'hover:bg-slate-50 dark:hover:bg-slate-700/50 cursor-pointer'
+                            : 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-900'
+                        }`}
+                      >
+                        {isProcessingAttachment === 'bi' ? (
+                          <Loader2 className="w-4 h-4 animate-spin text-blue-800 dark:text-blue-400" />
+                        ) : (
+                          <Upload className="w-4 h-4 text-blue-800 dark:text-blue-400" />
+                        )}
+                        <span className="text-[11px] font-semibold text-blue-900 dark:text-blue-300">
+                          {isProcessingAttachment === 'bi'
+                            ? 'A processar ficheiro...'
+                            : canEditDocumentos
+                            ? 'Selecionar PDF, Documento ou Imagem'
+                            : 'Anexo protegido pela Secretaria'}
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          PDF, JPG, PNG, DOC/DOCX
+                        </span>
+                        <input
+                          type="file"
+                          accept=".pdf,image/*,.doc,.docx,.odt,.rtf,.txt"
+                          onChange={(e) => handleAttachmentUpload('bi', e)}
+                          disabled={!canEditDocumentos}
+                          className="hidden"
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  {/* Anexo 2: Fotografia */}
+                  <div className="p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 space-y-2">
+                    <label className="block font-semibold text-slate-800 dark:text-slate-200 text-[11px]">
+                      Anexo da Fotografia{' '}
+                      <span className="text-slate-400 dark:text-slate-500 font-normal">
+                        {mode === 'self_enrollment'
+                          ? '(separada ou adicional)'
+                          : '(Opcional)'}
+                      </span>
+                    </label>
+                    {formData.photoDocumentBase64 ? (
+                      <div className="flex items-center justify-between gap-1.5 p-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded text-[11px] text-emerald-900 dark:text-emerald-200">
+                        <span className="flex items-center gap-1.5 truncate font-medium min-w-0">
+                          {formData.photoDocumentBase64.startsWith('data:image/') ? (
+                            <img
+                              src={formData.photoDocumentBase64}
+                              alt="Fotografia"
+                              className="w-6 h-6 rounded object-cover border border-emerald-300 dark:border-emerald-700 shrink-0"
+                            />
+                          ) : (
+                            <ImageIcon className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                          )}
+                          <span className="truncate">{formData.photoDocumentFileName}</span>
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewDoc({
+                                title: 'Fotografia Anexada',
+                                fileName: formData.photoDocumentFileName || 'fotografia',
+                                base64: formData.photoDocumentBase64 || '',
+                              })
+                            }
+                            className="p-1 text-blue-800 hover:text-blue-950 dark:text-blue-300 dark:hover:text-blue-100"
+                            title="Visualizar fotografia"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadDocumentFile(
+                                formData.photoDocumentBase64 || '',
+                                formData.photoDocumentFileName || 'fotografia'
+                              )
+                            }
+                            className="p-1 text-slate-700 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+                            title="Baixar fotografia"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                          {canEditDocumentos && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  photoDocumentFileName: '',
+                                  photoDocumentBase64: '',
+                                }))
+                              }
+                              className="p-1 text-rose-600 hover:text-rose-800 dark:text-rose-400 dark:hover:text-rose-300"
+                              title="Remover fotografia"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <label
+                        className={`flex flex-col items-center justify-center p-3 border border-dashed border-slate-300 dark:border-slate-600 rounded-lg text-center gap-1 ${
+                          canEditDocumentos
+                            ? 'hover:bg-slate-50 dark:hover:bg-slate-700/50 cursor-pointer'
+                            : 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-900'
+                        }`}
+                      >
+                        {isProcessingAttachment === 'photo' ? (
+                          <Loader2 className="w-4 h-4 animate-spin text-blue-800 dark:text-blue-400" />
+                        ) : (
+                          <ImageIcon className="w-4 h-4 text-blue-800 dark:text-blue-400" />
+                        )}
+                        <span className="text-[11px] font-semibold text-blue-900 dark:text-blue-300">
+                          {isProcessingAttachment === 'photo'
+                            ? 'A processar fotografia...'
+                            : canEditDocumentos
+                            ? 'Anexar Fotografia (Imagem ou PDF)'
+                            : 'Fotografia protegida pela Secretaria'}
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {mode === 'self_enrollment'
+                            ? 'Opcional se já incluída no documento ao lado'
+                            : 'Opcional — exibe também no Cartão Digital'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*,.pdf,.doc,.docx,.odt,.rtf,.txt"
+                          onChange={(e) => handleAttachmentUpload('photo', e)}
+                          disabled={!canEditDocumentos}
+                          className="hidden"
+                        />
+                      </label>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
 
@@ -868,6 +1053,8 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
             ? mode === 'self_enrollment'
               ? 'A submeter inscrição...'
               : 'A registar...'
+            : submitLabel
+            ? submitLabel
             : mode === 'self_enrollment'
             ? 'Submeter Solicitação de Inscrição'
             : 'Concluir Registo Oficial'}

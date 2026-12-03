@@ -6,6 +6,7 @@ import {
   Filter,
   Eye,
   Edit2,
+  Edit3,
   Archive,
   RefreshCw,
   CheckCircle,
@@ -52,6 +53,8 @@ import {
   MemberEnrollmentRequest,
   EnrollmentDocumentRequestMode,
   EnrollmentRequestedDocItem,
+  EnrollmentEditScope,
+  MemberReconfirmationReviewRequest,
   MemberPortalRequest,
 } from '../../types';
 import {
@@ -92,6 +95,8 @@ import {
   getLocalCurrentTimeString,
   ENROLLMENT_DOC_ITEM_LABELS,
   ENROLLMENT_DOC_REQUEST_MODE_LABELS,
+  ALL_ENROLLMENT_EDIT_SCOPES,
+  ENROLLMENT_EDIT_SCOPE_LABELS,
   formatRequestedDocumentsSummary,
 } from '../../services/enrollmentService';
 import {
@@ -150,6 +155,9 @@ export const MembersModule: React.FC = () => {
     requestEnrollmentDocuments,
     confirmEnrollmentDocumentsDelivered,
     cancelEnrollmentDocumentRequest,
+    toggleEnrollmentCandidateEdit,
+    approveMemberReconfirmationRequest,
+    rejectMemberReconfirmationRequest,
     reopenEnrollments,
     closeEnrollmentsImmediately,
     approvePendingMemberAccount,
@@ -167,6 +175,8 @@ export const MembersModule: React.FC = () => {
   const canEdit = can('members', 'EDIT') || isSecretary || isAdmin || isDirector || isAssociateDirector;
   const canEditCategory = isAdmin || isSecretary || isDirector || isAssociateDirector;
   const canApproveEnrollments = can('members', 'APPROVE_ENROLLMENT');
+  const canReviewReconfirmations =
+    isSecretary || isAdmin || canApproveEnrollments || can('members', 'EDIT');
   const canApproveMemberAccounts = hasApproveMemberAccountPermission(
     currentUser.role,
     state.settings.permissionsMatrix
@@ -276,6 +286,13 @@ export const MembersModule: React.FC = () => {
   const [docRequestItems, setDocRequestItems] = useState<EnrollmentRequestedDocItem[]>(['bi', 'foto']);
   const [docRequestMode, setDocRequestMode] = useState<EnrollmentDocumentRequestMode>('ambos');
   const [docRequestNote, setDocRequestNote] = useState('');
+  const [isCandidateEditPanelOpen, setIsCandidateEditPanelOpen] = useState(false);
+  const [candidateEditScopes, setCandidateEditScopes] = useState<EnrollmentEditScope[]>(ALL_ENROLLMENT_EDIT_SCOPES);
+  const [candidateEditNote, setCandidateEditNote] = useState('');
+  const [inspectingReconfReview, setInspectingReconfReview] = useState<MemberReconfirmationReviewRequest | null>(null);
+  const [rejectingReconfReview, setRejectingReconfReview] = useState<MemberReconfirmationReviewRequest | null>(null);
+  const [rejectReconfReviewReason, setRejectReconfReviewReason] = useState('');
+  const [reconfReviewFilter, setReconfReviewFilter] = useState<'pendente' | 'validado' | 'rejeitado' | 'todos'>('pendente');
   const [viewingDocument, setViewingDocument] = useState<ViewingDocumentPayload | null>(null);
   const [isProcessingEditDoc, setIsProcessingEditDoc] = useState<'bi' | 'photo' | null>(null);
   const [approvingEnrollment, setApprovingEnrollment] = useState<MemberEnrollmentRequest | null>(null);
@@ -729,6 +746,21 @@ export const MembersModule: React.FC = () => {
     return activeEnrollmentQueue.filter((r) => r.status === enrollmentFilter);
   }, [activeEnrollmentQueue, enrollmentFilter]);
 
+  const sortedReconfReviewRequests = useMemo(() => {
+    return [...(state.reconfirmationRequests || [])].sort((a, b) =>
+      (b.submittedAt || '').localeCompare(a.submittedAt || '')
+    );
+  }, [state.reconfirmationRequests]);
+
+  const pendingReconfReviewCount = useMemo(() => {
+    return sortedReconfReviewRequests.filter((r) => r.status === 'pendente').length;
+  }, [sortedReconfReviewRequests]);
+
+  const filteredReconfReviewRequests = useMemo(() => {
+    if (reconfReviewFilter === 'todos') return sortedReconfReviewRequests;
+    return sortedReconfReviewRequests.filter((r) => r.status === reconfReviewFilter);
+  }, [sortedReconfReviewRequests, reconfReviewFilter]);
+
   // Submissão do Registo pela Secretaria (Mesmo formulário oficial da inscrição)
   const handleSecretaryRegisterSubmit = (formData: MemberRegistrationFormData) => {
     const fieldCheck = validateRegistrationFields(formData, 'secretary');
@@ -828,6 +860,13 @@ export const MembersModule: React.FC = () => {
     );
     setDocRequestMode(target.documentRequestMode || 'ambos');
     setDocRequestNote(target.documentRequestNote || '');
+    setIsCandidateEditPanelOpen(Boolean(target.allowCandidateEdit));
+    setCandidateEditScopes(
+      target.candidateEditAllowedScopes && target.candidateEditAllowedScopes.length > 0
+        ? target.candidateEditAllowedScopes
+        : ALL_ENROLLMENT_EDIT_SCOPES
+    );
+    setCandidateEditNote(target.candidateEditNote || '');
   };
 
   const handleInspectEnrollment = (req: MemberEnrollmentRequest) => {
@@ -1316,6 +1355,14 @@ export const MembersModule: React.FC = () => {
           {pendingEnrollmentsCount > 0 && (
             <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-emerald-600 text-white animate-pulse">
               {pendingEnrollmentsCount}
+            </span>
+          )}
+          {pendingReconfReviewCount > 0 && (
+            <span
+              className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-indigo-600 text-white"
+              title="Reconfirmações com alteração de dados aguardando análise da Secretaria"
+            >
+              {pendingReconfReviewCount} reconf.
             </span>
           )}
           {pendingMemberAccounts.length > 0 && (
@@ -2501,6 +2548,155 @@ export const MembersModule: React.FC = () => {
               </div>
             )}
           </div>
+
+          {/* Reconfirmações com Alteração de Dados (Análise da Secretaria) */}
+          {sortedReconfReviewRequests.length > 0 && (
+            <div className="bg-white rounded-xl border border-indigo-200 shadow-xs overflow-hidden w-full max-w-full min-w-0">
+              <div className="p-4 border-b border-indigo-100 bg-indigo-50/50 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-indigo-950 flex items-center gap-2">
+                    <RefreshCw className="w-4 h-4 text-indigo-800 shrink-0" />
+                    <span>Reconfirmações com Alteração de Dados (Análise da Secretaria)</span>
+                    {pendingReconfReviewCount > 0 && (
+                      <span className="px-2 py-0.5 text-[10px] font-black rounded-full bg-indigo-700 text-white">
+                        {pendingReconfReviewCount} pendente(s)
+                      </span>
+                    )}
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Sempre que um membro altera dados ou documentos na reconfirmação, a Secretaria analisa as mudanças antes da atualização definitiva.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {(
+                    [
+                      { key: 'pendente', label: 'Pendentes', count: pendingReconfReviewCount },
+                      { key: 'validado', label: 'Validadas', count: sortedReconfReviewRequests.filter((r) => r.status === 'validado').length },
+                      { key: 'rejeitado', label: 'Rejeitadas', count: sortedReconfReviewRequests.filter((r) => r.status === 'rejeitado').length },
+                      { key: 'todos', label: 'Todas', count: sortedReconfReviewRequests.length },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setReconfReviewFilter(tab.key)}
+                      className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors ${
+                        reconfReviewFilter === tab.key
+                          ? 'bg-indigo-900 text-white border-indigo-900'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {tab.label} ({tab.count})
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredReconfReviewRequests.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  Não existem pedidos de reconfirmação com alteração neste filtro.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {filteredReconfReviewRequests.map((rev) => (
+                    <div key={rev.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors text-xs">
+                      <div className="space-y-1.5 flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-indigo-900">{rev.id}</span>
+                          <span className="font-bold text-slate-900">{rev.memberName}</span>
+                          <span className="font-mono text-[11px] text-slate-500">({rev.memberManualNumber})</span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              rev.status === 'pendente'
+                                ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                : rev.status === 'validado'
+                                ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                                : 'bg-rose-50 text-rose-900 border-rose-200'
+                            }`}
+                          >
+                            {rev.status === 'pendente'
+                              ? 'Aguarda Análise'
+                              : rev.status === 'validado'
+                              ? 'Validado pela Secretaria'
+                              : 'Rejeitado pela Secretaria'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Submetido em <strong>{formatDateTimeAO(rev.submittedAt)}</strong> ·{' '}
+                          <strong>{rev.changedFields.length}</strong> campo(s) alterado(s)
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {rev.changedFields.slice(0, 4).map((ch) => (
+                            <span
+                              key={ch.field}
+                              className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px]"
+                            >
+                              <strong>{ch.label}:</strong> {ch.beforeValue} → <strong>{ch.afterValue}</strong>
+                            </span>
+                          ))}
+                          {rev.changedFields.length > 4 && (
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                              +{rev.changedFields.length - 4} mais
+                            </span>
+                          )}
+                        </div>
+                        {rev.status !== 'pendente' && rev.decisionReason && (
+                          <div className="text-[11px] text-slate-600">
+                            <strong>Observação / Motivo:</strong> {rev.decisionReason}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setInspectingReconfReview(rev)}
+                          className="px-3 py-1.5 text-[11px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Analisar Alterações</span>
+                        </button>
+                        {rev.status === 'pendente' && canReviewReconfirmations && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = approveMemberReconfirmationRequest(rev.id);
+                                if (res.success) {
+                                  showFeedback(
+                                    'success',
+                                    `Alterações da reconfirmação de ${rev.memberName} validadas e aplicadas com sucesso.`
+                                  );
+                                } else {
+                                  showFeedback('error', res.error || 'Erro ao validar alterações.');
+                                }
+                              }}
+                              className="px-3 py-1.5 text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <CheckCircle className="w-3.5 h-3.5" />
+                              <span>Validar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectingReconfReview(rev);
+                                setRejectReconfReviewReason('');
+                              }}
+                              className="px-3 py-1.5 text-[11px] font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Rejeitar</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -3374,22 +3570,44 @@ export const MembersModule: React.FC = () => {
                     className="w-full p-2.5 border border-blue-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 text-xs"
                   />
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsDocRequestPanelOpen((prev) => !prev)}
-                      className="px-3 py-1.5 text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Paperclip className="w-3.5 h-3.5" />
-                      <span>
-                        {liveViewingEnrollment.documentRequestStatus
-                          ? isDocRequestPanelOpen
-                            ? 'Ocultar Pedido de Documentos'
-                            : 'Gerir Pedido de Documentos'
-                          : isDocRequestPanelOpen
-                          ? 'Cancelar Abertura'
-                          : 'Solicitar Entrega de Documentos'}
-                      </span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsDocRequestPanelOpen((prev) => !prev)}
+                        className="px-3 py-1.5 text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Paperclip className="w-3.5 h-3.5" />
+                        <span>
+                          {liveViewingEnrollment.documentRequestStatus
+                            ? isDocRequestPanelOpen
+                              ? 'Ocultar Pedido de Documentos'
+                              : 'Gerir Pedido de Documentos'
+                            : isDocRequestPanelOpen
+                            ? 'Fechar Documentos'
+                            : 'Solicitar Entrega de Documentos'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsCandidateEditPanelOpen((prev) => !prev)}
+                        className={`px-3 py-1.5 text-xs font-bold border rounded inline-flex items-center gap-1.5 cursor-pointer ${
+                          liveViewingEnrollment.allowCandidateEdit
+                            ? 'bg-indigo-900 text-white border-indigo-900 hover:bg-indigo-800'
+                            : 'bg-indigo-100 text-indigo-950 border-indigo-300 hover:bg-indigo-200'
+                        }`}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>
+                          {liveViewingEnrollment.allowCandidateEdit
+                            ? isCandidateEditPanelOpen
+                              ? 'Ocultar Permissão de Edição'
+                              : 'Edição Autorizada Ativa'
+                            : isCandidateEditPanelOpen
+                            ? 'Fechar Permissão de Edição'
+                            : 'Permitir Alteração pelo Candidato'}
+                        </span>
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
@@ -3407,6 +3625,132 @@ export const MembersModule: React.FC = () => {
                     </button>
                   </div>
                 </div>
+
+                {liveViewingEnrollment.candidateEditedAt && (
+                  <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[11px] text-emerald-950 dark:text-emerald-200 flex items-center gap-2">
+                    <CheckCircle className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <span>
+                      <strong>Dados atualizados pelo candidato:</strong> O candidato submeteu alterações autorizadas em{' '}
+                      <strong>{formatDateTimeAO(liveViewingEnrollment.candidateEditedAt)}</strong>. Reveja os dados acima antes da decisão final.
+                    </span>
+                  </div>
+                )}
+
+                {(isCandidateEditPanelOpen || Boolean(liveViewingEnrollment.allowCandidateEdit)) && (
+                  <div className="p-3.5 bg-indigo-50/75 dark:bg-indigo-950/25 border border-indigo-300 dark:border-indigo-800 rounded-xl space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
+                        <Edit3 className="w-3.5 h-3.5 text-indigo-700 dark:text-indigo-400" />
+                        <span>Autorizar Alteração de Dados pelo Candidato</span>
+                      </div>
+                      {liveViewingEnrollment.allowCandidateEdit && (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-300">
+                          Autorização Ativa para o Candidato
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-indigo-950/90 dark:text-indigo-200">
+                      Selecione exatamente quais secções da inscrição o candidato poderá alterar ao consultar o estado pelo número do B.I.:
+                    </p>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {ALL_ENROLLMENT_EDIT_SCOPES.map((scope) => {
+                        const checked = candidateEditScopes.includes(scope);
+                        return (
+                          <label
+                            key={scope}
+                            className={`flex items-start gap-2 p-2 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-indigo-900 text-white border-indigo-900'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-indigo-200 dark:border-slate-700'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setCandidateEditScopes((prev) =>
+                                    prev.includes(scope) ? prev : [...prev, scope]
+                                  );
+                                } else {
+                                  setCandidateEditScopes((prev) => prev.filter((s) => s !== scope));
+                                }
+                              }}
+                              className="mt-0.5 shrink-0"
+                            />
+                            <span>{ENROLLMENT_EDIT_SCOPE_LABELS[scope]}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
+                        Nota / Orientação ao Candidato (Opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={candidateEditNote}
+                        onChange={(e) => setCandidateEditNote(e.target.value)}
+                        placeholder="Ex: Corrija a data de nascimento e o número do encarregado."
+                        className="w-full p-2 border border-indigo-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {liveViewingEnrollment.allowCandidateEdit && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = toggleEnrollmentCandidateEdit(liveViewingEnrollment.id, {
+                              allow: false,
+                            });
+                            if (res.success && res.request) {
+                              setViewingEnrollment(res.request);
+                              setIsCandidateEditPanelOpen(false);
+                              showFeedback('success', 'Permissão de alteração de dados revogada.');
+                            } else {
+                              showFeedback('error', res.error || 'Erro ao revogar permissão.');
+                            }
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 rounded cursor-pointer"
+                        >
+                          Revogar Permissão
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={candidateEditScopes.length === 0}
+                        onClick={() => {
+                          const res = toggleEnrollmentCandidateEdit(liveViewingEnrollment.id, {
+                            allow: true,
+                            allowedScopes: candidateEditScopes,
+                            note: candidateEditNote,
+                          });
+                          if (res.success && res.request) {
+                            setViewingEnrollment(res.request);
+                            showFeedback(
+                              'success',
+                              'Permissão de alteração nas secções selecionadas ativada para o candidato.'
+                            );
+                          } else {
+                            showFeedback('error', res.error || 'Erro ao autorizar alteração.');
+                          }
+                        }}
+                        className="px-3.5 py-1.5 text-xs font-bold text-white bg-indigo-800 hover:bg-indigo-900 disabled:opacity-50 rounded shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>
+                          {liveViewingEnrollment.allowCandidateEdit
+                            ? 'Atualizar Secções Autorizadas'
+                            : 'Autorizar Alteração ao Candidato'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {(isDocRequestPanelOpen || Boolean(liveViewingEnrollment.documentRequestStatus)) && (
                   <div className="p-3.5 bg-amber-50/75 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800 rounded-xl space-y-3">
@@ -3846,6 +4190,254 @@ export const MembersModule: React.FC = () => {
               >
                 <XCircle className="w-3.5 h-3.5" />
                 <span>Confirmar Recusa</span>
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* MODAL: Analisar Alterações de Reconfirmação pela Secretaria */}
+      {inspectingReconfReview && (
+        <Modal
+          isOpen={Boolean(inspectingReconfReview)}
+          onClose={() => setInspectingReconfReview(null)}
+          title={`Análise de Reconfirmação: ${inspectingReconfReview.memberName}`}
+          description={`Pedido ${inspectingReconfReview.id} · Matrícula ${inspectingReconfReview.memberManualNumber} · Compare os dados anteriores com os propostos.`}
+          maxWidth="2xl"
+        >
+          <div className="space-y-4 text-xs">
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div>
+                  Submetido em: <strong>{formatDateTimeAO(inspectingReconfReview.submittedAt)}</strong>
+                </div>
+                <div>
+                  Alterações detetadas: <strong>{inspectingReconfReview.changedFields.length}</strong>
+                </div>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded text-[11px] font-bold border ${
+                  inspectingReconfReview.status === 'pendente'
+                    ? 'bg-amber-50 text-amber-900 border-amber-200'
+                    : inspectingReconfReview.status === 'validado'
+                    ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                    : 'bg-rose-50 text-rose-900 border-rose-200'
+                }`}
+              >
+                {inspectingReconfReview.status === 'pendente'
+                  ? 'Aguarda Decisão da Secretaria'
+                  : inspectingReconfReview.status === 'validado'
+                  ? 'Validado'
+                  : 'Rejeitado'}
+              </span>
+            </div>
+
+            <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[10px]">
+                    <th className="py-2.5 px-3">Campo</th>
+                    <th className="py-2.5 px-3">Antes (Atual na Ficha)</th>
+                    <th className="py-2.5 px-3">Depois (Proposto na Reconfirmação)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {inspectingReconfReview.changedFields.map((ch) => (
+                    <tr key={ch.field}>
+                      <td className="py-2.5 px-3 font-semibold text-slate-800">{ch.label}</td>
+                      <td className="py-2.5 px-3 text-slate-500 line-through">{ch.beforeValue}</td>
+                      <td className="py-2.5 px-3 font-bold text-blue-900">{ch.afterValue}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {(inspectingReconfReview.proposedData.biDocumentBase64 ||
+              inspectingReconfReview.proposedData.photoDocumentBase64 ||
+              (inspectingReconfReview.proposedData.newAttachedDocuments || []).length > 0) && (
+              <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg space-y-2">
+                <div className="font-bold text-blue-950">Documentos na Reconfirmação</div>
+                <div className="flex flex-wrap gap-2">
+                  {inspectingReconfReview.proposedData.biDocumentBase64 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setViewingDocument({
+                          title: `B.I. Proposto (${inspectingReconfReview.memberName})`,
+                          fileName:
+                            inspectingReconfReview.proposedData.biDocumentFileName || 'bi-reconfirmacao',
+                          base64: inspectingReconfReview.proposedData.biDocumentBase64 || '',
+                        })
+                      }
+                      className="px-2.5 py-1 bg-white hover:bg-blue-50 border border-blue-200 text-blue-900 font-semibold rounded inline-flex items-center gap-1"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Ver B.I. ({inspectingReconfReview.proposedData.biDocumentFileName || 'Anexo'})</span>
+                    </button>
+                  )}
+                  {inspectingReconfReview.proposedData.photoDocumentBase64 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setViewingDocument({
+                          title: `Fotografia Proposta (${inspectingReconfReview.memberName})`,
+                          fileName:
+                            inspectingReconfReview.proposedData.photoDocumentFileName || 'foto-reconfirmacao',
+                          base64: inspectingReconfReview.proposedData.photoDocumentBase64 || '',
+                        })
+                      }
+                      className="px-2.5 py-1 bg-white hover:bg-blue-50 border border-blue-200 text-blue-900 font-semibold rounded inline-flex items-center gap-1"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Ver Fotografia</span>
+                    </button>
+                  )}
+                  {(inspectingReconfReview.proposedData.newAttachedDocuments || []).map((docItem, idx) => (
+                    <button
+                      key={`${docItem.fileName}-${idx}`}
+                      type="button"
+                      onClick={() =>
+                        setViewingDocument({
+                          title: docItem.title || docItem.fileName,
+                          fileName: docItem.fileName,
+                          base64: docItem.base64,
+                        })
+                      }
+                      className="px-2.5 py-1 bg-white hover:bg-blue-50 border border-blue-200 text-blue-900 font-semibold rounded inline-flex items-center gap-1"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>{docItem.title || docItem.fileName}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {inspectingReconfReview.status !== 'pendente' && (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-[11px] space-y-1">
+                <div>
+                  <strong>Analisado por:</strong> {inspectingReconfReview.reviewedByName || 'Secretaria'}{' '}
+                  {inspectingReconfReview.reviewedAt ? `em ${formatDateTimeAO(inspectingReconfReview.reviewedAt)}` : ''}
+                </div>
+                {inspectingReconfReview.decisionReason && (
+                  <div>
+                    <strong>Justificação / Observação:</strong> {inspectingReconfReview.decisionReason}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setInspectingReconfReview(null)}
+                className="px-3 py-1.5 text-slate-600 hover:text-slate-900 font-semibold"
+              >
+                Fechar
+              </button>
+              {inspectingReconfReview.status === 'pendente' && canReviewReconfirmations && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = inspectingReconfReview;
+                      setInspectingReconfReview(null);
+                      setRejectingReconfReview(target);
+                      setRejectReconfReviewReason('');
+                    }}
+                    className="px-3.5 py-1.5 font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Rejeitar Alterações</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = approveMemberReconfirmationRequest(inspectingReconfReview.id);
+                      if (res.success) {
+                        setInspectingReconfReview(null);
+                        showFeedback(
+                          'success',
+                          `Alterações da reconfirmação de ${inspectingReconfReview.memberName} validadas e aplicadas.`
+                        );
+                      } else {
+                        showFeedback('error', res.error || 'Erro ao validar alterações.');
+                      }
+                    }}
+                    className="px-4 py-1.5 font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    <CheckCircle className="w-3.5 h-3.5" />
+                    <span>Validar e Aplicar Dados</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* MODAL: Rejeitar Alterações de Reconfirmação pela Secretaria */}
+      {rejectingReconfReview && (
+        <Modal
+          isOpen={Boolean(rejectingReconfReview)}
+          onClose={() => {
+            setRejectingReconfReview(null);
+            setRejectReconfReviewReason('');
+          }}
+          title={`Rejeitar Alterações: ${rejectingReconfReview.memberName}`}
+          description={`Pedido ${rejectingReconfReview.id} — Indique o motivo da rejeição. Os dados originais do membro serão mantidos.`}
+          maxWidth="md"
+        >
+          <div className="space-y-4 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Justificação da Rejeição pela Secretaria <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                placeholder="Ex: Documento anexado ilegível ou número de B.I. divergente (mínimo 3 caracteres)"
+                value={rejectReconfReviewReason}
+                onChange={(e) => setRejectReconfReviewReason(e.target.value)}
+                className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-rose-500"
+                required
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setRejectingReconfReview(null);
+                  setRejectReconfReviewReason('');
+                }}
+                className="px-3 py-1.5 text-slate-600 hover:text-slate-900"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={rejectReconfReviewReason.trim().length < 3}
+                onClick={() => {
+                  const res = rejectMemberReconfirmationRequest(
+                    rejectingReconfReview.id,
+                    rejectReconfReviewReason
+                  );
+                  if (res.success) {
+                    setRejectingReconfReview(null);
+                    setRejectReconfReviewReason('');
+                    showFeedback(
+                      'success',
+                      `Alterações da reconfirmação de ${rejectingReconfReview.memberName} rejeitadas. Os dados originais foram preservados.`
+                    );
+                  } else {
+                    showFeedback('error', res.error || 'Erro ao rejeitar alterações.');
+                  }
+                }}
+                className="px-4 py-1.5 font-bold text-white bg-rose-700 hover:bg-rose-800 disabled:opacity-40 rounded shadow-xs inline-flex items-center gap-1.5"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                <span>Confirmar Rejeição</span>
               </button>
             </div>
           </div>

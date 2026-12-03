@@ -9,6 +9,7 @@ import {
   DeletionRequest,
   EnrollmentDocumentDeliveryMethod,
   EnrollmentDocumentRequestMode,
+  EnrollmentEditScope,
   EnrollmentRequestedDocItem,
   EnrollmentScheduleConfig,
   Member,
@@ -16,8 +17,10 @@ import {
   MemberCategory,
   MemberDocumentationStatus,
   MemberEnrollmentRequest,
+  MemberReconfirmationReviewRequest,
   ModuleName,
   PermissionAction,
+  ReconfirmationFieldChange,
   RoleType,
   UserAccount,
 } from '../types';
@@ -132,11 +135,14 @@ export function validateRegistrationFields(
   const manualNum =
     (data.manualNumber || '').trim() || generateManualNumber(cleanBI, cleanBirth);
 
+  if (mode === 'secretary' && !manualNum) {
+    return { valid: false, error: 'O Número de Matrícula é obrigatório (ex: EBX-0410105).' };
+  }
   if (!manualNum) {
     return { valid: false, error: 'O Número de Matrícula é obrigatório (ex: EBX-0410105).' };
   }
   if (cleanName.length < 3) {
-    return { valid: false, error: 'O Nome Completo institucional é obrigatório (mínimo 3 caracteres).' };
+    return { valid: false, error: 'O Nome Completo é obrigatório (mínimo 3 caracteres).' };
   }
   if (!cleanBirth) {
     return { valid: false, error: 'A Data de Nascimento é obrigatória.' };
@@ -145,29 +151,28 @@ export function validateRegistrationFields(
     return { valid: false, error: 'O Sexo é obrigatório.' };
   }
   if (!cleanBI) {
-    return { valid: false, error: 'O Número do Bilhete de Identidade (B.I.) angolano é obrigatório.' };
+    return { valid: false, error: 'O Número do B.I. (Angola) é obrigatório.' };
   }
   if (!cleanBiExpiry) {
-    return { valid: false, error: 'A Data de Validade do Bilhete de Identidade (B.I.) é obrigatória.' };
+    return { valid: false, error: 'A Data de Validade do B.I. é obrigatória.' };
   }
   if (!cleanPhone) {
     return { valid: false, error: 'O Telefone Principal é obrigatório.' };
   }
   if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    return { valid: false, error: 'O endereço de E-mail válido é obrigatório.' };
+    return { valid: false, error: 'Informe um endereço de E-mail válido.' };
   }
   if (!cleanAddress) {
-    return { valid: false, error: 'O Município / Bairro de residência é obrigatório.' };
+    return { valid: false, error: 'O Município / Bairro é obrigatório.' };
   }
   if (!data.category) {
     return { valid: false, error: 'A Categoria do membro é obrigatória.' };
   }
   if (mode === 'secretary' && !cleanUnit) {
-    return { valid: false, error: 'A Equipa / Unidade é obrigatória no registo da Secretaria.' };
+    return { valid: false, error: 'A Equipa é obrigatória no registo pela Secretaria.' };
   }
 
-  const requiresJoinedDate = mode === 'secretary' && data.category !== 'aspirante';
-  if (requiresJoinedDate && !cleanJoined) {
+  if (mode === 'secretary' && data.category !== 'aspirante' && !cleanJoined) {
     return {
       valid: false,
       error: 'A Data de Admissão é obrigatória.',
@@ -181,18 +186,17 @@ export function validateRegistrationFields(
     };
   }
 
-  if (mode === 'secretary') {
-    if (!cleanGuardianName) {
-      return { valid: false, error: 'O Nome do Encarregado de Educação é obrigatório.' };
-    }
-    if (!cleanGuardianPhone) {
-      return { valid: false, error: 'O Telefone do Encarregado de Educação é obrigatório.' };
-    }
+  if (mode === 'secretary' && !cleanGuardianName) {
+    return { valid: false, error: 'O Nome do Encarregado de Educação é obrigatório.' };
   }
+  if (mode === 'secretary' && !cleanGuardianPhone) {
+    return { valid: false, error: 'O Telefone do Encarregado é obrigatório.' };
+  }
+
   if (!cleanMedical) {
     return {
       valid: false,
-      error: 'O campo Alergias ou Cuidados Médicos é obrigatório (caso não possua, indique "Nenhuma").',
+      error: 'O campo de Alergias ou Cuidados Médicos é obrigatório (caso não possua, indique "Nenhuma").',
     };
   }
 
@@ -222,7 +226,6 @@ export function validateRegistrationFields(
     }
   }
 
-  // Nota: bloodType (Grupo Sanguíneo) e professionalCourse (Curso Profissional / Área Académica) são opcionais.
   return { valid: true, resolvedManualNumber: manualNum };
 }
 
@@ -1614,8 +1617,6 @@ export function applyMemberReconfirmation(params: {
   const cleanAddress = (data.address || '').trim();
   const cleanMedical = (data.allergiesOrMedicalNotes || '').trim();
   const cleanInvestiture = (data.investitureDate || '').trim();
-  const cleanGuardianName = (data.guardianName || '').trim();
-  const cleanGuardianPhone = (data.guardianPhone || '').trim();
 
   if (cleanName.length < 3) {
     return { success: false, error: 'O Nome Completo é obrigatório (mínimo 3 caracteres).' };
@@ -1627,10 +1628,10 @@ export function applyMemberReconfirmation(params: {
     return { success: false, error: 'O Sexo é obrigatório.' };
   }
   if (!cleanBI) {
-    return { success: false, error: 'O Número do Bilhete de Identidade (B.I.) é obrigatório.' };
+    return { success: false, error: 'O Número do B.I. é obrigatório.' };
   }
   if (!cleanBiExpiry) {
-    return { success: false, error: 'A Data de Validade do Bilhete de Identidade (B.I.) é obrigatória.' };
+    return { success: false, error: 'A Data de Validade do B.I. é obrigatória.' };
   }
   if (!cleanPhone) {
     return { success: false, error: 'O Telefone Principal é obrigatório.' };
@@ -1644,7 +1645,7 @@ export function applyMemberReconfirmation(params: {
   if (!cleanMedical) {
     return {
       success: false,
-      error: 'O campo Alergias ou Cuidados Médicos é obrigatório (caso não possua, indique "Nenhuma").',
+      error: 'O campo de Alergias ou Cuidados Médicos é obrigatório (caso não possua, indique "Nenhuma").',
     };
   }
   if ((member.category === 'embaixador' || member.category === 'lider') && !cleanInvestiture) {
@@ -1654,7 +1655,7 @@ export function applyMemberReconfirmation(params: {
     };
   }
 
-  // Garante unicidade do B.I. e do E-mail entre outros membros existentes
+  // Garante unicidade do B.I. entre outros membros existentes
   const duplicateBI = (existingMembers || []).find(
     (other) => other.id !== member.id && normalizeIdentityCardNumber(other.identityCardNumber) === cleanBI
   );
@@ -1704,27 +1705,31 @@ export function applyMemberReconfirmation(params: {
     birthDate: cleanBirth,
     gender: data.gender,
     identityCardNumber: cleanBI,
-    identityCardExpiryDate: cleanBiExpiry,
+    identityCardExpiryDate: cleanBiExpiry || undefined,
     phone: cleanPhone,
     email: cleanEmail,
     address: cleanAddress,
-    guardianName: cleanGuardianName || undefined,
-    guardianPhone: cleanGuardianPhone || undefined,
-    guardianValidated: cleanGuardianName ? Boolean(cleanGuardianPhone) : member.guardianValidated,
+    guardianName: (data.guardianName || '').trim() || undefined,
+    guardianPhone: (data.guardianPhone || '').trim() || undefined,
+    guardianValidated: (data.guardianName || '').trim()
+      ? Boolean((data.guardianPhone || '').trim())
+      : member.guardianValidated,
     emergencyContact: {
-      name: (data.emergencyName || '').trim() || member.emergencyContact?.name || cleanGuardianName || cleanName,
+      name: (data.emergencyName || '').trim() || member.emergencyContact?.name || (data.guardianName || '').trim() || cleanName,
       relationship:
         (data.emergencyRelationship || '').trim() ||
         member.emergencyContact?.relationship ||
-        (cleanGuardianName ? 'Encarregado de Educação' : 'Familiar'),
-      phone: (data.emergencyPhone || '').trim() || member.emergencyContact?.phone || cleanGuardianPhone || cleanPhone,
+        ((data.guardianName || '').trim() ? 'Encarregado de Educação' : 'Familiar'),
+      phone: (data.emergencyPhone || '').trim() || member.emergencyContact?.phone || (data.guardianPhone || '').trim() || cleanPhone,
       phoneVerified: member.emergencyContact?.phoneVerified || false,
     },
     bloodType: (data.bloodType || '').trim() || undefined,
     allergiesOrMedicalNotes: cleanMedical,
     professionalCourse: (data.professionalCourse || '').trim() || undefined,
     investitureDate:
-      member.category === 'embaixador' || member.category === 'lider' ? cleanInvestiture : member.investitureDate,
+      member.category === 'embaixador' || member.category === 'lider'
+        ? cleanInvestiture || undefined
+        : member.investitureDate,
     biDocumentFileName: nextBiFileName,
     biDocumentBase64: nextBiBase64,
     photoDocumentFileName: nextPhotoFileName,
@@ -2719,6 +2724,557 @@ export function getAccountLoginBlockReason(params: {
   }
 
   return null;
+}
+
+export const ENROLLMENT_EDIT_SCOPE_LABELS: Record<EnrollmentEditScope, string> = {
+  identificacao: 'Identificação Pessoal (Nome, Nascimento, Sexo, B.I. e Validade)',
+  contactos: 'Contactos e Residência (Telefone, E-mail e Bairro)',
+  encarregado_emergencia: 'Encarregado de Educação e Emergência',
+  categoria_saude: 'Categoria, Curso, Investidura, Grupo Sanguíneo e Alergias',
+  documentos: 'Documentos Anexados (B.I. e Fotografia)',
+};
+
+export const ALL_ENROLLMENT_EDIT_SCOPES: EnrollmentEditScope[] = [
+  'identificacao',
+  'contactos',
+  'encarregado_emergencia',
+  'categoria_saude',
+  'documentos',
+];
+
+export function toggleEnrollmentCandidateEdit(
+  req: MemberEnrollmentRequest,
+  options: {
+    allow: boolean;
+    allowedScopes?: EnrollmentEditScope[];
+    note?: string;
+  },
+  reviewer: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  nowISO?: string
+): { success: boolean; request?: MemberEnrollmentRequest; error?: string } {
+  if (req.status !== 'pendente' && req.status !== 'em_analise') {
+    return {
+      success: false,
+      error: 'Apenas inscrições pendentes ou em análise podem autorizar ou bloquear alteração de dados pelo candidato.',
+    };
+  }
+
+  const now = nowISO || getNowISOString();
+  const cleanNote = (options.note || '').trim();
+  const sanitizedScopes = Array.isArray(options.allowedScopes)
+    ? Array.from(
+        new Set(
+          options.allowedScopes.filter((s): s is EnrollmentEditScope =>
+            ALL_ENROLLMENT_EDIT_SCOPES.includes(s)
+          )
+        )
+      )
+    : undefined;
+
+  if (options.allow) {
+    return {
+      success: true,
+      request: {
+        ...req,
+        status: req.status === 'pendente' ? 'em_analise' : req.status,
+        underReviewStartedByUserId: req.underReviewStartedByUserId || reviewer.id,
+        underReviewStartedByName: req.underReviewStartedByName || reviewer.name,
+        underReviewStartedByRole: req.underReviewStartedByRole || (reviewer.role as RoleType),
+        underReviewStartedAt: req.underReviewStartedAt || now,
+        allowCandidateEdit: true,
+        candidateEditAllowedScopes:
+          sanitizedScopes && sanitizedScopes.length > 0 ? sanitizedScopes : ALL_ENROLLMENT_EDIT_SCOPES,
+        candidateEditNote: cleanNote || undefined,
+        candidateEditAllowedAt: now,
+        candidateEditAllowedByUserId: reviewer.id,
+        candidateEditAllowedByName: reviewer.name,
+        candidateEditAllowedByRole: reviewer.role as RoleType,
+      },
+    };
+  }
+
+  return {
+    success: true,
+    request: {
+      ...req,
+      allowCandidateEdit: false,
+      candidateEditAllowedScopes: undefined,
+      candidateEditNote: undefined,
+    },
+  };
+}
+
+export function applyCandidateEnrollmentUpdate(
+  req: MemberEnrollmentRequest,
+  rawSubmission: MemberRegistrationFormData,
+  existingMembers: Member[],
+  existingRequests: MemberEnrollmentRequest[],
+  nowISO?: string
+): { success: boolean; request?: MemberEnrollmentRequest; error?: string } {
+  if (req.status !== 'pendente' && req.status !== 'em_analise') {
+    return {
+      success: false,
+      error: 'Esta solicitação de inscrição já foi finalizada e não permite alterações.',
+    };
+  }
+
+  if (!req.allowCandidateEdit) {
+    return {
+      success: false,
+      error: 'A alteração de dados ainda não foi autorizada pelo responsável pela análise da inscrição.',
+    };
+  }
+
+  const allowedScopes =
+    Array.isArray(req.candidateEditAllowedScopes) && req.candidateEditAllowedScopes.length > 0
+      ? req.candidateEditAllowedScopes
+      : ALL_ENROLLMENT_EDIT_SCOPES;
+  const canEdit = (scope: EnrollmentEditScope) => allowedScopes.includes(scope);
+
+  // Preserva campos cujas secções não foram autorizadas pelo responsável
+  const mergedSubmission: MemberRegistrationFormData = {
+    manualNumber: req.manualNumber,
+    fullName: canEdit('identificacao') ? rawSubmission.fullName : req.fullName,
+    birthDate: canEdit('identificacao') ? rawSubmission.birthDate : req.birthDate,
+    gender: canEdit('identificacao') ? rawSubmission.gender : req.gender,
+    identityCardNumber: canEdit('identificacao')
+      ? rawSubmission.identityCardNumber
+      : req.identityCardNumber,
+    identityCardExpiryDate: canEdit('identificacao')
+      ? rawSubmission.identityCardExpiryDate
+      : req.identityCardExpiryDate || '',
+    phone: canEdit('contactos') ? rawSubmission.phone : req.phone,
+    email: canEdit('contactos') ? rawSubmission.email : req.email || '',
+    address: canEdit('contactos') ? rawSubmission.address : req.address,
+    category: canEdit('categoria_saude') ? rawSubmission.category : req.category,
+    unitOrTeam: req.unitOrTeam || '',
+    guardianName: canEdit('encarregado_emergencia')
+      ? rawSubmission.guardianName
+      : req.guardianName || '',
+    guardianPhone: canEdit('encarregado_emergencia')
+      ? rawSubmission.guardianPhone
+      : req.guardianPhone || '',
+    emergencyName: canEdit('encarregado_emergencia')
+      ? rawSubmission.emergencyName
+      : req.emergencyContact?.name || '',
+    emergencyRelationship: canEdit('encarregado_emergencia')
+      ? rawSubmission.emergencyRelationship
+      : req.emergencyContact?.relationship || '',
+    emergencyPhone: canEdit('encarregado_emergencia')
+      ? rawSubmission.emergencyPhone
+      : req.emergencyContact?.phone || '',
+    bloodType: canEdit('categoria_saude') ? rawSubmission.bloodType : req.bloodType || '',
+    allergiesOrMedicalNotes: canEdit('categoria_saude')
+      ? rawSubmission.allergiesOrMedicalNotes
+      : req.allergiesOrMedicalNotes || '',
+    investitureDate: canEdit('categoria_saude')
+      ? rawSubmission.investitureDate
+      : req.investitureDate || '',
+    professionalCourse: canEdit('categoria_saude')
+      ? rawSubmission.professionalCourse
+      : req.professionalCourse || '',
+    joinedDate: req.joinedDate || '',
+    documentDeliveryMethod: canEdit('documentos')
+      ? rawSubmission.documentDeliveryMethod
+      : req.documentDeliveryMethod || 'presencial',
+    biDocumentFileName: canEdit('documentos')
+      ? rawSubmission.biDocumentFileName
+      : req.biDocumentFileName,
+    biDocumentBase64: canEdit('documentos') ? rawSubmission.biDocumentBase64 : req.biDocumentBase64,
+    photoDocumentFileName: canEdit('documentos')
+      ? rawSubmission.photoDocumentFileName
+      : req.photoDocumentFileName,
+    photoDocumentBase64: canEdit('documentos')
+      ? rawSubmission.photoDocumentBase64
+      : req.photoDocumentBase64,
+  };
+
+  const fieldsCheck = validateRegistrationFields(mergedSubmission, 'self_enrollment');
+  if (!fieldsCheck.valid || !fieldsCheck.resolvedManualNumber) {
+    return {
+      success: false,
+      error: fieldsCheck.error || 'Preencha corretamente todos os campos obrigatórios.',
+    };
+  }
+
+  const cleanBI = normalizeIdentityCardNumber(mergedSubmission.identityCardNumber);
+  const resolvedManualNumber = fieldsCheck.resolvedManualNumber;
+
+  const filteredMembers = (existingMembers || []).filter((m) => m.id !== req.createdMemberId);
+  const filteredRequests = (existingRequests || []).filter((r) => r.id !== req.id);
+
+  const biCheck = findDuplicateEnrollmentByBI(
+    mergedSubmission.identityCardNumber,
+    filteredMembers,
+    filteredRequests
+  );
+  if (biCheck.duplicate) {
+    return { success: false, error: biCheck.error };
+  }
+
+  if (!isMemberNumberUnique(resolvedManualNumber, filteredMembers)) {
+    return {
+      success: false,
+      error: `O número de matrícula "${resolvedManualNumber}" já pertence a outro membro registado.`,
+    };
+  }
+
+  const now = nowISO || getNowISOString();
+  const guardianName = (mergedSubmission.guardianName || '').trim();
+  const guardianPhone = (mergedSubmission.guardianPhone || '').trim();
+  const cleanName = mergedSubmission.fullName.trim();
+  const cleanPhone = mergedSubmission.phone.trim();
+
+  const updatedRequest: MemberEnrollmentRequest = {
+    ...req,
+    manualNumber: resolvedManualNumber,
+    fullName: cleanName,
+    birthDate: mergedSubmission.birthDate,
+    gender: mergedSubmission.gender,
+    identityCardNumber: cleanBI,
+    identityCardExpiryDate: (mergedSubmission.identityCardExpiryDate || '').trim() || undefined,
+    phone: cleanPhone,
+    email: mergedSubmission.email.trim(),
+    address: mergedSubmission.address.trim(),
+    category: mergedSubmission.category,
+    guardianName: guardianName || undefined,
+    guardianPhone: guardianPhone || undefined,
+    emergencyContact: {
+      name: (mergedSubmission.emergencyName || '').trim() || guardianName || cleanName,
+      relationship:
+        (mergedSubmission.emergencyRelationship || '').trim() ||
+        (guardianName ? 'Encarregado de Educação' : 'Contacto Próprio'),
+      phone: (mergedSubmission.emergencyPhone || '').trim() || guardianPhone || cleanPhone,
+      phoneVerified: req.emergencyContact?.phoneVerified || false,
+    },
+    bloodType: (mergedSubmission.bloodType || '').trim() || undefined,
+    allergiesOrMedicalNotes: mergedSubmission.allergiesOrMedicalNotes.trim(),
+    investitureDate:
+      mergedSubmission.category === 'embaixador' || mergedSubmission.category === 'lider'
+        ? (mergedSubmission.investitureDate || '').trim() || undefined
+        : undefined,
+    professionalCourse: (mergedSubmission.professionalCourse || '').trim() || undefined,
+    documentDeliveryMethod:
+      mergedSubmission.documentDeliveryMethod === 'anexar_digital' ? 'anexar_digital' : 'presencial',
+    biDocumentFileName:
+      mergedSubmission.documentDeliveryMethod === 'anexar_digital'
+        ? (mergedSubmission.biDocumentFileName || '').trim() || undefined
+        : undefined,
+    biDocumentBase64:
+      mergedSubmission.documentDeliveryMethod === 'anexar_digital'
+        ? (mergedSubmission.biDocumentBase64 || '').trim() || undefined
+        : undefined,
+    photoDocumentFileName:
+      mergedSubmission.documentDeliveryMethod === 'anexar_digital'
+        ? (mergedSubmission.photoDocumentFileName || '').trim() || undefined
+        : undefined,
+    photoDocumentBase64:
+      mergedSubmission.documentDeliveryMethod === 'anexar_digital'
+        ? (mergedSubmission.photoDocumentBase64 || '').trim() || undefined
+        : undefined,
+    status: 'em_analise',
+    allowCandidateEdit: false,
+    candidateEditAllowedScopes: undefined,
+    candidateEditNote: undefined,
+    candidateEditedAt: now,
+  };
+
+  return { success: true, request: updatedRequest };
+}
+
+function normStr(val?: string | null): string {
+  return String(val || '').trim();
+}
+
+export function detectReconfirmationDataChanges(
+  member: Member,
+  data: MemberReconfirmationInput
+): ReconfirmationFieldChange[] {
+  const changes: ReconfirmationFieldChange[] = [];
+
+  const compare = (field: string, label: string, beforeRaw?: string | null, afterRaw?: string | null) => {
+    const before = normStr(beforeRaw);
+    const after = normStr(afterRaw);
+    if (before !== after) {
+      changes.push({
+        field,
+        label,
+        beforeValue: before || '—',
+        afterValue: after || '—',
+      });
+    }
+  };
+
+  compare('fullName', 'Nome Completo', member.fullName, data.fullName);
+  compare('birthDate', 'Data de Nascimento', member.birthDate, data.birthDate);
+  compare(
+    'gender',
+    'Sexo',
+    member.gender === 'F' ? 'Feminino' : 'Masculino',
+    data.gender === 'F' ? 'Feminino' : 'Masculino'
+  );
+  compare(
+    'identityCardNumber',
+    'Número do B.I.',
+    normalizeIdentityCardNumber(member.identityCardNumber),
+    normalizeIdentityCardNumber(data.identityCardNumber)
+  );
+  compare('identityCardExpiryDate', 'Validade do B.I.', member.identityCardExpiryDate, data.identityCardExpiryDate);
+  compare('phone', 'Telefone Principal', member.phone, data.phone);
+  compare('email', 'E-mail', (member.email || '').toLowerCase(), (data.email || '').toLowerCase());
+  compare('address', 'Município / Bairro', member.address, data.address);
+  compare('guardianName', 'Nome do Encarregado', member.guardianName, data.guardianName);
+  compare('guardianPhone', 'Telefone do Encarregado', member.guardianPhone, data.guardianPhone);
+  compare('bloodType', 'Grupo Sanguíneo', member.bloodType, data.bloodType);
+  compare('allergiesOrMedicalNotes', 'Alergias / Cuidados Médicos', member.allergiesOrMedicalNotes, data.allergiesOrMedicalNotes);
+  compare('professionalCourse', 'Curso Profissional / Área Académica', member.professionalCourse, data.professionalCourse);
+
+  if (member.category === 'embaixador' || member.category === 'lider') {
+    compare('investitureDate', 'Data Oficial de Investidura', member.investitureDate, data.investitureDate);
+  }
+
+  const nextBiBase64 = normStr(data.biDocumentBase64);
+  if (nextBiBase64 && nextBiBase64 !== normStr(member.biDocumentBase64)) {
+    changes.push({
+      field: 'biDocument',
+      label: 'Anexo do B.I.',
+      beforeValue: normStr(member.biDocumentFileName) || 'Sem anexo anterior',
+      afterValue: normStr(data.biDocumentFileName) || 'Novo ficheiro anexado',
+    });
+  }
+
+  const nextPhotoBase64 = normStr(data.photoDocumentBase64);
+  if (nextPhotoBase64 && nextPhotoBase64 !== normStr(member.photoDocumentBase64)) {
+    changes.push({
+      field: 'photoDocument',
+      label: 'Anexo da Fotografia',
+      beforeValue: normStr(member.photoDocumentFileName) || 'Sem anexo anterior',
+      afterValue: normStr(data.photoDocumentFileName) || 'Nova fotografia anexada',
+    });
+  }
+
+  const newExtras = (data.newAttachedDocuments || []).filter(
+    (docItem) => Boolean(docItem?.base64?.trim() && docItem?.fileName?.trim())
+  );
+  if (newExtras.length > 0) {
+    changes.push({
+      field: 'newAttachedDocuments',
+      label: 'Documentos Adicionais Anexados',
+      beforeValue: `${(member.attachedDocuments || []).length} documento(s) existente(s)`,
+      afterValue: `+${newExtras.length} novo(s): ${newExtras.map((d) => d.fileName.trim()).join(', ')}`,
+    });
+  }
+
+  return changes;
+}
+
+export function generateNextReconfirmationReviewId(
+  year: number,
+  existingRequests: MemberReconfirmationReviewRequest[]
+): string {
+  const pattern = new RegExp(`^REC-REV-${year}-(\\d+)$`);
+  let maxSeq = 0;
+  for (const req of existingRequests) {
+    const match = String(req?.id || '').match(pattern);
+    if (match) {
+      const seq = parseInt(match[1], 10);
+      if (seq > maxSeq) maxSeq = seq;
+    }
+  }
+  return `REC-REV-${year}-${(maxSeq + 1).toString().padStart(4, '0')}`;
+}
+
+export function buildReconfirmationReviewRequest(params: {
+  member: Member;
+  data: MemberReconfirmationInput;
+  existingMembers: Member[];
+  existingRequests: MemberReconfirmationReviewRequest[];
+  periodId?: string;
+  nowISO?: string;
+}): {
+  success: boolean;
+  error?: string;
+  reviewRequest?: MemberReconfirmationReviewRequest;
+} {
+  const { member, data, existingMembers, existingRequests, periodId } = params;
+  const nowISO = params.nowISO || getNowISOString();
+
+  // Valida todos os campos obrigatórios e unicidade de BI antes de colocar na fila da Secretaria
+  const preCheck = applyMemberReconfirmation({
+    member,
+    existingMembers,
+    data,
+    periodId,
+    users: [],
+    nowISO,
+  });
+  if (!preCheck.success) {
+    return {
+      success: false,
+      error: preCheck.error || 'Dados de reconfirmação inválidos.',
+    };
+  }
+
+  const changedFields = detectReconfirmationDataChanges(member, data);
+  if (changedFields.length === 0) {
+    return {
+      success: false,
+      error: 'Não foram detetadas alterações de dados nesta reconfirmação.',
+    };
+  }
+
+  const year = getAngolaCurrentYear(new Date(nowISO));
+  const newId = generateNextReconfirmationReviewId(year, existingRequests || []);
+
+  const reviewRequest: MemberReconfirmationReviewRequest = {
+    id: newId,
+    memberId: member.id,
+    memberManualNumber: member.manualNumber,
+    memberName: member.fullName,
+    memberCategory: member.category,
+    periodId,
+    status: 'pendente',
+    submittedAt: nowISO,
+    changedFields,
+    previousSnapshot: {
+      fullName: member.fullName,
+      birthDate: member.birthDate,
+      gender: member.gender,
+      identityCardNumber: member.identityCardNumber,
+      identityCardExpiryDate: member.identityCardExpiryDate,
+      phone: member.phone,
+      email: member.email,
+      address: member.address,
+      guardianName: member.guardianName,
+      guardianPhone: member.guardianPhone,
+      emergencyName: member.emergencyContact?.name,
+      emergencyRelationship: member.emergencyContact?.relationship,
+      emergencyPhone: member.emergencyContact?.phone,
+      bloodType: member.bloodType,
+      allergiesOrMedicalNotes: member.allergiesOrMedicalNotes,
+      investitureDate: member.investitureDate,
+      professionalCourse: member.professionalCourse,
+      biDocumentFileName: member.biDocumentFileName,
+      photoDocumentFileName: member.photoDocumentFileName,
+    },
+    proposedData: {
+      ...data,
+      identityCardNumber: normalizeIdentityCardNumber(data.identityCardNumber),
+      email: (data.email || '').trim().toLowerCase(),
+    },
+  };
+
+  return { success: true, reviewRequest };
+}
+
+export function approveReconfirmationReviewRequest(params: {
+  request: MemberReconfirmationReviewRequest;
+  members: Member[];
+  users: UserAccount[];
+  reviewer: Pick<UserAccount, 'id' | 'name' | 'role'>;
+  reason?: string;
+  nowISO?: string;
+}): {
+  success: boolean;
+  error?: string;
+  updatedRequest?: MemberReconfirmationReviewRequest;
+  updatedMember?: Member;
+  updatedUsers?: UserAccount[];
+} {
+  const { request, members, users, reviewer, reason } = params;
+  const nowISO = params.nowISO || getNowISOString();
+
+  if (request.status !== 'pendente') {
+    return {
+      success: false,
+      error: 'Esta solicitação de reconfirmação já foi analisada anteriormente.',
+    };
+  }
+
+  const targetMember = (members || []).find((m) => m.id === request.memberId);
+  if (!targetMember) {
+    return {
+      success: false,
+      error: 'Membro associado à reconfirmação não encontrado na Secretaria.',
+    };
+  }
+
+  const applied = applyMemberReconfirmation({
+    member: targetMember,
+    existingMembers: members,
+    data: request.proposedData,
+    periodId: request.periodId,
+    users,
+    nowISO,
+  });
+
+  if (!applied.success || !applied.updatedMember) {
+    return {
+      success: false,
+      error: applied.error || 'Não foi possível validar e aplicar os dados alterados.',
+    };
+  }
+
+  const updatedRequest: MemberReconfirmationReviewRequest = {
+    ...request,
+    status: 'validado',
+    reviewedByUserId: reviewer.id,
+    reviewedByName: reviewer.name,
+    reviewedByRole: reviewer.role as RoleType,
+    reviewedAt: nowISO,
+    decisionReason: (reason || '').trim() || undefined,
+  };
+
+  return {
+    success: true,
+    updatedRequest,
+    updatedMember: applied.updatedMember,
+    updatedUsers: applied.updatedUsers || users,
+  };
+}
+
+export function rejectReconfirmationReviewRequest(params: {
+  request: MemberReconfirmationReviewRequest;
+  reviewer: Pick<UserAccount, 'id' | 'name' | 'role'>;
+  reason: string;
+  nowISO?: string;
+}): {
+  success: boolean;
+  error?: string;
+  updatedRequest?: MemberReconfirmationReviewRequest;
+} {
+  const { request, reviewer, reason } = params;
+  const nowISO = params.nowISO || getNowISOString();
+
+  if (request.status !== 'pendente') {
+    return {
+      success: false,
+      error: 'Esta solicitação de reconfirmação já foi analisada anteriormente.',
+    };
+  }
+
+  const cleanReason = (reason || '').trim();
+  if (cleanReason.length < 3) {
+    return {
+      success: false,
+      error: 'Indique a justificação da rejeição pela Secretaria (mínimo 3 caracteres).',
+    };
+  }
+
+  const updatedRequest: MemberReconfirmationReviewRequest = {
+    ...request,
+    status: 'rejeitado',
+    reviewedByUserId: reviewer.id,
+    reviewedByName: reviewer.name,
+    reviewedByRole: reviewer.role as RoleType,
+    reviewedAt: nowISO,
+    decisionReason: cleanReason,
+  };
+
+  return {
+    success: true,
+    updatedRequest,
+  };
 }
 
 

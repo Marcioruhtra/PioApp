@@ -660,15 +660,15 @@ export interface ClubSettings {
   phone?: string;
   alternatePhone?: string;
   email?: string;
-  city: string;
-  country: string;
-  currency: string;
+  city?: string;
+  country?: string;
+  currency?: string;
   currentYear: number;
-  departments: { id: string; name: string; leader: string; active: boolean }[];
-  units: { id: string; name: string; leaderUserId?: string; active: boolean }[];
-  memberCategories: Record<string, string>; // Mapar id para nome customizável
-  classes: { id: string; name: string; requirementsCount: number; active: boolean }[];
-  documentTemplates: Record<DocumentType, string>; // Conteúdo padrão de modelos
+  departments?: Array<{ id: string; name: string; leader: string; active: boolean }>;
+  units: Array<{ id: string; name: string; leaderUserId?: string; active: boolean }>;
+  memberCategories?: Partial<Record<MemberCategory, string>>;
+  classes?: Array<{ id: string; name: string; requirementsCount: number; active: boolean }>;
+  documentTemplates?: Record<string, string>;
   permissionsMatrix?: Record<RoleType, Record<ModuleName, PermissionAction[]>>;
   quotaConfig?: QuotaConfig;
   enrollmentConfig?: EnrollmentScheduleConfig;
@@ -857,6 +857,13 @@ export type EnrollmentDocumentRequestStatus = 'solicitado' | 'enviado_digital' |
 
 export type EnrollmentRequestedDocItem = 'bi' | 'foto' | 'outros';
 
+export type EnrollmentEditScope =
+  | 'identificacao'
+  | 'contactos'
+  | 'encarregado_emergencia'
+  | 'categoria_saude'
+  | 'documentos';
+
 export interface MemberEnrollmentRequest {
   id: string; // ex: INS-2026-0001
   protocolNumber: string; // ex: INS-2026-0001
@@ -896,6 +903,14 @@ export interface MemberEnrollmentRequest {
   extraRequestedDocumentTitle?: string;
   extraRequestedDocumentFileName?: string;
   extraRequestedDocumentBase64?: string;
+  allowCandidateEdit?: boolean;
+  candidateEditAllowedScopes?: EnrollmentEditScope[];
+  candidateEditNote?: string;
+  candidateEditAllowedAt?: string;
+  candidateEditAllowedByUserId?: string;
+  candidateEditAllowedByName?: string;
+  candidateEditAllowedByRole?: RoleType;
+  candidateEditedAt?: string;
   status: EnrollmentStatus;
   submittedAt: string;
   submittedByUserId?: string;
@@ -913,6 +928,81 @@ export interface MemberEnrollmentRequest {
   memberDeletedAt?: string;
   memberDeletedByUserId?: string;
   memberDeletedByName?: string;
+}
+
+export type ReconfirmationReviewStatus = 'pendente' | 'validado' | 'rejeitado';
+
+export interface ReconfirmationFieldChange {
+  field: string;
+  label: string;
+  beforeValue: string;
+  afterValue: string;
+}
+
+export interface MemberReconfirmationReviewRequest {
+  id: string; // ex: REC-REV-2026-0001
+  memberId: string;
+  memberManualNumber: string;
+  memberName: string;
+  memberCategory: MemberCategory;
+  periodId?: string;
+  status: ReconfirmationReviewStatus;
+  submittedAt: string;
+  changedFields: ReconfirmationFieldChange[];
+  previousSnapshot: {
+    fullName: string;
+    birthDate: string;
+    gender: 'M' | 'F';
+    identityCardNumber: string;
+    identityCardExpiryDate?: string;
+    phone: string;
+    email?: string;
+    address: string;
+    guardianName?: string;
+    guardianPhone?: string;
+    emergencyName?: string;
+    emergencyRelationship?: string;
+    emergencyPhone?: string;
+    bloodType?: string;
+    allergiesOrMedicalNotes?: string;
+    investitureDate?: string;
+    professionalCourse?: string;
+    biDocumentFileName?: string;
+    photoDocumentFileName?: string;
+  };
+  proposedData: {
+    fullName: string;
+    birthDate: string;
+    gender: 'M' | 'F';
+    identityCardNumber: string;
+    identityCardExpiryDate: string;
+    phone: string;
+    email: string;
+    address: string;
+    guardianName?: string;
+    guardianPhone?: string;
+    emergencyName?: string;
+    emergencyRelationship?: string;
+    emergencyPhone?: string;
+    bloodType?: string;
+    allergiesOrMedicalNotes: string;
+    investitureDate?: string;
+    professionalCourse?: string;
+    biDocumentFileName?: string;
+    biDocumentBase64?: string;
+    photoDocumentFileName?: string;
+    photoDocumentBase64?: string;
+    newAttachedDocuments?: Array<{
+      title: string;
+      fileName: string;
+      base64: string;
+    }>;
+  };
+  reviewedByUserId?: string;
+  reviewedByName?: string;
+  reviewedByRole?: RoleType;
+  reviewedAt?: string;
+  decisionReason?: string;
 }
 
 export interface TeamChatMessage {

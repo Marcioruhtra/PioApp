@@ -34,7 +34,6 @@ import {
   Download,
   ChevronRight,
   XCircle,
-  HelpCircle,
   Paperclip,
   Edit3,
 } from 'lucide-react';
@@ -49,7 +48,6 @@ import {
   MemberSuggestion,
   SuggestionCategory,
   SuggestionStatus,
-  ActivityRsvpStatus,
   MemberTrainingProgress,
   MemberPortalRequest,
 } from '../../types';
@@ -122,7 +120,6 @@ export const MemberPortalModule: React.FC = () => {
     markMessageAsRead,
     replyToMessage,
     submitMemberReconfirmation,
-    submitActivityRsvp,
     submitPortalRequest,
   } = useClub();
 
@@ -355,12 +352,6 @@ export const MemberPortalModule: React.FC = () => {
   // Estados das Abas do Portal
   const [activePortalTab, setActivePortalTab] = useState<'geral' | 'agenda' | 'sugestoes' | 'mensagens'>('geral');
   const [agendaScopeFilter, setAgendaScopeFilter] = useState<'proximas' | 'anteriores'>('proximas');
-  const [rsvpNoteMap, setRsvpNoteMap] = useState<Record<string, string>>({});
-  const [rsvpFeedback, setRsvpFeedback] = useState<{
-    activityId: string;
-    type: 'success' | 'error';
-    message: string;
-  } | null>(null);
 
   React.useEffect(() => {
     if (activePortalTab === 'mensagens' && member) {
@@ -987,7 +978,7 @@ export const MemberPortalModule: React.FC = () => {
                   <span>Próximas Atividades do Clube ({upcomingPortalActivities.length})</span>
                 </h2>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Atividades oficiais autorizadas pelo Diretor para consulta e confirmação de presença.
+                  Atividades oficiais autorizadas pelo Diretor para consulta no Portal do Membro.
                 </p>
               </div>
               <button
@@ -1007,7 +998,6 @@ export const MemberPortalModule: React.FC = () => {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {upcomingPortalActivities.slice(0, 3).map((act) => {
-                  const myRsvp = act.rsvps?.find((r) => r.memberId === member.id);
                   const tRange = getActivityTimeRangeLabel(act);
                   return (
                     <div
@@ -1018,23 +1008,6 @@ export const MemberPortalModule: React.FC = () => {
                         <span className="text-[10px] font-bold text-blue-900 uppercase">
                           {getActivityTypeLabel(act.type)}
                         </span>
-                        {myRsvp && (
-                          <span
-                            className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded ${
-                              myRsvp.status === 'vou'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : myRsvp.status === 'talvez'
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {myRsvp.status === 'vou'
-                              ? 'Confirmado'
-                              : myRsvp.status === 'talvez'
-                              ? 'Talvez'
-                              : 'Não Posso'}
-                          </span>
-                        )}
                       </div>
                       <h3 className="font-bold text-slate-900 truncate">{act.title}</h3>
                       <p className="text-[11px] text-slate-600">
@@ -1385,30 +1358,6 @@ export const MemberPortalModule: React.FC = () => {
         const displayedAgendaActivities =
           agendaScopeFilter === 'proximas' ? upcomingPortalActivities : pastPortalActivities;
 
-        const handleRsvp = (activityId: string, status: ActivityRsvpStatus) => {
-          const note = rsvpNoteMap[activityId];
-          const res = submitActivityRsvp(activityId, status, note);
-          if (res.success) {
-            setRsvpFeedback({
-              activityId,
-              type: 'success',
-              message:
-                status === 'vou'
-                  ? 'Presença confirmada! A direção foi notificada.'
-                  : status === 'talvez'
-                  ? 'Resposta «Talvez» registada.'
-                  : 'Ausência justificada/registada.',
-            });
-            setTimeout(() => setRsvpFeedback(null), 4000);
-          } else {
-            setRsvpFeedback({
-              activityId,
-              type: 'error',
-              message: res.error || 'Erro ao enviar confirmação.',
-            });
-          }
-        };
-
         return (
           <div className="space-y-5">
             {/* Barra Informativa & Resumo Pessoal */}
@@ -1419,7 +1368,7 @@ export const MemberPortalModule: React.FC = () => {
                   <span>Agenda Oficial do Clube</span>
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Visualização exclusiva das atividades autorizadas pela Direção para os membros, com exportação para calendário pessoal e confirmação de presença.
+                  Visualização exclusiva das atividades autorizadas pela Direção para os membros, com exportação para calendário pessoal.
                 </p>
               </div>
 
@@ -1484,12 +1433,10 @@ export const MemberPortalModule: React.FC = () => {
                   const endDateOnly = getActivityDateOnly(act.endDate);
                   const startDateOnly = getActivityDateOnly(act.startDate);
                   const hasDistinctEnd = Boolean(endDateOnly && endDateOnly !== startDateOnly);
-                  const myRsvp = act.rsvps?.find((r) => r.memberId === member.id);
                   const linkedFee =
                     act.hasMemberContribution && act.feeDefinitionId
                       ? state.fees.find((f) => f.id === act.feeDefinitionId)
                       : undefined;
-                  const currentFeedback = rsvpFeedback?.activityId === act.id ? rsvpFeedback : null;
 
                   return (
                     <div
@@ -1572,95 +1519,6 @@ export const MemberPortalModule: React.FC = () => {
                           )}
                         </div>
                       </div>
-
-                      {/* Secção de Confirmação de Presença (RSVP) */}
-                      {act.stage !== 'realizado' && (
-                        <div className="pt-3 border-t border-slate-100 space-y-2.5">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-slate-800">
-                              Confirmação de Presença (RSVP):
-                            </span>
-                            {myRsvp && (
-                              <span
-                                className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full self-start sm:self-auto ${
-                                  myRsvp.status === 'vou'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : myRsvp.status === 'talvez'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-rose-100 text-rose-800'
-                                }`}
-                              >
-                                A sua resposta atual:{' '}
-                                {myRsvp.status === 'vou'
-                                  ? 'Vou Participar'
-                                  : myRsvp.status === 'talvez'
-                                  ? 'Talvez'
-                                  : 'Não Posso Ir'}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex flex-col md:flex-row gap-2 items-stretch md:items-center">
-                            <input
-                              type="text"
-                              placeholder="Observação opcional (ex: Chego 15 min depois, levo material...)"
-                              value={rsvpNoteMap[act.id] ?? myRsvp?.note ?? ''}
-                              onChange={(e) =>
-                                setRsvpNoteMap((prev) => ({ ...prev, [act.id]: e.target.value }))
-                              }
-                              className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                            />
-                            <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                              <button
-                                type="button"
-                                onClick={() => handleRsvp(act.id, 'vou')}
-                                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
-                                  myRsvp?.status === 'vou'
-                                    ? 'bg-emerald-700 text-white border-emerald-700'
-                                    : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                                }`}
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Vou Participar</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRsvp(act.id, 'talvez')}
-                                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
-                                  myRsvp?.status === 'talvez'
-                                    ? 'bg-amber-600 text-white border-amber-600'
-                                    : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                                }`}
-                              >
-                                <HelpCircle className="w-3.5 h-3.5" />
-                                <span>Talvez</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRsvp(act.id, 'nao_posso')}
-                                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
-                                  myRsvp?.status === 'nao_posso'
-                                    ? 'bg-rose-700 text-white border-rose-700'
-                                    : 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
-                                }`}
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                                <span>Não Posso Ir</span>
-                              </button>
-                            </div>
-                          </div>
-
-                          {currentFeedback && (
-                            <p
-                              className={`text-[11px] font-semibold ${
-                                currentFeedback.type === 'success' ? 'text-emerald-700' : 'text-rose-700'
-                              }`}
-                            >
-                              {currentFeedback.message}
-                            </p>
-                          )}
-                        </div>
-                      )}
                     </div>
                   );
                 })}
@@ -3062,9 +2920,11 @@ export const MemberPortalModule: React.FC = () => {
               if (res.success) {
                 setIsReconfirmationModalOpen(false);
                 setPortalActionSuccess(
-                  `Reconfirmação de dados concluída com sucesso (${formatDateTimeAO(new Date().toISOString())})! O seu estado encontra-se Ativo.`
+                  res.pendingReview
+                    ? `Reconfirmação enviada para análise da Secretaria (${formatDateTimeAO(new Date().toISOString())})! Como houve alteração nos dados, a Secretaria irá validar ou rejeitar as alterações antes de atualizar a sua ficha.`
+                    : `Reconfirmação de dados concluída com sucesso (${formatDateTimeAO(new Date().toISOString())})! O seu estado encontra-se Ativo.`
                 );
-                setTimeout(() => setPortalActionSuccess(null), 5000);
+                setTimeout(() => setPortalActionSuccess(null), 8000);
               }
               return res;
             }}
