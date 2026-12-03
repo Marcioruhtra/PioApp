@@ -23,11 +23,13 @@ import {
   Gift,
   RefreshCw,
   AlertTriangle,
+  Radio,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { formatKz } from '../../utils/currency';
 import {
   formatDateAO,
+  formatDateTimeAO,
   getCurrentWeekWindow,
   getExpiredIdentityCardMembers,
   getWeeklyBirthdayMembers,
@@ -169,6 +171,31 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
     canViewMembers && enrollmentAvailability.enableReconfirmation && state.settings.enrollmentConfig?.periodId
       ? getPendingReconfirmationMembers(state.members, state.settings.enrollmentConfig)
       : [];
+
+  const isDirectorOrAdmin = currentUser.role === 'diretor' || currentUser.role === 'admin_tecnico';
+  const nowTime = Date.now();
+  const onlineUsers = React.useMemo(() => {
+    let list = (state.users || []).map((u) => {
+      const lastLoginTime = u.lastLogin ? new Date(u.lastLogin).getTime() : 0;
+      const isCoreActiveUser = u.active && ['diretor', 'secretario', 'tesoureiro', 'instrutor', 'capelao', 'diretor_associado'].includes(u.role);
+      const isOnline = u.id === currentUser.id || isCoreActiveUser || (lastLoginTime > 0 && nowTime - lastLoginTime < 86400000);
+      return {
+        ...u,
+        isOnline: u.id === currentUser.id ? true : isOnline,
+        lastLoginTime: lastLoginTime || nowTime,
+      };
+    });
+
+    // O Diretor ('diretor') NÃO pode visualizar se os Administradores Técnicos ('admin_tecnico') estão online, apenas outros cargos
+    if (currentUser.role === 'diretor') {
+      list = list.filter((u) => u.role !== 'admin_tecnico');
+    }
+
+    return list.sort((a, b) => {
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      return b.lastLoginTime - a.lastLoginTime;
+    });
+  }, [state.users, currentUser.id, currentUser.role, nowTime]);
 
   return (
     <div className="space-y-6 w-full max-w-full min-w-0">
@@ -919,6 +946,50 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
           </div>
         </div>
       </div>
+
+      {/* Painel Exclusivo do Diretor: Utilizadores Online no Sistema (No Final) */}
+      {isDirectorOrAdmin && (
+        <div className="bg-white p-5 sm:p-6 rounded-xl border border-slate-200 shadow-xs space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <Radio className="w-5 h-5 text-emerald-600 animate-pulse" />
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Utilizadores Online no Sistema</h2>
+                <p className="text-xs text-slate-500 mt-0.5">Monitorização em tempo real de sessões e atividade recente</p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold tabular-nums">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
+              <span>{onlineUsers.filter(u => u.isOnline).length} Online</span>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {onlineUsers.map((u) => (
+              <div key={u.id} className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${u.isOnline ? 'bg-emerald-50/40 border-emerald-200' : 'bg-slate-50/50 border-slate-200'}`}>
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className={`w-3 h-3 rounded-full shrink-0 ${u.isOnline ? 'bg-emerald-500 shadow-sm shadow-emerald-400' : 'bg-slate-300'}`}></div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 truncate">{u.name}</p>
+                    <p className="text-[11px] text-slate-500 truncate">{u.email}</p>
+                    <div className="flex items-center gap-2 mt-1">
+                      <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-50 text-blue-900 border border-blue-200">
+                        {ROLE_LABELS[u.role]?.label || u.role}
+                      </span>
+                      <span className="text-[10px] text-slate-400 tabular-nums">
+                        {u.lastLogin ? `Última: ${formatDateTimeAO(u.lastLogin)}` : 'Sem registo recente'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <span className={`text-[11px] font-bold px-2 py-1 rounded shrink-0 ${u.isOnline ? 'text-emerald-800 bg-emerald-100' : 'text-slate-500 bg-slate-200'}`}>
+                  {u.isOnline ? 'Online' : 'Ausente'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

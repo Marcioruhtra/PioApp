@@ -1779,8 +1779,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const currentUser = state.currentUser;
 
   const setCurrentUser = (user: UserAccount, remember: boolean = false) => {
-    const safeUser = sanitizeUserForStorage(user);
-    setState((prev) => ({ ...prev, currentUser: safeUser }));
+    const nowISO = new Date().toISOString();
+    const updatedUser = { ...user, lastLogin: nowISO };
+    const safeUser = sanitizeUserForStorage(updatedUser);
+    setState((prev) => ({
+      ...prev,
+      currentUser: safeUser,
+      users: prev.users.map((u) => (u.id === safeUser.id ? { ...u, lastLogin: nowISO } : u)),
+    }));
     if (typeof window !== 'undefined') {
       const serialized = JSON.stringify(safeUser);
       if (remember) {
