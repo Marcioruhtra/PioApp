@@ -326,11 +326,9 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                 type="text"
                 placeholder="Gerado automático (EBX-XXXMMAA)"
                 value={formData.manualNumber}
-                onChange={(e) =>
-                  setFormData({ ...formData, manualNumber: e.target.value })
-                }
-                disabled={!canEditIdentificacao}
-                className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded font-mono font-bold bg-slate-50 dark:bg-slate-800 text-blue-900 dark:text-white focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400 disabled:opacity-60"
+                readOnly
+                disabled
+                className="w-full p-2 border border-slate-200 dark:border-slate-700 rounded font-mono font-bold bg-slate-100 dark:bg-slate-900 text-blue-900 dark:text-blue-300 cursor-not-allowed"
                 required
               />
             </div>

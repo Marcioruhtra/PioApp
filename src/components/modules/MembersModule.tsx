@@ -1417,6 +1417,49 @@ export const MembersModule: React.FC = () => {
 
       {activeView === 'members' && (
         <div className="space-y-6 w-full max-w-full min-w-0">
+          {/* Aviso de Duplicidade de Número de Matrícula para o Diretor */}
+          {(() => {
+            const manualCountMap = new Map<string, Member[]>();
+            for (const m of state.members) {
+              const num = String(m.manualNumber || '').trim().toLowerCase();
+              if (!num) continue;
+              const list = manualCountMap.get(num) || [];
+              list.push(m);
+              manualCountMap.set(num, list);
+            }
+            const duplicates = Array.from(manualCountMap.entries()).filter(([_, mems]) => mems.length > 1);
+            if (duplicates.length === 0 || (!isAdmin && !isDirector)) return null;
+
+            return (
+              <div className="p-4 rounded-xl border border-rose-300 bg-rose-50 dark:bg-rose-950/50 text-rose-950 dark:text-rose-200 space-y-3">
+                <div className="flex items-center gap-2 font-bold text-sm">
+                  <AlertTriangle className="w-5 h-5 text-rose-700 dark:text-rose-400 shrink-0" />
+                  <span>Atenção Diretor: Foram detetados números de matrícula duplicados no sistema!</span>
+                </div>
+                <p className="text-xs leading-relaxed">
+                  O sistema encontrou membros com números de matrícula repetidos. Como o número é gerado automaticamente, utilize o botão <strong>Editar Ficha</strong> num dos membros com número duplicado para ajustar o número de matrícula para um valor único.
+                </p>
+                <div className="space-y-2 pt-1">
+                  {duplicates.map(([num, mems]) => (
+                    <div key={num} className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <strong className="font-mono text-rose-700 dark:text-rose-400">Nº {num.toUpperCase()}:</strong>{' '}
+                        {mems.map((m) => `${m.fullName} (${m.id})`).join(' e ')}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(mems[1])}
+                        className="px-3 py-1 bg-rose-900 hover:bg-rose-800 text-white font-bold rounded text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Edit2 className="w-3 h-3" />
+                        <span>Corrigir Matrícula de {mems[1].fullName}</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
           {/* Barra de Filtros e Pesquisa */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-stretch md:items-center gap-3 justify-between w-full max-w-full min-w-0">
             <div className="relative w-full md:w-80">
@@ -3864,7 +3907,7 @@ export const MembersModule: React.FC = () => {
                                       setDocRequestItems((prev) => prev.filter((item) => item !== docItem));
                                     }
                                   }}
-                                  className="sr-only"
+                                  className="rounded text-amber-900"
                                 />
                                 <span>{ENROLLMENT_DOC_ITEM_LABELS[docItem]}</span>
                               </label>
@@ -4004,8 +4047,9 @@ export const MembersModule: React.FC = () => {
                 <input
                   type="text"
                   value={approveEnrollmentForm.manualNumber}
-                  onChange={(e) => setApproveEnrollmentForm({ ...approveEnrollmentForm, manualNumber: e.target.value })}
-                  className="w-full p-2 border border-slate-200 rounded font-mono font-bold text-blue-900"
+                  readOnly
+                  disabled
+                  className="w-full p-2 border border-slate-200 rounded font-mono font-bold bg-slate-100 text-blue-900 cursor-not-allowed"
                   required
                 />
               </div>
