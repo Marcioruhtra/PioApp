@@ -56,6 +56,7 @@ import {
   EnrollmentEditScope,
   MemberReconfirmationReviewRequest,
   MemberPortalRequest,
+  ViceSecretaryAuthorizationRequest,
 } from '../../types';
 import {
   evaluateIdentityCardValidity,
@@ -121,6 +122,12 @@ import {
   isDirectionMember,
   isPendingMemberAccountConfirmation,
 } from '../../services/accountSyncService';
+import {
+  VICE_SECRETARY_OPERATION_LABELS,
+  canUserAuthorizeViceSecretaryOp,
+  canUserManageViceMinutePermission,
+} from '../../services/viceRoleService';
+import { normalizeActivityType } from '../../utils/activityUtils';
 
 export const MembersModule: React.FC = () => {
   const {
@@ -164,19 +171,24 @@ export const MembersModule: React.FC = () => {
     rejectPendingMemberAccount,
     exportEnrollmentReconfirmationList,
     respondToRequest,
+    decideViceSecretaryAuthorization,
+    grantViceSecretaryMinutePermission,
+    requestViceSecretaryMinutePermission,
   } = useClub();
 
   const isAdmin = currentUser.role === 'admin_tecnico' || can('audit', 'ADMIN');
   const isSecretary = currentUser.role === 'secretario';
+  const isViceSecretary = currentUser.role === 'vice_secretario';
   const isDirector = currentUser.role === 'diretor';
   const isAssociateDirector = currentUser.role === 'diretor_associado';
   const isDirectorOrSecretary = isDirector || isSecretary || isAdmin;
+  const canViewSecretaryViceTab = isSecretary || isViceSecretary || isDirector || isAdmin;
   const canManageTeams = isDirector || isAssociateDirector || isSecretary || isAdmin;
-  const canEdit = can('members', 'EDIT') || isSecretary || isAdmin || isDirector || isAssociateDirector;
+  const canEdit = can('members', 'EDIT') || isSecretary || isViceSecretary || isAdmin || isDirector || isAssociateDirector;
   const canEditCategory = isAdmin || isSecretary || isDirector || isAssociateDirector;
   const canApproveEnrollments = can('members', 'APPROVE_ENROLLMENT');
   const canReviewReconfirmations =
-    isSecretary || isAdmin || canApproveEnrollments || can('members', 'EDIT');
+    isSecretary || isViceSecretary || isAdmin || canApproveEnrollments || can('members', 'EDIT');
   const canApproveMemberAccounts = hasApproveMemberAccountPermission(
     currentUser.role,
     state.settings.permissionsMatrix
@@ -206,7 +218,13 @@ export const MembersModule: React.FC = () => {
   );
 
   // Visualização e Navegação
-  const [activeView, setActiveView] = useState<'members' | 'enrollments' | 'authorizations' | 'updates'>('members');
+  const [activeView, setActiveView] = useState<'members' | 'enrollments' | 'authorizations' | 'updates' | 'secretary_vice'>('members');
+  const [viceAuthFilter, setViceAuthFilter] = useState<'pendente' | 'autorizado' | 'rejeitado' | 'todos'>('pendente');
+  const [viceDecisionModal, setViceDecisionModal] = useState<{
+    auth: ViceSecretaryAuthorizationRequest;
+    authorize: boolean;
+  } | null>(null);
+  const [viceDecisionReason, setViceDecisionReason] = useState('');
   const [enrollmentFilter, setEnrollmentFilter] = useState<'todos' | 'pendente' | 'em_analise' | 'rejeitado'>('todos');
   const [authFilter, setAuthFilter] = useState<'todos' | 'pendente' | 'aprovado' | 'rejeitado' | 'executado'>('todos');
   const [updatesFilter, setUpdatesFilter] = useState<'todos' | 'pendente' | 'em_analise' | 'concluidos' | 'rejeitado'>('todos');
@@ -638,6 +656,12 @@ export const MembersModule: React.FC = () => {
     const res = updateMember(editingMember.id, updates);
     if (res.success) {
       setEditingMember(null);
+      showFeedback(
+        'success',
+        res.pendingAuthorization
+          ? `Alteração na ficha de "${updates.fullName || editingMember.fullName}" submetida! Aguarda autorização obrigatória do Secretário para entrar em vigor.`
+          : `Ficha de "${updates.fullName || editingMember.fullName}" atualizada com sucesso.`
+      );
     } else {
       setEditError(res.error || 'Erro ao atualizar membro.');
     }
@@ -844,7 +868,12 @@ export const MembersModule: React.FC = () => {
 
     if (result.success) {
       setIsRegisterOpen(false);
-      showFeedback('success', `Membro "${formData.fullName.trim()}" registado oficialmente no cadastro.`);
+      showFeedback(
+        'success',
+        result.pendingAuthorization
+          ? `Registo de "${formData.fullName.trim()}" submetido e enviado para autorização obrigatória do Secretário.`
+          : `Membro "${formData.fullName.trim()}" registado oficialmente no cadastro.`
+      );
     }
 
     return result;
@@ -903,7 +932,9 @@ export const MembersModule: React.FC = () => {
     if (res.success) {
       showFeedback(
         'success',
-        docStatusForm.status === 'regularizado'
+        res.pendingAuthorization
+          ? `Definição de situação documental de "${documentationMember.fullName}" submetida para autorização obrigatória do Secretário.`
+          : docStatusForm.status === 'regularizado'
           ? `Situação documental de "${documentationMember.fullName}" marcada como Regularizada.`
           : `Situação documental de "${documentationMember.fullName}" marcada como Falta de Documento.`
       );
@@ -1413,6 +1444,38 @@ export const MembersModule: React.FC = () => {
             })()}
           </span>
         </button>
+
+        {canViewSecretaryViceTab && (
+          <button
+            type="button"
+            onClick={() => setActiveView('secretary_vice')}
+            className={`pb-3 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
+              activeView === 'secretary_vice'
+                ? 'border-blue-900 text-blue-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <UserCheck className="w-4 h-4" />
+            <span>Gestão da Secretaria (Vice-Secretário)</span>
+            {(() => {
+              const pendingOps = (state.viceSecretaryAuthorizations || []).filter(
+                (a) => a.status === 'pendente'
+              ).length;
+              const pendingMinuteReqs = (state.activities || []).filter(
+                (act) =>
+                  normalizeActivityType(act.type) === 'reuniao_comissao' &&
+                  Boolean(act.viceMinutePermissionRequestedAt) &&
+                  !act.viceMinutePermissionGranted
+              ).length;
+              const badgeTotal = pendingOps + pendingMinuteReqs;
+              return badgeTotal > 0 ? (
+                <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-amber-500 text-white animate-pulse">
+                  {badgeTotal}
+                </span>
+              ) : null;
+            })()}
+          </button>
+        )}
       </div>
 
       {activeView === 'members' && (
@@ -1598,7 +1661,7 @@ export const MembersModule: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {(canManageTeams || canEdit) && (
+                {(canManageTeams || (canEdit && !isViceSecretary)) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1626,7 +1689,7 @@ export const MembersModule: React.FC = () => {
                   </button>
                 )}
 
-                {(isSecretary || canEdit) && (
+                {(isSecretary || (canEdit && !isViceSecretary)) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1641,7 +1704,7 @@ export const MembersModule: React.FC = () => {
                   </button>
                 )}
 
-                {(can('members', 'ADMIN') || canEdit) && (
+                {(can('members', 'ADMIN') || (canEdit && !isViceSecretary)) && (
                   <button
                     type="button"
                     onClick={handleBatchRenewSelected}
@@ -3096,7 +3159,7 @@ export const MembersModule: React.FC = () => {
                       ? Object.entries(req.proposedChanges).filter(([, val]) => Boolean(val))
                       : [];
                     const isOpen = req.status === 'pendente' || req.status === 'em_analise';
-                    const canProcess = isDirectorOrSecretary || can('members', 'EDIT');
+                    const canProcess = isDirectorOrSecretary || isViceSecretary || can('members', 'EDIT');
 
                     return (
                       <div key={req.id} className="p-4 sm:p-5 space-y-3 hover:bg-slate-50/50 transition-colors">
@@ -3221,7 +3284,9 @@ export const MembersModule: React.FC = () => {
                                     if (res.success) {
                                       setUpdatesFeedback({
                                         type: 'success',
-                                        message: `Pedido ${req.id} marcado como Em Análise.`,
+                                        message: res.pendingAuthorization
+                                          ? `Análise do pedido ${req.id} registada e enviada para autorização obrigatória do Secretário.`
+                                          : `Pedido ${req.id} marcado como Em Análise.`,
                                       });
                                     } else {
                                       setUpdatesFeedback({
@@ -3286,6 +3351,308 @@ export const MembersModule: React.FC = () => {
                                 Rejeitar
                               </button>
                             </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {activeView === 'secretary_vice' && canViewSecretaryViceTab && (() => {
+        const allAuths = (state.viceSecretaryAuthorizations || []).slice().sort((a, b) =>
+          (b.requestedAt || '').localeCompare(a.requestedAt || '')
+        );
+        const filteredViceAuths = allAuths.filter((item) =>
+          viceAuthFilter === 'todos' ? true : item.status === viceAuthFilter
+        );
+        const pendingCount = allAuths.filter((a) => a.status === 'pendente').length;
+        const authorizedCount = allAuths.filter((a) => a.status === 'autorizado').length;
+        const rejectedCount = allAuths.filter((a) => a.status === 'rejeitado').length;
+
+        const commissionMeetings = (state.activities || [])
+          .filter((act) => normalizeActivityType(act.type) === 'reuniao_comissao')
+          .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''));
+
+        const canAuthorizeOps = canUserAuthorizeViceSecretaryOp(currentUser.role);
+        const canManageMinutePerms = canUserManageViceMinutePermission(currentUser.role);
+
+        return (
+          <div className="space-y-6 w-full max-w-full min-w-0">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <UserCheck className="w-4 h-4 text-blue-900" />
+                    <span>Autorizações Obrigatórias do Vice-Secretário</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Qualquer registo de membro, alteração de ficha, definição documental, marcação de atividade ou análise de pedido executada pelo Vice-Secretário exige autorização obrigatória do Secretário para entrar em vigor.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setViceAuthFilter('pendente')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold border cursor-pointer ${
+                      viceAuthFilter === 'pendente'
+                        ? 'bg-amber-100 text-amber-950 border-amber-300'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Pendentes ({pendingCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViceAuthFilter('autorizado')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold border cursor-pointer ${
+                      viceAuthFilter === 'autorizado'
+                        ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Autorizadas ({authorizedCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViceAuthFilter('rejeitado')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold border cursor-pointer ${
+                      viceAuthFilter === 'rejeitado'
+                        ? 'bg-rose-100 text-rose-900 border-rose-300'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Rejeitadas ({rejectedCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViceAuthFilter('todos')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold border cursor-pointer ${
+                      viceAuthFilter === 'todos'
+                        ? 'bg-blue-900 text-white border-blue-900'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Todas ({allAuths.length})
+                  </button>
+                </div>
+              </div>
+
+              {!canAuthorizeOps && (
+                <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-center gap-2">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isViceSecretary
+                      ? 'Acompanhe abaixo as tarefas executadas por si que aguardam autorização final do Secretário.'
+                      : 'Modo de consulta: apenas o Secretário titular pode autorizar ou rejeitar as operações executadas pelo Vice-Secretário.'}
+                  </span>
+                </div>
+              )}
+
+              {filteredViceAuths.length === 0 ? (
+                <EmptyState
+                  icon={ShieldCheck}
+                  title="Sem operações nesta categoria"
+                  description="Quando o Vice-Secretário executar um registo, alteração de ficha, atividade ou análise de pedido, o registo aparecerá aqui para autorização obrigatória do Secretário."
+                />
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                  {filteredViceAuths.map((auth) => (
+                    <div key={auth.id} className="p-4 space-y-3 bg-white hover:bg-slate-50/40">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono text-[11px] text-slate-500">{auth.id}</span>
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-semibold text-[11px]">
+                              {VICE_SECRETARY_OPERATION_LABELS[auth.operationType] || auth.operationType}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                                auth.status === 'autorizado'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : auth.status === 'rejeitado'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : 'bg-amber-100 text-amber-900'
+                              }`}
+                            >
+                              {auth.status === 'autorizado'
+                                ? 'Autorizada'
+                                : auth.status === 'rejeitado'
+                                ? 'Rejeitada'
+                                : 'Aguarda Secretário'}
+                            </span>
+                          </div>
+                          <h3 className="text-sm font-bold text-slate-900">{auth.title}</h3>
+                          <p className="text-xs text-slate-600">{auth.description}</p>
+                          <p className="text-[11px] text-slate-500">
+                            Executado por <strong>{auth.requestedByName}</strong> em {formatDateTimeAO(auth.requestedAt)}
+                          </p>
+                        </div>
+
+                        {auth.status === 'pendente' && canAuthorizeOps && (
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setViceDecisionReason('');
+                                setViceDecisionModal({ auth, authorize: true });
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Autorizar e Executar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setViceDecisionReason('');
+                                setViceDecisionModal({ auth, authorize: false });
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>Rejeitar</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {auth.changesSummary && auth.changesSummary.length > 0 && (
+                        <div className="border border-slate-200 rounded-lg overflow-hidden text-xs">
+                          <table className="w-full text-left border-collapse">
+                            <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 text-[11px]">
+                              <tr>
+                                <th className="py-1.5 px-3">Campo / Item</th>
+                                <th className="py-1.5 px-3">Estado Anterior</th>
+                                <th className="py-1.5 px-3">Operação Proposta</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {auth.changesSummary.map((row, idx) => (
+                                <tr key={`${auth.id}-chg-${idx}`}>
+                                  <td className="py-1.5 px-3 font-semibold text-slate-700">{row.label}</td>
+                                  <td className="py-1.5 px-3 text-slate-500">{row.beforeValue || '—'}</td>
+                                  <td className="py-1.5 px-3 font-semibold text-blue-900">{row.afterValue}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {auth.status !== 'pendente' && (
+                        <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-700">
+                          <strong>Decisão do Secretário ({auth.decidedByName || 'Secretário'}):</strong>{' '}
+                          {auth.decisionReason || '—'} {auth.decidedAt ? `· ${formatDateTimeAO(auth.decidedAt)}` : ''}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Permissão Prévia para Redação de Atas de Reunião da Comissão */}
+            <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs space-y-4">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-blue-900" />
+                  <span>Permissão Prévia para Redação de Atas (Reuniões da Comissão)</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  O Vice-Secretário não pode marcar reuniões da comissão e só pode redigir a ata oficial após autorização explícita concedida pela Secretária antes da elaboração.
+                </p>
+              </div>
+
+              {commissionMeetings.length === 0 ? (
+                <div className="p-4 text-xs text-slate-500 bg-slate-50 rounded-lg border border-slate-200">
+                  Nenhuma Reunião da Comissão agendada no momento.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                  {commissionMeetings.map((meeting) => {
+                    const granted = Boolean(meeting.viceMinutePermissionGranted);
+                    const hasRequest = Boolean(meeting.viceMinutePermissionRequestedAt) && !granted;
+                    return (
+                      <div key={meeting.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-bold text-slate-900">{meeting.title}</span>
+                            <span
+                              className={`px-2 py-0.5 text-[10px] font-bold rounded ${
+                                granted
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : hasRequest
+                                  ? 'bg-amber-100 text-amber-900'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {granted
+                                ? 'Autorizado p/ Vice-Secretário'
+                                : hasRequest
+                                ? 'Pedido Pendente'
+                                : 'Bloqueado p/ Vice-Secretário'}
+                            </span>
+                            {meeting.minute && (
+                              <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-blue-50 text-blue-900 border border-blue-200">
+                                Ata {meeting.minute.minuteNumber}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            Data: {formatDateAO(meeting.startDate)} · Local: {meeting.location}
+                            {granted && meeting.viceMinutePermissionGrantedByName
+                              ? ` · Autorizado por ${meeting.viceMinutePermissionGrantedByName}`
+                              : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {canManageMinutePerms && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = grantViceSecretaryMinutePermission(meeting.id, !granted);
+                                if (res.success) {
+                                  showFeedback(
+                                    'success',
+                                    !granted
+                                      ? `Permissão para redigir a ata de "${meeting.title}" concedida ao Vice-Secretário.`
+                                      : `Permissão para redigir a ata de "${meeting.title}" revogada.`
+                                  );
+                                } else {
+                                  showFeedback('error', res.error || 'Erro ao atualizar permissão.');
+                                }
+                              }}
+                              className={`px-3 py-1.5 text-xs font-bold rounded-lg cursor-pointer ${
+                                granted
+                                  ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
+                                  : 'bg-blue-900 text-white hover:bg-blue-800'
+                              }`}
+                            >
+                              {granted ? 'Revogar Permissão de Ata' : 'Permitir Redigir Ata'}
+                            </button>
+                          )}
+
+                          {isViceSecretary && !granted && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = requestViceSecretaryMinutePermission(meeting.id);
+                                if (res.success) {
+                                  showFeedback('success', `Pedido de permissão enviado à Secretária para "${meeting.title}".`);
+                                } else {
+                                  showFeedback('error', res.error || 'Erro ao solicitar permissão.');
+                                }
+                              }}
+                              className="px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg cursor-pointer"
+                            >
+                              {hasRequest ? 'Reenviar Pedido à Secretária' : 'Solicitar Permissão'}
+                            </button>
                           )}
                         </div>
                       </div>
@@ -6269,7 +6636,9 @@ export const MembersModule: React.FC = () => {
                   if (res.success) {
                     setUpdatesFeedback({
                       type: 'success',
-                      message: `Pedido ${requestDecisionModal.request.id} atualizado com sucesso.`,
+                      message: res.pendingAuthorization
+                        ? `Análise do pedido ${requestDecisionModal.request.id} registada e enviada para autorização obrigatória do Secretário.`
+                        : `Pedido ${requestDecisionModal.request.id} atualizado com sucesso.`,
                     });
                     setRequestDecisionModal(null);
                     setRequestDecisionError(null);
@@ -6497,6 +6866,89 @@ export const MembersModule: React.FC = () => {
               </div>
             </form>
           )}
+        </Modal>
+      )}
+
+      {/* MODAL: Decisão de Autorização Obrigatória (Vice-Secretário -> Secretário) */}
+      {viceDecisionModal && (
+        <Modal
+          isOpen={Boolean(viceDecisionModal)}
+          onClose={() => {
+            setViceDecisionModal(null);
+            setViceDecisionReason('');
+          }}
+          title={
+            viceDecisionModal.authorize
+              ? 'Autorizar e Executar Operação do Vice-Secretário'
+              : 'Rejeitar Operação do Vice-Secretário'
+          }
+          description={viceDecisionModal.auth.title}
+          maxWidth="md"
+        >
+          <div className="space-y-4 text-xs">
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-700">
+              {viceDecisionModal.auth.description}
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                {viceDecisionModal.authorize
+                  ? 'Observação de Autorização (Opcional)'
+                  : 'Motivo da Rejeição *'}
+              </label>
+              <textarea
+                rows={3}
+                value={viceDecisionReason}
+                onChange={(e) => setViceDecisionReason(e.target.value)}
+                placeholder={
+                  viceDecisionModal.authorize
+                    ? 'Ex.: Conferido e autorizado pela Secretaria...'
+                    : 'Indique o motivo pelo qual a operação não foi autorizada...'
+                }
+                className="w-full p-2.5 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setViceDecisionModal(null);
+                  setViceDecisionReason('');
+                }}
+                className="px-3.5 py-2 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = decideViceSecretaryAuthorization(
+                    viceDecisionModal.auth.id,
+                    viceDecisionModal.authorize,
+                    viceDecisionReason
+                  );
+                  if (res.success) {
+                    showFeedback(
+                      'success',
+                      viceDecisionModal.authorize
+                        ? `Operação "${viceDecisionModal.auth.title}" autorizada e executada oficialmente.`
+                        : `Operação "${viceDecisionModal.auth.title}" rejeitada.`
+                    );
+                    setViceDecisionModal(null);
+                    setViceDecisionReason('');
+                  } else {
+                    showFeedback('error', res.error || 'Não foi possível processar a decisão.');
+                  }
+                }}
+                className={`px-4 py-2 font-bold text-white rounded-lg cursor-pointer ${
+                  viceDecisionModal.authorize
+                    ? 'bg-emerald-700 hover:bg-emerald-800'
+                    : 'bg-rose-700 hover:bg-rose-800'
+                }`}
+              >
+                {viceDecisionModal.authorize ? 'Confirmar Autorização' : 'Confirmar Rejeição'}
+              </button>
+            </div>
+          </div>
         </Modal>
       )}
 

@@ -40,6 +40,7 @@ import {
   TeamTask,
   TeamNote,
   TeamAward,
+  ViceSecretaryAuthorizationRequest,
 } from '../types';
 import {
   INITIAL_ACCOUNTS,
@@ -103,6 +104,7 @@ export interface ClubDatabaseState {
   musicItems?: MusicItem[];
   enrollmentRequests?: MemberEnrollmentRequest[];
   reconfirmationRequests?: MemberReconfirmationReviewRequest[];
+  viceSecretaryAuthorizations?: ViceSecretaryAuthorizationRequest[];
   requests?: MemberPortalRequest[];
   teamChatMessages?: TeamChatMessage[];
   teamTasks?: TeamTask[];
@@ -159,6 +161,7 @@ export function createCleanCloudShellState(): ClubDatabaseState {
     musicItems: [],
     enrollmentRequests: [],
     reconfirmationRequests: [],
+    viceSecretaryAuthorizations: [],
     requests: [],
     teamChatMessages: [],
     teamTasks: [],
@@ -222,6 +225,7 @@ export function loadInitialState(): ClubDatabaseState {
     quotaWaivers: [],
     musicItems: INITIAL_MUSIC_ITEMS,
     enrollmentRequests: [],
+    viceSecretaryAuthorizations: [],
     teamChatMessages: [],
   };
 }
@@ -350,6 +354,7 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
     musicItems: [],
     enrollmentRequests: [],
     reconfirmationRequests: [],
+    viceSecretaryAuthorizations: [],
     requests: [],
     teamChatMessages: [],
     updatedAt: now,
@@ -487,6 +492,9 @@ export function cleanSystemStorageSpace(
       (req) => req.status === 'pendente' || req.status === 'em_analise'
     ),
     reconfirmationRequests: (currentState.reconfirmationRequests || []).filter(
+      (req) => req.status === 'pendente'
+    ),
+    viceSecretaryAuthorizations: (currentState.viceSecretaryAuthorizations || []).filter(
       (req) => req.status === 'pendente'
     ),
     requests: [],

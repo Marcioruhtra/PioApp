@@ -36,6 +36,7 @@ import {
   XCircle,
   Paperclip,
   Edit3,
+  Star,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { formatKz, parseKzToCents } from '../../utils/currency';
@@ -78,14 +79,19 @@ import {
   resolveQuotaConfig,
 } from '../../services/quotaService';
 import { getStrictLinkedMember, getMemberTeamLabel } from '../../services/accountSyncService';
+import { ROLE_LABELS } from '../../services/permissionService';
 import {
   ACTIVITY_TYPE_COLORS,
+  COMMISSION_AUTOMATIC_ROLES,
   downloadActivityICS,
   getActivityDateOnly,
   getActivityStageLabel,
   getActivityTimeRangeLabel,
   getActivityTypeLabel,
+  getAutomaticCommissionRoleForMember,
+  getMemberPortalHighlightedCommissionMeetings,
   getMemberPortalVisibleActivities,
+  normalizeActivityType,
 } from '../../utils/activityUtils';
 import {
   buildMemberAttendanceHistory,
@@ -163,9 +169,17 @@ export const MemberPortalModule: React.FC = () => {
   const member = getStrictLinkedMember(currentUser, state.members);
   const memberId = member?.id || '';
 
-  // Atividades estritamente autorizadas pelo Diretor para o Portal do Membro
+  // Atividades autorizadas pelo Diretor e Reuniões da Comissão em que o membro está selecionado
   const todayISO = getTodayISODate();
-  const portalActivities = getMemberPortalVisibleActivities(state.activities);
+  const portalViewerContext = {
+    member,
+    user: currentUser,
+    users: state.users,
+  };
+  const portalActivities = getMemberPortalVisibleActivities(state.activities, portalViewerContext);
+  const highlightedCommissionMeetings = member
+    ? getMemberPortalHighlightedCommissionMeetings(state.activities, portalViewerContext, todayISO)
+    : [];
   const upcomingPortalActivities = portalActivities.filter((a) => {
     const refDate = getActivityDateOnly(a.endDate) || getActivityDateOnly(a.startDate);
     return refDate >= todayISO && a.stage !== 'realizado';
@@ -666,6 +680,123 @@ export const MemberPortalModule: React.FC = () => {
             </div>
           )}
 
+          {/* Destaque Automático: Reuniões da Comissão para Participantes Selecionados */}
+          {highlightedCommissionMeetings.length > 0 && (
+            <div className="bg-gradient-to-r from-amber-50 via-white to-blue-50 rounded-xl border-2 border-amber-300 shadow-xs p-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-200 pb-3">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-700 shrink-0">
+                    <Star className="w-4 h-4 fill-amber-500 text-amber-600" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 text-[10px] font-black uppercase bg-amber-500 text-white rounded">
+                        Em Destaque
+                      </span>
+                      <h2 className="text-xs font-black uppercase tracking-wider text-slate-900">
+                        Reunião da Comissão ({highlightedCommissionMeetings.length})
+                      </h2>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      Convocatória automática e exclusiva para os membros selecionados para esta reunião.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActivePortalTab('agenda');
+                    setAgendaScopeFilter('proximas');
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-blue-900 hover:underline cursor-pointer self-start sm:self-auto"
+                >
+                  <span>Abrir na Agenda</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {highlightedCommissionMeetings.map((act) => {
+                  const tRange = getActivityTimeRangeLabel(act);
+                  const endDateOnly = getActivityDateOnly(act.endDate);
+                  const startDateOnly = getActivityDateOnly(act.startDate);
+                  const hasDistinctEnd = Boolean(endDateOnly && endDateOnly !== startDateOnly);
+                  const autoRole =
+                    (COMMISSION_AUTOMATIC_ROLES.includes(currentUser.role) ? currentUser.role : null) ||
+                    getAutomaticCommissionRoleForMember(member, state.users);
+
+                  return (
+                    <div
+                      key={act.id}
+                      className="p-4 rounded-xl bg-white border border-amber-200 shadow-2xs space-y-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold uppercase bg-purple-100 text-purple-900 border border-purple-200 rounded">
+                          <Star className="w-3 h-3 text-amber-600 fill-amber-500" />
+                          <span>Reunião da Comissão</span>
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 text-[10px] font-bold rounded border ${
+                            autoRole
+                              ? 'bg-amber-50 text-amber-900 border-amber-200'
+                              : 'bg-blue-50 text-blue-900 border-blue-200'
+                          }`}
+                        >
+                          {autoRole
+                            ? `Convocatória Automática · ${ROLE_LABELS[autoRole]?.label || autoRole}`
+                            : 'Selecionado pela Secretaria/Direção'}
+                        </span>
+                      </div>
+
+                      <div>
+                        <h3 className="text-sm font-black text-slate-900">{act.title}</h3>
+                        <div className="text-[11px] text-slate-600 mt-1 flex items-center gap-2.5 flex-wrap">
+                          <span className="inline-flex items-center gap-1 font-semibold">
+                            <Calendar className="w-3.5 h-3.5 text-blue-900" />
+                            <span>
+                              {formatDateAO(act.startDate)}
+                              {hasDistinctEnd ? ` até ${formatDateAO(act.endDate)}` : ''}
+                            </span>
+                          </span>
+                          {tRange && (
+                            <span className="inline-flex items-center gap-1 font-semibold">
+                              <Clock className="w-3.5 h-3.5 text-blue-900" />
+                              <span>{tRange}</span>
+                            </span>
+                          )}
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                            <span>{act.location}</span>
+                          </span>
+                        </div>
+                      </div>
+
+                      {act.description && (
+                        <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-100 rounded-lg p-2.5 line-clamp-2">
+                          {act.description}
+                        </p>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[10px] font-bold uppercase text-blue-900 bg-blue-50 px-2 py-0.5 rounded">
+                          Fase: {getActivityStageLabel(act.stage)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => downloadActivityICS(act, state.settings.clubName)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Exportar .ics</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Situação Documental e Reconfirmação na Secretaria */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -999,15 +1130,26 @@ export const MemberPortalModule: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {upcomingPortalActivities.slice(0, 3).map((act) => {
                   const tRange = getActivityTimeRangeLabel(act);
+                  const isCommissionHighlight = normalizeActivityType(act.type) === 'reuniao_comissao';
                   return (
                     <div
                       key={act.id}
-                      className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-1.5 text-xs"
+                      className={`p-3 rounded-lg border space-y-1.5 text-xs ${
+                        isCommissionHighlight
+                          ? 'border-amber-300 bg-amber-50/40'
+                          : 'border-slate-200 bg-slate-50/70'
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="text-[10px] font-bold text-blue-900 uppercase">
                           {getActivityTypeLabel(act.type)}
                         </span>
+                        {isCommissionHighlight && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[9px] font-black uppercase bg-amber-500 text-white rounded">
+                            <Star className="w-2.5 h-2.5 fill-white" />
+                            <span>Destaque</span>
+                          </span>
+                        )}
                       </div>
                       <h3 className="font-bold text-slate-900 truncate">{act.title}</h3>
                       <p className="text-[11px] text-slate-600">
@@ -1438,14 +1580,26 @@ export const MemberPortalModule: React.FC = () => {
                       ? state.fees.find((f) => f.id === act.feeDefinitionId)
                       : undefined;
 
+                  const isCommissionHighlight = normalizeActivityType(act.type) === 'reuniao_comissao';
+
                   return (
                     <div
                       key={act.id}
-                      className={`bg-white rounded-xl border border-slate-200 border-l-4 ${typeStyle.border} p-5 shadow-xs space-y-4`}
+                      className={`rounded-xl border border-l-4 ${
+                        isCommissionHighlight
+                          ? 'bg-amber-50/30 border-amber-300 border-l-amber-500'
+                          : `bg-white border-slate-200 ${typeStyle.border}`
+                      } p-5 shadow-xs space-y-4`}
                     >
                       <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                         <div className="space-y-1.5 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
+                            {isCommissionHighlight && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-black uppercase bg-amber-500 text-white rounded">
+                                <Star className="w-3 h-3 fill-white" />
+                                <span>Em Destaque</span>
+                              </span>
+                            )}
                             <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${typeStyle.badge}`}>
                               {getActivityTypeLabel(act.type)}
                             </span>

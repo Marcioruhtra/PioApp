@@ -153,6 +153,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
     currentUser.role === 'diretor' ||
     currentUser.role === 'admin_tecnico' ||
     currentUser.role === 'secretario' ||
+    currentUser.role === 'vice_secretario' ||
     currentUser.role === 'diretor_associado';
 
 

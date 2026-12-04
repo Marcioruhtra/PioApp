@@ -234,6 +234,27 @@ export const ROLE_PERMISSIONS_MATRIX: Record<RoleType, Record<ModuleName, Permis
     music: ['VIEW', 'CREATE'],
     my_team: ['VIEW', 'CREATE', 'DELETE'],
   },
+  vice_secretario: {
+    dashboard: ['VIEW'],
+    associate_director: [],
+    members: ['VIEW', 'CREATE', 'EDIT', 'EXPORT', 'PRINT'],
+    treasury: [],
+    activities: ['VIEW', 'CREATE', 'EDIT', 'EXPORT', 'PRINT'],
+    training: [],
+    documents: ['VIEW', 'CREATE', 'PRINT', 'EXPORT'],
+    member_portal: ['VIEW'],
+    requests: ['VIEW', 'CREATE'],
+    reports: ['VIEW', 'PRINT'],
+    settings: ['VIEW'],
+    audit: ['VIEW'],
+    chaplaincy: ['VIEW'],
+    suggestions: [],
+    messaging: ['VIEW', 'CREATE'],
+    inventory: ['VIEW', 'CREATE'],
+    awards: ['VIEW', 'CREATE'],
+    music: ['VIEW', 'CREATE'],
+    my_team: ['VIEW', 'CREATE'],
+  },
   tesoureiro: {
     dashboard: ['VIEW'],
     associate_director: [],
@@ -244,6 +265,27 @@ export const ROLE_PERMISSIONS_MATRIX: Record<RoleType, Record<ModuleName, Permis
     documents: ['VIEW', 'CREATE', 'PRINT', 'EXPORT'],
     member_portal: ['VIEW'],
     requests: ['VIEW', 'APPROVE'],
+    reports: ['VIEW', 'EXPORT', 'PRINT'],
+    settings: ['VIEW'],
+    audit: ['VIEW'],
+    chaplaincy: ['VIEW'],
+    suggestions: [],
+    messaging: ['VIEW', 'CREATE'],
+    inventory: ['VIEW'],
+    awards: ['VIEW'],
+    music: ['VIEW'],
+    my_team: ['VIEW', 'CREATE'],
+  },
+  vice_tesoureiro: {
+    dashboard: ['VIEW'],
+    associate_director: [],
+    members: ['VIEW'],
+    treasury: ['VIEW', 'CREATE', 'EXPORT', 'PRINT'],
+    activities: ['VIEW', 'VIEW_ACTIVITY_FINANCIALS'],
+    training: ['VIEW'],
+    documents: ['VIEW', 'CREATE', 'PRINT', 'EXPORT'],
+    member_portal: ['VIEW'],
+    requests: ['VIEW'],
     reports: ['VIEW', 'EXPORT', 'PRINT'],
     settings: ['VIEW'],
     audit: ['VIEW'],
@@ -381,18 +423,26 @@ export const ROLE_LABELS: Record<RoleType, { label: string; description: string 
   },
   secretario: {
     label: 'Secretário',
-    description: 'Registo e validação de membros, atas oficiais, folhas de presenças e declarações.',
+    description: 'Registo e validação de membros, atas oficiais, folhas de presenças, declarações e autorização de atos do Vice-Secretário.',
+  },
+  vice_secretario: {
+    label: 'Vice-Secretário',
+    description: 'Apoio à Secretaria: regista/edita fichas, marca atividades e analisa pedidos (sujeito a autorização obrigatória do Secretário); atas com permissão prévia.',
   },
   tesoureiro: {
     label: 'Tesoureiro',
-    description: 'Cobrança de quotas em Kz, recibos oficiais, conciliação bancária/caixa e fecho mensal.',
+    description: 'Cobrança de quotas em Kz, recibos oficiais, conciliação bancária/caixa, fecho mensal e gestão de permissões do Vice-Tesoureiro.',
+  },
+  vice_tesoureiro: {
+    label: 'Vice-Tesoureiro',
+    description: 'Apoio à Tesouraria: emissão de recibos e pedido de despesas; análise de comprovativos e regularização de quotas mediante permissão do Tesoureiro.',
   },
   instrutor: {
     label: 'Instrutor / Guia',
     description: 'Acompanhamento de módulos, medalhas, cumprimento de requisitos e presenças.',
   },
   membro: {
-    label: 'Membro / Encarregado',
+    label: 'Membro',
     description: 'Acesso exclusivo aos próprios dados, extrato de quotas, envio de comprovativos e pedidos.',
   },
   capelao: {
@@ -560,17 +610,39 @@ export const syncPermissionsMatrix = (
         }
       }
     }
+
+    // Regras institucionais inalteráveis para Vice-Tesoureiro:
+    // Nunca pode aprovar/executar despesas, nem executar fecho mensal ou reabrir mês fiscal.
+    if (role === 'vice_tesoureiro' && Array.isArray(synced.vice_tesoureiro?.treasury)) {
+      synced.vice_tesoureiro.treasury = synced.vice_tesoureiro.treasury.filter(
+        (act) =>
+          act !== 'APPROVE' &&
+          act !== 'ARCHIVE' &&
+          act !== 'REOPEN' &&
+          act !== 'WAIVE_QUOTA_DEBT' &&
+          act !== 'ADMIN' &&
+          act !== 'DELETE_ACCOUNT' &&
+          act !== 'DELETE_RUBRIC' &&
+          act !== 'CONFIGURE_QUOTAS'
+      );
+    }
   }
 
   return synced;
 };
 
 /**
- * Em Gestão de Atividades e Reuniões, os papéis membro, capelão, tesoureiro e diretor_associado
+ * Em Gestão de Atividades e Reuniões, os papéis membro, capelão, tesoureiro, vice_tesoureiro e diretor_associado
  * não visualizam a sub-aba sensível de Presenças e Frequência.
  */
 export const canViewActivitiesAttendanceTab = (role: RoleType): boolean => {
-  return role !== 'membro' && role !== 'capelao' && role !== 'tesoureiro' && role !== 'diretor_associado';
+  return (
+    role !== 'membro' &&
+    role !== 'capelao' &&
+    role !== 'tesoureiro' &&
+    role !== 'vice_tesoureiro' &&
+    role !== 'diretor_associado'
+  );
 };
 
 /**
@@ -874,5 +946,93 @@ export const shouldShowActivityContributionsSection = (
       activityReceiptsCount > 0
   );
 };
+
+export const VICE_TREASURER_BLOCKED_TREASURY_ACTIONS: readonly PermissionAction[] = [
+  'APPROVE',
+  'ARCHIVE',
+  'REOPEN',
+  'WAIVE_QUOTA_DEBT',
+  'ADMIN',
+  'DELETE_ACCOUNT',
+  'DELETE_RUBRIC',
+  'CONFIGURE_QUOTAS',
+];
+
+export const canViceSecretaryScheduleMeetings = (role: RoleType): boolean => {
+  return role !== 'vice_secretario';
+};
+
+export const canDraftActivityMinute = (
+  role: RoleType,
+  activity?: { viceMinutePermissionGranted?: boolean } | null,
+  permissionsMatrix?: Record<RoleType, Record<ModuleName, PermissionAction[]>>
+): boolean => {
+  const hasCreate =
+    permissionsMatrix?.[role] && Array.isArray(permissionsMatrix[role].activities)
+      ? permissionsMatrix[role].activities.includes('CREATE')
+      : hasPermission(role, 'activities', 'CREATE');
+  if (!hasCreate) return false;
+  if (role === 'vice_secretario') {
+    return Boolean(activity?.viceMinutePermissionGranted);
+  }
+  return true;
+};
+
+export const canAnalyzeReportedReceipts = (
+  role: RoleType,
+  viceTreasurerConfig?: { allowAnalyzeReportedReceipts?: boolean } | null,
+  permissionsMatrix?: Record<RoleType, Record<ModuleName, PermissionAction[]>>
+): boolean => {
+  if (role === 'vice_tesoureiro') {
+    return Boolean(viceTreasurerConfig?.allowAnalyzeReportedReceipts);
+  }
+  if (permissionsMatrix?.[role] && Array.isArray(permissionsMatrix[role].treasury)) {
+    return permissionsMatrix[role].treasury.includes('APPROVE');
+  }
+  return hasPermission(role, 'treasury', 'APPROVE');
+};
+
+export const canRegularizeQuotas = (
+  role: RoleType,
+  viceTreasurerConfig?: { allowRegularizeQuotas?: boolean } | null,
+  permissionsMatrix?: Record<RoleType, Record<ModuleName, PermissionAction[]>>
+): boolean => {
+  if (role === 'vice_tesoureiro') {
+    return Boolean(viceTreasurerConfig?.allowRegularizeQuotas);
+  }
+  if (permissionsMatrix?.[role] && Array.isArray(permissionsMatrix[role].treasury)) {
+    return permissionsMatrix[role].treasury.includes('CREATE');
+  }
+  return hasPermission(role, 'treasury', 'CREATE');
+};
+
+export const canApproveOrExecuteExpense = (
+  role: RoleType,
+  mode: 'approve' | 'pay',
+  permissionsMatrix?: Record<RoleType, Record<ModuleName, PermissionAction[]>>
+): boolean => {
+  if (role === 'vice_tesoureiro') return false;
+  if (mode === 'approve') {
+    if (permissionsMatrix?.[role] && Array.isArray(permissionsMatrix[role].treasury)) {
+      return permissionsMatrix[role].treasury.includes('APPROVE');
+    }
+    return hasPermission(role, 'treasury', 'APPROVE');
+  }
+  if (role === 'admin_tecnico' || role === 'diretor' || role === 'tesoureiro') {
+    return true;
+  }
+  if (permissionsMatrix?.[role] && Array.isArray(permissionsMatrix[role].treasury)) {
+    return (
+      permissionsMatrix[role].treasury.includes('CREATE') ||
+      permissionsMatrix[role].treasury.includes('APPROVE')
+    );
+  }
+  return hasPermission(role, 'treasury', 'CREATE') || hasPermission(role, 'treasury', 'APPROVE');
+};
+
+export const canViewMonthlyClosingTab = (role: RoleType): boolean => {
+  return role !== 'vice_tesoureiro';
+};
+
 
 

@@ -8,7 +8,9 @@ export type RoleType =
   | 'diretor' 
   | 'diretor_associado'
   | 'secretario' 
+  | 'vice_secretario'
   | 'tesoureiro' 
+  | 'vice_tesoureiro'
   | 'instrutor' 
   | 'membro'
   | 'capelao'
@@ -371,6 +373,7 @@ export interface ClubActivity {
   visibleInMemberPortal?: boolean;
   memberPortalPublishedByName?: string;
   memberPortalPublishedAt?: string;
+  commissionParticipantIds?: string[];
   rsvps?: ActivityRsvpRecord[];
   hasCost?: boolean;
   hasMemberContribution?: boolean;
@@ -380,6 +383,12 @@ export interface ClubActivity {
   tasks: ActivityTask[];
   attendees: ActivityAttendanceRecord[];
   minute?: StructuredMinute;
+  viceMinutePermissionGranted?: boolean;
+  viceMinutePermissionGrantedByUserId?: string;
+  viceMinutePermissionGrantedByName?: string;
+  viceMinutePermissionGrantedAt?: string;
+  viceMinutePermissionRequestedAt?: string;
+  viceMinutePermissionRequestedByName?: string;
   feeDefinitionId?: string;
   expenseRequestId?: string;
   createdAt: string;
@@ -653,6 +662,45 @@ export interface EnrollmentScheduleConfig {
   updatedByRole?: RoleType;
 }
 
+export interface ViceTreasurerDelegationConfig {
+  allowAnalyzeReportedReceipts: boolean;
+  allowRegularizeQuotas: boolean;
+  updatedAt?: string;
+  updatedByUserId?: string;
+  updatedByName?: string;
+}
+
+export type ViceSecretaryOperationType =
+  | 'registo_membro'
+  | 'edicao_membro'
+  | 'situacao_documental_membro'
+  | 'marcacao_atividade'
+  | 'edicao_atividade'
+  | 'analise_pedido_atualizacao';
+
+export interface ViceSecretaryAuthorizationRequest {
+  id: string;
+  operationType: ViceSecretaryOperationType;
+  title: string;
+  description: string;
+  requestedByUserId: string;
+  requestedByName: string;
+  requestedByRole: RoleType;
+  requestedAt: string;
+  status: 'pendente' | 'autorizado' | 'rejeitado';
+  targetMemberId?: string;
+  targetMemberName?: string;
+  targetActivityId?: string;
+  targetRequestId?: string;
+  payload: Record<string, unknown>;
+  changesSummary?: Array<{ label: string; beforeValue?: string; afterValue: string }>;
+  decidedByUserId?: string;
+  decidedByName?: string;
+  decidedByRole?: RoleType;
+  decidedAt?: string;
+  decisionReason?: string;
+}
+
 export interface ClubSettings {
   clubName: string;
   headquarters?: string;
@@ -672,6 +720,7 @@ export interface ClubSettings {
   permissionsMatrix?: Record<RoleType, Record<ModuleName, PermissionAction[]>>;
   quotaConfig?: QuotaConfig;
   enrollmentConfig?: EnrollmentScheduleConfig;
+  viceTreasurerConfig?: ViceTreasurerDelegationConfig;
 }
 
 export type ChaplaincyCategory = 'pedido_oracao' | 'aconselhamento' | 'visita_apoio' | 'outro';

@@ -49,7 +49,11 @@ export function isNotificationAuthorizedForUser(
   // 5. Isolamento por Módulo Funcional (Roteamento Confidencial Automático)
   // Operações de Tesouraria são estritamente da Tesouraria
   if (notif.category === 'financial' || notif.targetModule === 'treasury') {
-    return user.role === 'tesoureiro' || user.role === 'admin_tecnico';
+    return (
+      user.role === 'tesoureiro' ||
+      user.role === 'vice_tesoureiro' ||
+      user.role === 'admin_tecnico'
+    );
   }
 
   // Operações de Capelania são estritamente da Capelania e Direção
@@ -59,7 +63,11 @@ export function isNotificationAuthorizedForUser(
 
   // Operações de Secretaria / Gestão de Membros são estritamente da Secretaria
   if (notif.targetModule === 'members') {
-    return user.role === 'secretario' || user.role === 'admin_tecnico';
+    return (
+      user.role === 'secretario' ||
+      user.role === 'vice_secretario' ||
+      user.role === 'admin_tecnico'
+    );
   }
 
   // Operações de Formação / Instrutoria

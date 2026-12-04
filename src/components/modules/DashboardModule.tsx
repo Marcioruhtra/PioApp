@@ -93,6 +93,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
     currentUser.role === 'diretor_associado' ||
     currentUser.role === 'diretor' ||
     currentUser.role === 'secretario' ||
+    currentUser.role === 'vice_secretario' ||
     currentUser.role === 'instrutor' ||
     currentUser.role === 'admin_tecnico';
 
@@ -177,7 +178,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
   const onlineUsers = React.useMemo(() => {
     let list = (state.users || []).map((u) => {
       const lastLoginTime = u.lastLogin ? new Date(u.lastLogin).getTime() : 0;
-      const isCoreActiveUser = u.active && ['diretor', 'secretario', 'tesoureiro', 'instrutor', 'capelao', 'diretor_associado'].includes(u.role);
+      const isCoreActiveUser = u.active && ['diretor', 'secretario', 'vice_secretario', 'tesoureiro', 'vice_tesoureiro', 'instrutor', 'capelao', 'diretor_associado'].includes(u.role);
       const isOnline = u.id === currentUser.id || isCoreActiveUser || (lastLoginTime > 0 && nowTime - lastLoginTime < 86400000);
       return {
         ...u,

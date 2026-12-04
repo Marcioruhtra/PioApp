@@ -33,6 +33,7 @@ export const CLOUD_STATE_KEYS: (keyof ClubDatabaseState)[] = [
   'musicItems',
   'enrollmentRequests',
   'reconfirmationRequests',
+  'viceSecretaryAuthorizations',
   'requests',
   'teamChatMessages',
   'teamTasks',

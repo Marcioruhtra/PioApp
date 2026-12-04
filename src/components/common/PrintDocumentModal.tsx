@@ -827,7 +827,7 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
             }
             signerRole={
               document.documentType === 'ata'
-                ? resolvedSigner.role === 'secretario'
+                ? resolvedSigner.role === 'secretario' || resolvedSigner.role === 'vice_secretario'
                   ? resolvedSigner.roleLabel
                   : `Secretário(a) da Ata · ${resolvedSigner.roleLabel}`
                 : resolvedSigner.roleLabel

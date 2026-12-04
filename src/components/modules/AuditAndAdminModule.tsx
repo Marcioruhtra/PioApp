@@ -32,6 +32,7 @@ import {
   ROLE_PERMISSIONS_MATRIX,
   filterVisibleAccessAccounts,
   hasApproveMemberAccountPermission,
+  VICE_TREASURER_BLOCKED_TREASURY_ACTIONS,
 } from '../../services/permissionService';
 import { isPendingMemberAccountConfirmation } from '../../services/accountSyncService';
 import { firebaseStatus } from '../../services/firebaseConfig';
@@ -1058,12 +1059,19 @@ export const AuditAndAdminModule: React.FC = () => {
                           p.action === 'DELETE_MEMBER_UPLOADS' ||
                           p.action === 'EXPORT_ENROLLMENT_RECONF_LISTS' ||
                           p.action === 'VIEW_ACTIVITY_FINANCIALS';
-                        const isDisplayedChecked = isDeleteUploadsExclusive
+                        const isViceTreasurerBlockedAction =
+                          selectedRoleForRBAC === 'vice_tesoureiro' &&
+                          p.module === 'treasury' &&
+                          VICE_TREASURER_BLOCKED_TREASURY_ACTIONS.includes(p.action);
+                        const isDisplayedChecked = isViceTreasurerBlockedAction
+                          ? false
+                          : isDeleteUploadsExclusive
                           ? (selectedRoleForRBAC === 'diretor' || selectedRoleForRBAC === 'secretario') && hasThisPerm
                           : hasThisPerm;
                         const canToggleThisPerm =
                           (isAdminOnlyPerm ? currentUser.role === 'admin_tecnico' : canToggleModulePerm) &&
-                          isRoleEligibleForDeleteUploads;
+                          isRoleEligibleForDeleteUploads &&
+                          !isViceTreasurerBlockedAction;
                         return (
                           <label key={`${p.module}-${p.action}`} className={`flex items-center gap-2 text-xs ${canToggleThisPerm ? 'text-slate-700 cursor-pointer hover:text-blue-900' : 'text-slate-400 cursor-not-allowed'}`}>
                             <input 
@@ -1078,10 +1086,14 @@ export const AuditAndAdminModule: React.FC = () => {
                               className="w-3.5 h-3.5 text-blue-900 rounded focus:ring-blue-900 cursor-pointer disabled:cursor-not-allowed"
                             />
                             <span>{p.description}</span>
+                            {isViceTreasurerBlockedAction && (
+                              <span className="text-[10px] font-bold text-rose-600">(Regra Fixa)</span>
+                            )}
                             {isDeleteUploadsExclusive && !isRoleEligibleForDeleteUploads && (
                               <span className="text-[10px] text-slate-400">(Exclusivo Diretor e Secretário)</span>
                             )}
                             {(!isDeleteUploadsExclusive || isRoleEligibleForDeleteUploads) &&
+                              !isViceTreasurerBlockedAction &&
                               (p.action === 'WAIVE_QUOTA_DEBT' || p.action === 'APPROVE_ENROLLMENT' || p.action === 'MANAGE_ENROLLMENT_PERIOD' || p.action === 'MANAGE_RECONFIRMATION_PERIOD' || p.action === 'APPROVE_MEMBER_ACCOUNT' || p.action === 'DELETE_MEMBER_UPLOADS' || p.action === 'EXPORT_ENROLLMENT_RECONF_LISTS' || p.action === 'VIEW_ACTIVITY_FINANCIALS') &&
                               currentUser.role !== 'admin_tecnico' && (
                                 <span className="text-[10px] text-slate-400">(Apenas Admin)</span>
@@ -1515,7 +1527,7 @@ export const AuditAndAdminModule: React.FC = () => {
               }}
               className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900"
             >
-              {(['membro', 'instrutor', 'tesoureiro', 'secretario', 'capelao', 'diretor_musica', 'diretor_associado', 'diretor', 'admin_tecnico'] as RoleType[]).map((roleOption) => (
+              {(['membro', 'instrutor', 'tesoureiro', 'vice_tesoureiro', 'secretario', 'vice_secretario', 'capelao', 'diretor_musica', 'diretor_associado', 'diretor', 'admin_tecnico'] as RoleType[]).map((roleOption) => (
                 <option key={roleOption} value={roleOption}>
                   {ROLE_LABELS[roleOption]?.label || roleOption}
                 </option>
@@ -1612,7 +1624,7 @@ export const AuditAndAdminModule: React.FC = () => {
                   <span>Competência do Diretor:</span>
                 </p>
                 <p className="mt-1 text-slate-600">
-                  O Diretor pode promover a todos os cargos operacionais (<strong>Diretor-associado</strong>, <strong>Secretário</strong>, <strong>Tesoureiro</strong>, <strong>Instrutor</strong>, <strong>Capelão</strong> e <strong>Membro</strong>). Não é permitido promover a <strong>Administrador Técnico</strong> nem a <strong>Diretor</strong>.
+                  O Diretor pode promover a todos os cargos operacionais (<strong>Diretor-associado</strong>, <strong>Secretário</strong>, <strong>Vice-Secretário</strong>, <strong>Tesoureiro</strong>, <strong>Vice-Tesoureiro</strong>, <strong>Instrutor</strong>, <strong>Capelão</strong> e <strong>Membro</strong>). Não é permitido promover a <strong>Administrador Técnico</strong> nem a <strong>Diretor</strong>.
                 </p>
               </div>
             ) : (
@@ -1625,7 +1637,7 @@ export const AuditAndAdminModule: React.FC = () => {
             )}
 
             <div className="space-y-2">
-              {(['diretor_musica', 'diretor_associado', 'secretario', 'tesoureiro', 'instrutor', 'capelao', 'membro', 'diretor', 'admin_tecnico'] as RoleType[])
+              {(['diretor_musica', 'diretor_associado', 'secretario', 'vice_secretario', 'tesoureiro', 'vice_tesoureiro', 'instrutor', 'capelao', 'membro', 'diretor', 'admin_tecnico'] as RoleType[])
                 .filter((r) => {
                   // Se for Diretor: NÃO pode promover a Administrador nem a Diretor
                   if (currentUser.role === 'diretor' && !can('audit', 'ADMIN')) {
@@ -2024,7 +2036,7 @@ export const AuditAndAdminModule: React.FC = () => {
                   onChange={(e) => setEditUserForm({ ...editUserForm, role: e.target.value as RoleType })}
                   className="w-full p-2 border border-slate-200 rounded"
                 >
-                  {(['membro', 'instrutor', 'tesoureiro', 'secretario', 'capelao', 'diretor_musica', 'diretor_associado', 'diretor', 'admin_tecnico'] as RoleType[]).map((roleOption) => (
+                  {(['membro', 'instrutor', 'tesoureiro', 'vice_tesoureiro', 'secretario', 'vice_secretario', 'capelao', 'diretor_musica', 'diretor_associado', 'diretor', 'admin_tecnico'] as RoleType[]).map((roleOption) => (
                     <option key={roleOption} value={roleOption}>
                       {ROLE_LABELS[roleOption]?.label || roleOption}
                     </option>

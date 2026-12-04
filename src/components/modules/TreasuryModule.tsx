@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Wallet,
   Receipt,
@@ -32,6 +32,7 @@ import {
   BookOpen,
   Paperclip,
   Users,
+  ShieldCheck,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import {
@@ -57,6 +58,7 @@ import {
   getRubricsCatalogFees,
   getSelectableInstitutionalFees,
   getTodayISODate,
+  isFixedQuotaRubric,
   isFiscalPeriodLocked,
   MemberQuotaSummary,
   resolveQuotaConfig,
@@ -72,6 +74,13 @@ import { EmptyState } from '../common/EmptyState';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { ProofDocumentViewerModal } from '../common/ProofDocumentViewerModal';
 import { Base64PdfFrame } from '../common/Base64PdfFrame';
+import {
+  ROLE_LABELS,
+  canAnalyzeReportedReceipts,
+  canApproveOrExecuteExpense,
+  canRegularizeQuotas,
+  canViewMonthlyClosingTab,
+} from '../../services/permissionService';
 
 export const TreasuryModule: React.FC = () => {
   const {
@@ -98,14 +107,53 @@ export const TreasuryModule: React.FC = () => {
     waiveMemberQuotaDebt,
     waiveAllPendingQuotaDebts,
     reverseQuotaDebtWaiver,
+    updateViceTreasurerPermissions,
   } = useClub();
 
   const hasFullTreasuryView = can('treasury', 'VIEW');
+  const isViceTreasurer = currentUser.role === 'vice_tesoureiro';
+  const isTreasurer = currentUser.role === 'tesoureiro';
+  const viceTreasuryConfig = state.settings.viceTreasurerConfig;
+  const canAnalyzeProofs = canAnalyzeReportedReceipts(
+    currentUser.role,
+    viceTreasuryConfig,
+    state.settings.permissionsMatrix
+  );
+  const canRegularize = canRegularizeQuotas(
+    currentUser.role,
+    viceTreasuryConfig,
+    state.settings.permissionsMatrix
+  );
+  const canApproveExpense = canApproveOrExecuteExpense(
+    currentUser.role,
+    'approve',
+    state.settings.permissionsMatrix
+  );
+  const canPayExpense = canApproveOrExecuteExpense(
+    currentUser.role,
+    'pay',
+    state.settings.permissionsMatrix
+  );
+  const canSeeClosingsTab = canViewMonthlyClosingTab(currentUser.role);
+  const canSeeViceTreasuryTab =
+    currentUser.role === 'tesoureiro' ||
+    currentUser.role === 'vice_tesoureiro' ||
+    currentUser.role === 'diretor' ||
+    currentUser.role === 'admin_tecnico';
 
   // Separadores da Tesouraria
   const [activeTab, setActiveTab] = useState<
-    'overview' | 'quotas' | 'receipts' | 'expenses' | 'closings' | 'proofs' | 'rubrics'
+    'overview' | 'quotas' | 'receipts' | 'expenses' | 'closings' | 'proofs' | 'rubrics' | 'vice_treasury'
   >(hasFullTreasuryView ? 'overview' : 'quotas');
+
+  useEffect(() => {
+    if (!canSeeClosingsTab && activeTab === 'closings') {
+      setActiveTab(hasFullTreasuryView ? 'overview' : 'quotas');
+    }
+    if (!canSeeViceTreasuryTab && activeTab === 'vice_treasury') {
+      setActiveTab(hasFullTreasuryView ? 'overview' : 'quotas');
+    }
+  }, [canSeeClosingsTab, canSeeViceTreasuryTab, activeTab, hasFullTreasuryView]);
 
   // Estados dos Modais
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
@@ -417,11 +465,18 @@ export const TreasuryModule: React.FC = () => {
     [state.fees, state.settings]
   );
 
-  // Opções para o campo "Taxa / Quota Institucional" (garante sempre a Quota Regular fixa)
-  const selectableInstitutionalFees = useMemo(
+  // Opções para o campo "Taxa / Quota Institucional" (exclui quota fixa se Vice-Tesoureiro não tiver permissão)
+  const rawSelectableInstitutionalFees = useMemo(
     () => getSelectableInstitutionalFees(state.fees, state.settings),
     [state.fees, state.settings]
   );
+
+  const selectableInstitutionalFees = useMemo(() => {
+    if (!isViceTreasurer || canRegularize) return rawSelectableInstitutionalFees;
+    return rawSelectableInstitutionalFees.filter(
+      (f) => !isFixedQuotaRubric(f, state.settings, state.fees)
+    );
+  }, [rawSelectableInstitutionalFees, isViceTreasurer, canRegularize, state.settings, state.fees]);
 
   const todayISO = getTodayISODate();
 
@@ -860,16 +915,31 @@ export const TreasuryModule: React.FC = () => {
             >
               Rubricas Financeiras
             </button>
-            <button
-              onClick={() => setActiveTab('closings')}
-              className={`px-4 py-2.5 font-semibold transition-colors border-b-2 -mb-px ${
-                activeTab === 'closings'
-                  ? 'border-blue-900 text-blue-900'
-                  : 'border-transparent text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              Fecho Mensal e Reconciliação
-            </button>
+            {canSeeClosingsTab && (
+              <button
+                onClick={() => setActiveTab('closings')}
+                className={`px-4 py-2.5 font-semibold transition-colors border-b-2 -mb-px ${
+                  activeTab === 'closings'
+                    ? 'border-blue-900 text-blue-900'
+                    : 'border-transparent text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                Fecho Mensal e Reconciliação
+              </button>
+            )}
+            {canSeeViceTreasuryTab && (
+              <button
+                onClick={() => setActiveTab('vice_treasury')}
+                className={`px-4 py-2.5 font-semibold transition-colors border-b-2 -mb-px flex items-center gap-1.5 ${
+                  activeTab === 'vice_treasury'
+                    ? 'border-blue-900 text-blue-900'
+                    : 'border-transparent text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Gestão do Vice-Tesoureiro</span>
+              </button>
+            )}
           </>
         )}
       </div>
@@ -985,7 +1055,7 @@ export const TreasuryModule: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {can('treasury', 'CREATE') && (
+              {canRegularize && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1049,6 +1119,15 @@ export const TreasuryModule: React.FC = () => {
               )}
             </div>
           </div>
+
+          {isViceTreasurer && !canRegularize && (
+            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center gap-2.5">
+              <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                A <strong>regularização de quotas</strong> (individual e em lote) encontra-se bloqueada para o Vice-Tesoureiro até que o <strong>Tesoureiro</strong> conceda permissão prévia na aba <strong>Gestão do Vice-Tesoureiro</strong>.
+              </span>
+            </div>
+          )}
 
           {/* Indicadores de Recálculo Global de Quotas */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1314,7 +1393,7 @@ export const TreasuryModule: React.FC = () => {
                               >
                                 <Eye className="w-3.5 h-3.5" />
                               </button>
-                              {can('treasury', 'CREATE') && (
+                              {canRegularize && (
                                 <button
                                   type="button"
                                   onClick={() => openRegularizeModal(s)}
@@ -1480,6 +1559,15 @@ export const TreasuryModule: React.FC = () => {
               </span>
             </div>
 
+            {isViceTreasurer && !canAnalyzeProofs && (
+              <div className="mx-4 sm:mx-6 mt-4 p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center gap-2.5">
+                <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  O Vice-Tesoureiro pode visualizar os comprovativos submetidos, mas a <strong>aprovação ou rejeição</strong> só é liberada quando o <strong>Tesoureiro</strong> conceder permissão prévia na aba <strong>Gestão do Vice-Tesoureiro</strong>.
+                </span>
+              </div>
+            )}
+
             {state.paymentProofs.length === 0 ? (
               <EmptyState
                 icon={Receipt}
@@ -1540,7 +1628,7 @@ export const TreasuryModule: React.FC = () => {
                           <span>Ver Comprovativo</span>
                         </button>
 
-                        {isPending && can('treasury', 'APPROVE') && (
+                        {isPending && canAnalyzeProofs && (
                           <>
                             <button
                               onClick={() => {
@@ -1582,6 +1670,14 @@ export const TreasuryModule: React.FC = () => {
       {/* CONTEÚDO 3: Despesas e Aprovações */}
       {activeTab === 'expenses' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden w-full max-w-full min-w-0">
+          {isViceTreasurer && (
+            <div className="m-4 p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center gap-2.5">
+              <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                Como <strong>Vice-Tesoureiro</strong>, pode solicitar novas despesas, mas em nenhuma circunstância pode <strong>aprovar, recusar ou executar o pagamento</strong> de despesas.
+              </span>
+            </div>
+          )}
           <div className="divide-y divide-slate-100">
             {state.expenses.map((exp) => (
               <div key={exp.id} className="p-4 hover:bg-slate-50/80 transition-colors">
@@ -1650,7 +1746,7 @@ export const TreasuryModule: React.FC = () => {
                     <div className="text-base font-black text-slate-900 tabular-nums">{formatKz(exp.amountInCents)}</div>
 
                     <div className="flex items-center gap-2">
-                      {exp.status === 'solicitado' && can('treasury', 'APPROVE') && (
+                      {exp.status === 'solicitado' && canApproveExpense && (
                         <>
                           <button
                             onClick={() => {
@@ -1682,7 +1778,7 @@ export const TreasuryModule: React.FC = () => {
                         </>
                       )}
 
-                      {exp.status === 'aprovado' && (can('treasury', 'CREATE') || can('treasury', 'APPROVE') || currentUser.role === 'admin_tecnico' || currentUser.role === 'diretor' || currentUser.role === 'tesoureiro') && (
+                      {exp.status === 'aprovado' && canPayExpense && (
                         <button
                           onClick={() => {
                             const preferredAccount = state.accounts.find(a => a.active && a.currentBalanceInCents >= exp.amountInCents) 
@@ -1869,8 +1965,8 @@ export const TreasuryModule: React.FC = () => {
         </Modal>
       )}
 
-      {/* CONTEÚDO 5: Fecho Mensal e Reconciliação */}
-      {activeTab === 'closings' && (
+      {/* CONTEÚDO 5: Fecho Mensal e Reconciliação (Oculto ao Vice-Tesoureiro) */}
+      {activeTab === 'closings' && canSeeClosingsTab && (
         <div className="space-y-5 w-full max-w-full min-w-0">
           {/* 1. Barra de Controlo do Período & Estado Fiscal */}
           <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4 w-full max-w-full min-w-0">
@@ -2369,6 +2465,179 @@ export const TreasuryModule: React.FC = () => {
         </div>
       )}
 
+      {/* CONTEÚDO 6: Gestão do Vice-Tesoureiro */}
+      {activeTab === 'vice_treasury' && canSeeViceTreasuryTab && (
+        <div className="space-y-4 w-full max-w-full min-w-0">
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-blue-900" />
+                  <h2 className="text-sm font-black text-slate-900 uppercase tracking-wide">
+                    Gestão e Delegação de Competências — Vice-Tesoureiro
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-1">
+                  O <strong>Tesoureiro</strong> define quais operações delegáveis o <strong>Vice-Tesoureiro</strong> está autorizado a executar. As restantes restrições são institucionais e permanentes.
+                </p>
+              </div>
+              {viceTreasuryConfig?.updatedAt && (
+                <div className="text-[11px] text-slate-500 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-200 shrink-0">
+                  Última atualização: <strong>{viceTreasuryConfig.updatedByName || 'Tesoureiro'}</strong> em{' '}
+                  {formatDateTimeAO(viceTreasuryConfig.updatedAt)}
+                </div>
+              )}
+            </div>
+
+            {!isTreasurer && (
+              <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-950 flex items-center gap-2">
+                <Lock className="w-4 h-4 text-blue-900 shrink-0" />
+                <span>
+                  Apenas o <strong>Tesoureiro</strong> titular pode ativar ou revogar as permissões delegáveis abaixo. O seu perfil visualiza o estado atual em modo de consulta.
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Permissão 1: Analisar recibos/comprovativos reportados */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-4">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-slate-900">
+                      Analisar Comprovativos / Recibos Reportados
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded ${
+                        viceTreasuryConfig?.allowAnalyzeReportedReceipts
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {viceTreasuryConfig?.allowAnalyzeReportedReceipts ? 'Permitido' : 'Bloqueado'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Autoriza o Vice-Tesoureiro a validar ou rejeitar comprovativos de pagamento reportados pelos membros no Portal do Membro, gerando o respetivo recibo oficial quando aprovados.
+                  </p>
+                </div>
+
+                {isTreasurer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextValue = !viceTreasuryConfig?.allowAnalyzeReportedReceipts;
+                      const res = updateViceTreasurerPermissions({
+                        allowAnalyzeReportedReceipts: nextValue,
+                      });
+                      if (res.success) {
+                        showFeedback(
+                          'success',
+                          nextValue
+                            ? 'Permissão concedida: o Vice-Tesoureiro pode agora analisar comprovativos reportados.'
+                            : 'Permissão revogada: análise de comprovativos reportados bloqueada ao Vice-Tesoureiro.'
+                        );
+                      } else {
+                        showFeedback('error', res.error || 'Erro ao atualizar permissão.');
+                      }
+                    }}
+                    className={`w-full py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      viceTreasuryConfig?.allowAnalyzeReportedReceipts
+                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                        : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                    }`}
+                  >
+                    {viceTreasuryConfig?.allowAnalyzeReportedReceipts
+                      ? 'Revogar Análise de Comprovativos'
+                      : 'Permitir Análise de Comprovativos'}
+                  </button>
+                )}
+              </div>
+
+              {/* Permissão 2: Regularizar Quotas */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-4">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-slate-900">
+                      Regularizar Quotas de Membros
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded ${
+                        viceTreasuryConfig?.allowRegularizeQuotas
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {viceTreasuryConfig?.allowRegularizeQuotas ? 'Permitido' : 'Bloqueado'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Autoriza o Vice-Tesoureiro a regularizar quotas individuais ou em lote na aba Regularização de Quotas e a emitir recibos vinculados à rubrica de Quota Fixa.
+                  </p>
+                </div>
+
+                {isTreasurer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextValue = !viceTreasuryConfig?.allowRegularizeQuotas;
+                      const res = updateViceTreasurerPermissions({
+                        allowRegularizeQuotas: nextValue,
+                      });
+                      if (res.success) {
+                        showFeedback(
+                          'success',
+                          nextValue
+                            ? 'Permissão concedida: o Vice-Tesoureiro pode agora regularizar quotas.'
+                            : 'Permissão revogada: regularização de quotas bloqueada ao Vice-Tesoureiro.'
+                        );
+                      } else {
+                        showFeedback('error', res.error || 'Erro ao atualizar permissão.');
+                      }
+                    }}
+                    className={`w-full py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      viceTreasuryConfig?.allowRegularizeQuotas
+                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                        : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                    }`}
+                  >
+                    {viceTreasuryConfig?.allowRegularizeQuotas
+                      ? 'Revogar Regularização de Quotas'
+                      : 'Permitir Regularização de Quotas'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Quadro informativo de competências fixas vs bloqueadas */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+              <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/50 space-y-2">
+                <h4 className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                  <span>Operações Nativas do {ROLE_LABELS.vice_tesoureiro.label}</span>
+                </h4>
+                <ul className="text-xs text-emerald-900 space-y-1.5 list-disc list-inside">
+                  <li>Consultar saldos, extratos de contas, recibos e rubricas financeiras.</li>
+                  <li>Emitir recibos manuais oficiais (rubricas gerais; quota fixa depende da permissão acima).</li>
+                  <li>Submeter novos pedidos de despesa para apreciação da Tesouraria/Direção.</li>
+                </ul>
+              </div>
+
+              <div className="p-4 rounded-xl border border-rose-200 bg-rose-50/50 space-y-2">
+                <h4 className="text-xs font-bold text-rose-900 flex items-center gap-1.5">
+                  <Lock className="w-4 h-4 text-rose-700" />
+                  <span>Operações Permanentemente Bloqueadas</span>
+                </h4>
+                <ul className="text-xs text-rose-900 space-y-1.5 list-disc list-inside">
+                  <li><strong>Despesas:</strong> Não pode aprovar, recusar nem executar pagamentos em nenhuma circunstância.</li>
+                  <li><strong>Fecho Mensal e Reconciliação:</strong> Aba sempre oculta; não pode executar fecho mensal nem solicitar ou executar reabertura do mês.</li>
+                  <li><strong>Configuração Fiscal:</strong> Não pode zerar dívidas, alterar valor das quotas nem eliminar contas ou rubricas.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODAL 1: Emissão de Recibo Oficial */}
       <Modal
         isOpen={isReceiptModalOpen}
@@ -2421,11 +2690,16 @@ export const TreasuryModule: React.FC = () => {
 
           <div>
             <label className="block text-slate-700 font-semibold mb-1">Taxa / Quota Institucional</label>
+            {isViceTreasurer && !canRegularize && (
+              <div className="mb-2 p-2.5 bg-amber-50 border border-amber-200 rounded text-[11px] text-amber-900">
+                Rubricas de <strong>Quota Regular</strong> encontram-se ocultas porque o Tesoureiro ainda não concedeu permissão de regularização de quotas.
+              </div>
+            )}
             <select
               value={
                 selectableInstitutionalFees.some((f) => f.id === receiptForm.feeDefinitionId)
                   ? receiptForm.feeDefinitionId
-                  : selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID
+                  : selectableInstitutionalFees[0]?.id || ''
               }
               onChange={(e) => setReceiptForm({ ...receiptForm, feeDefinitionId: e.target.value })}
               className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900"
@@ -2661,7 +2935,7 @@ export const TreasuryModule: React.FC = () => {
       </Modal>
 
       {/* MODAL 3: Reabertura de Mês Fiscal */}
-      {isReopenModalOpen && (
+      {isReopenModalOpen && canSeeClosingsTab && (
         <Modal
           isOpen={isReopenModalOpen}
           onClose={() => {
@@ -2946,7 +3220,7 @@ export const TreasuryModule: React.FC = () => {
         }}
       />
       {/* MODAL: Fecho Mensal e Reconciliação */}
-      {isCloseMonthModalOpen && (
+      {isCloseMonthModalOpen && canSeeClosingsTab && (
         <Modal
           isOpen={isCloseMonthModalOpen}
           onClose={() => {

@@ -33,6 +33,8 @@ import {
   List,
   CalendarDays,
   Sparkles,
+  Star,
+  Lock,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import {
@@ -49,10 +51,13 @@ import { Modal } from '../common/Modal';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { signInWithGoogleCalendar, getCalendarAccessToken, syncActivityToGoogleCalendar } from '../../services/googleCalendarService';
 import {
+  ROLE_LABELS,
   canViewActivitiesAttendanceTab,
   hasViewActivityFinancialsPermission,
   shouldShowActivityCostsSection,
   shouldShowActivityContributionsSection,
+  canViceSecretaryScheduleMeetings,
+  canDraftActivityMinute,
 } from '../../services/permissionService';
 import { getMemberTeamLabel } from '../../services/accountSyncService';
 import { resolveMinuteOfficers } from '../../utils/documentSigner';
@@ -60,13 +65,17 @@ import {
   ACTIVITY_TYPE_COLORS,
   canActivityHaveMinute,
   canManageActivityPortalVisibility,
+  canManageCommissionParticipants,
   doesActivityOccurOnDate,
   downloadActivityICS,
   getActivityDateOnly,
   getActivityStageLabel,
   getActivityTimeRangeLabel,
   getActivityTypeLabel,
+  getAutomaticCommissionRoleForMember,
+  getEligibleCommissionMembers,
   getPreviousCommissionMinute,
+  isMemberSelectedForCommission,
   normalizeActivityStage,
   normalizeActivityType,
   parseDeliberationsToTaskDrafts,
@@ -85,6 +94,7 @@ export const ActivitiesModule: React.FC = () => {
     updateActivityStage,
     decideActivityApproval,
     toggleActivityPortalVisibility,
+    updateCommissionParticipants,
     deleteActivity,
     toggleAttendance,
     batchToggleAttendance,
@@ -93,6 +103,8 @@ export const ActivitiesModule: React.FC = () => {
     updateTaskInActivity,
     deleteTaskFromActivity,
     saveMinuteToActivity,
+    grantViceSecretaryMinutePermission,
+    requestViceSecretaryMinutePermission,
     createFeeDefinition,
     updateFeeDefinition,
     createReceipt,
@@ -108,6 +120,10 @@ export const ActivitiesModule: React.FC = () => {
     currentUser.role,
     state.settings.permissionsMatrix
   );
+  const canSelectCommissionParticipants = canManageCommissionParticipants(currentUser.role);
+  const canScheduleMeetings = canViceSecretaryScheduleMeetings(currentUser.role);
+  const isViceSecretary = currentUser.role === 'vice_secretario';
+  const isSecretary = currentUser.role === 'secretario';
   const [mainTab, setMainTab] = useState<'atividades' | 'presencas'>('atividades');
 
   // Vista de Calendário & Filtros da Aba Principal
@@ -142,6 +158,10 @@ export const ActivitiesModule: React.FC = () => {
   );
   const [isNewActivityOpen, setIsNewActivityOpen] = useState(false);
   const [editingActivityId, setEditingActivityId] = useState<string | null>(null);
+  const [commissionSearch, setCommissionSearch] = useState('');
+  const [isCommissionParticipantsModalOpen, setIsCommissionParticipantsModalOpen] = useState(false);
+  const [commissionModalSelectedIds, setCommissionModalSelectedIds] = useState<string[]>([]);
+  const [commissionModalSearch, setCommissionModalSearch] = useState('');
   const [isMinuteModalOpen, setIsMinuteModalOpen] = useState(false);
   const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
@@ -174,6 +194,7 @@ export const ActivitiesModule: React.FC = () => {
     stage: 'preparacao' as ActivityStage,
     requiresDirectorApproval: false,
     visibleInMemberPortal: false,
+    commissionParticipantIds: [] as string[],
     costEstimatedInCents: 0,
     hasCost: false,
     costEstimatedStr: '',
@@ -292,10 +313,12 @@ export const ActivitiesModule: React.FC = () => {
   const openCreateActivityModal = () => {
     setEditingActivityId(null);
     setActivityError(null);
+    setCommissionSearch('');
     setActivityForm({
       ...defaultActivityForm,
       department: state.settings.departments?.[0]?.name || 'Instrução Geral',
       startDate: getTodayISODate(),
+      commissionParticipantIds: [],
     });
     setIsNewActivityOpen(true);
   };
@@ -317,6 +340,7 @@ export const ActivitiesModule: React.FC = () => {
 
     setEditingActivityId(act.id);
     setActivityError(null);
+    setCommissionSearch('');
     setActivityForm({
       title: act.title,
       type: normalizeActivityType(act.type),
@@ -330,6 +354,9 @@ export const ActivitiesModule: React.FC = () => {
       stage: normalizeActivityStage(act.stage),
       requiresDirectorApproval: Boolean(act.requiresDirectorApproval),
       visibleInMemberPortal: Boolean(act.visibleInMemberPortal),
+      commissionParticipantIds: Array.isArray(act.commissionParticipantIds)
+        ? act.commissionParticipantIds
+        : [],
       costEstimatedInCents: act.costEstimatedInCents || 0,
       hasCost: Boolean(act.hasCost || act.costEstimatedInCents > 0),
       costEstimatedStr: act.costEstimatedInCents > 0 ? String(Math.round(act.costEstimatedInCents / 100)) : '',
@@ -399,6 +426,7 @@ export const ActivitiesModule: React.FC = () => {
         }
       }
 
+      const isCommissionType = normalizeActivityType(activityForm.type) === 'reuniao_comissao';
       const res = updateActivity(editingActivityId, {
         title: activityForm.title.trim(),
         type: activityForm.type,
@@ -411,9 +439,14 @@ export const ActivitiesModule: React.FC = () => {
         description: activityForm.description.trim() || undefined,
         stage: activityForm.stage,
         requiresDirectorApproval: activityForm.requiresDirectorApproval,
-        visibleInMemberPortal: canManagePortalVisibility
+        visibleInMemberPortal: isCommissionType
+          ? true
+          : canManagePortalVisibility
           ? activityForm.visibleInMemberPortal
           : existingAct?.visibleInMemberPortal,
+        commissionParticipantIds: isCommissionType
+          ? activityForm.commissionParticipantIds
+          : undefined,
         hasCost: Boolean(activityForm.hasCost && costInCents > 0),
         costEstimatedInCents: costInCents,
         hasMemberContribution: Boolean(activityForm.hasMemberContribution && feeDefId),
@@ -425,8 +458,13 @@ export const ActivitiesModule: React.FC = () => {
         setIsNewActivityOpen(false);
         setEditingActivityId(null);
         setActivityError(null);
-        setActivityActionFeedback({ type: 'success', message: 'Atividade atualizada com sucesso.' });
-        setTimeout(() => setActivityActionFeedback(null), 4000);
+        setActivityActionFeedback({
+          type: 'success',
+          message: res.pendingAuthorization
+            ? 'Alteração registada pelo Vice-Secretário e enviada para autorização obrigatória do Secretário.'
+            : 'Atividade atualizada com sucesso.',
+        });
+        setTimeout(() => setActivityActionFeedback(null), 5000);
       } else {
         setActivityError(res.error || 'Erro ao atualizar atividade.');
       }
@@ -455,6 +493,7 @@ export const ActivitiesModule: React.FC = () => {
       }
     }
 
+    const isCommissionType = normalizeActivityType(activityForm.type) === 'reuniao_comissao';
     const res = createActivity({
       title: activityForm.title.trim(),
       type: activityForm.type,
@@ -467,7 +506,14 @@ export const ActivitiesModule: React.FC = () => {
       description: activityForm.description.trim() || undefined,
       stage: activityForm.stage,
       requiresDirectorApproval: activityForm.requiresDirectorApproval,
-      visibleInMemberPortal: canManagePortalVisibility ? activityForm.visibleInMemberPortal : false,
+      visibleInMemberPortal: isCommissionType
+        ? true
+        : canManagePortalVisibility
+        ? activityForm.visibleInMemberPortal
+        : false,
+      commissionParticipantIds: isCommissionType
+        ? activityForm.commissionParticipantIds
+        : undefined,
       hasCost: Boolean(activityForm.hasCost && costInCents > 0),
       hasMemberContribution: Boolean(activityForm.hasMemberContribution && feeDefId),
       costEstimatedInCents: costInCents,
@@ -484,8 +530,13 @@ export const ActivitiesModule: React.FC = () => {
       setIsNewActivityOpen(false);
       setActivityError(null);
       setActivityForm(defaultActivityForm);
-      setActivityActionFeedback({ type: 'success', message: 'Atividade agendada com sucesso.' });
-      setTimeout(() => setActivityActionFeedback(null), 4000);
+      setActivityActionFeedback({
+        type: 'success',
+        message: res.pendingAuthorization
+          ? 'Atividade agendada pelo Vice-Secretário e enviada para autorização obrigatória do Secretário.'
+          : 'Atividade agendada com sucesso.',
+      });
+      setTimeout(() => setActivityActionFeedback(null), 5000);
     } else {
       setActivityError(res.error || 'Erro ao criar atividade.');
     }
@@ -494,6 +545,14 @@ export const ActivitiesModule: React.FC = () => {
   const openMinuteModal = () => {
     const activityRef = currentActivity || selectedActivity;
     if (!activityRef || !canActivityHaveMinute(activityRef.type)) return;
+    if (!canDraftActivityMinute(currentUser.role, activityRef, state.settings.permissionsMatrix)) {
+      setActivityActionFeedback({
+        type: 'error',
+        message: 'O Vice-Secretário só pode redigir a ata após permissão prévia concedida pela Secretária.',
+      });
+      setTimeout(() => setActivityActionFeedback(null), 5000);
+      return;
+    }
     const existingMinute = activityRef.minute;
     const presentIds =
       activityRef.attendees?.filter((a) => a.present).map((a) => a.memberId) || [];
@@ -586,6 +645,13 @@ export const ActivitiesModule: React.FC = () => {
       setActivityActionFeedback({
         type: 'success',
         message: `Ata ${res.minuteNumber} gravada (${minuteForm.status === 'rascunho' ? 'Rascunho' : 'Aprovada'})${tasksToCreate.length > 0 ? ` e ${tasksToCreate.length} tarefa(s) gerada(s)` : ''}.`,
+      });
+      setTimeout(() => setActivityActionFeedback(null), 5000);
+    } else {
+      setIsMinuteModalOpen(false);
+      setActivityActionFeedback({
+        type: 'error',
+        message: res.error || 'Não foi possível gravar a ata desta reunião.',
       });
       setTimeout(() => setActivityActionFeedback(null), 5000);
     }
@@ -736,13 +802,18 @@ export const ActivitiesModule: React.FC = () => {
   // Membros ativos para presenças
   const activeMembers = state.members.filter((m) => m.status === 'ativo');
 
+  // Membros elegíveis para chamada da atividade selecionada (em Reunião da Comissão restringe aos selecionados/cargos automáticos)
+  const attendanceEligibleMembers = attendanceActivity
+    ? getEligibleCommissionMembers(attendanceActivity, state.members, state.users)
+    : activeMembers;
+
   // Unidades/Equipas para filtros
   const availableUnits = Array.from(
     new Set(activeMembers.map((m) => getMemberTeamLabel(m, state.users)).filter(Boolean))
   );
 
   // Membros filtrados para a chamada
-  const filteredAttendanceMembers = activeMembers.filter((m) => {
+  const filteredAttendanceMembers = attendanceEligibleMembers.filter((m) => {
     const memberTeamLabel = getMemberTeamLabel(m, state.users);
     const searchLower = attendanceSearchTerm.toLowerCase();
     const matchesSearch =
@@ -770,11 +841,11 @@ export const ActivitiesModule: React.FC = () => {
 
   // Estatísticas de Presença da Atividade Selecionada
   const attendancePresentCount = attendanceActivity
-    ? activeMembers.filter((m) =>
+    ? attendanceEligibleMembers.filter((m) =>
         attendanceActivity.attendees?.some((att) => att.memberId === m.id && att.present)
       ).length
     : 0;
-  const attendanceTotalCount = activeMembers.length;
+  const attendanceTotalCount = attendanceEligibleMembers.length;
   const attendanceAbsentCount = attendanceTotalCount - attendancePresentCount;
   const attendanceRate = attendanceTotalCount > 0 ? Math.round((attendancePresentCount / attendanceTotalCount) * 100) : 0;
 
@@ -788,10 +859,15 @@ export const ActivitiesModule: React.FC = () => {
     );
   };
 
-  // Estatísticas Globais de Presença dos Membros
+  // Estatísticas Globais de Presença dos Membros (considera apenas eventos em que o membro é elegível)
   const memberAttendanceStats = activeMembers.map((m) => {
-    const totalEvents = state.activities.length;
-    const attendedEvents = state.activities.filter((act) =>
+    const eligibleActivities = state.activities.filter(
+      (act) =>
+        normalizeActivityType(act.type) !== 'reuniao_comissao' ||
+        isMemberSelectedForCommission(m, null, act, state.users)
+    );
+    const totalEvents = eligibleActivities.length;
+    const attendedEvents = eligibleActivities.filter((act) =>
       act.attendees?.some((att) => att.memberId === m.id && att.present)
     ).length;
     const rate = totalEvents > 0 ? Math.round((attendedEvents / totalEvents) * 100) : 0;
@@ -835,17 +911,22 @@ export const ActivitiesModule: React.FC = () => {
     );
     if (unitMembers.length === 0) return { unitName, rate: 0, memberCount: 0 };
 
-    const totalPossibilities = unitMembers.length * state.activities.length;
-    if (totalPossibilities === 0) return { unitName, rate: 0, memberCount: unitMembers.length };
-
+    let totalPossibilities = 0;
     let totalPresents = 0;
     unitMembers.forEach((m) => {
       state.activities.forEach((act) => {
+        const eligible =
+          normalizeActivityType(act.type) !== 'reuniao_comissao' ||
+          isMemberSelectedForCommission(m, null, act, state.users);
+        if (!eligible) return;
+        totalPossibilities++;
         if (act.attendees?.some((att) => att.memberId === m.id && att.present)) {
           totalPresents++;
         }
       });
     });
+
+    if (totalPossibilities === 0) return { unitName, rate: 0, memberCount: unitMembers.length };
 
     const rate = Math.round((totalPresents / totalPossibilities) * 100);
     return { unitName, rate, memberCount: unitMembers.length };
@@ -901,7 +982,13 @@ export const ActivitiesModule: React.FC = () => {
                 <span className="text-[10px] uppercase font-bold text-blue-900 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
                   Fase: {getActivityStageLabel(currentActivity.stage)}
                 </span>
-                {currentActivity.visibleInMemberPortal ? (
+                {normalizeActivityType(currentActivity.type) === 'reuniao_comissao' &&
+                currentActivity.visibleInMemberPortal !== false ? (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-900 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded">
+                    <Star className="w-3 h-3 text-amber-600" />
+                    <span>Em Destaque no Portal (Participantes Selecionados)</span>
+                  </span>
+                ) : currentActivity.visibleInMemberPortal ? (
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
                     <Eye className="w-3 h-3" />
                     <span>Visível no Portal do Membro</span>
@@ -949,15 +1036,22 @@ export const ActivitiesModule: React.FC = () => {
 
             <div className="flex flex-col items-start xl:items-end gap-2 shrink-0">
               <div className="flex items-center gap-2 flex-wrap">
-                {can('activities', 'EDIT') && (
-                  <button
-                    onClick={() => openEditActivityModal(currentActivity)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors cursor-pointer"
-                    title="Editar detalhes desta atividade"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>Editar</span>
-                  </button>
+                {can('activities', 'EDIT') &&
+                  !(normalizeActivityType(currentActivity.type) === 'reuniao_comissao' && !canScheduleMeetings) && (
+                    <button
+                      onClick={() => openEditActivityModal(currentActivity)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors cursor-pointer"
+                      title="Editar detalhes desta atividade"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Editar</span>
+                    </button>
+                  )}
+                {isViceSecretary && normalizeActivityType(currentActivity.type) === 'reuniao_comissao' && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg">
+                    <Lock className="w-3 h-3" />
+                    <span>Reunião (Edição restrita ao Secretário)</span>
+                  </span>
                 )}
 
                 {canManagePortalVisibility && (
@@ -1282,6 +1376,83 @@ export const ActivitiesModule: React.FC = () => {
             );
           })()}
 
+          {/* Bloco de Participantes Autorizados da Reunião da Comissão */}
+          {normalizeActivityType(currentActivity.type) === 'reuniao_comissao' && (() => {
+            const eligibleCommissionList = getEligibleCommissionMembers(
+              currentActivity,
+              state.members,
+              state.users
+            );
+            const automaticCount = eligibleCommissionList.filter(
+              (m) => getAutomaticCommissionRoleForMember(m, state.users) !== null
+            ).length;
+            const customSelectedCount = eligibleCommissionList.length - automaticCount;
+
+            return (
+              <div className="p-4 bg-amber-50/60 rounded-xl border border-amber-200 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-200/80 pb-2.5">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-950 flex items-center gap-1.5">
+                      <Star className="w-4 h-4 text-amber-600" />
+                      <span>Participantes Selecionados da Comissão ({eligibleCommissionList.length})</span>
+                    </h3>
+                    <p className="text-[11px] text-amber-900 mt-0.5">
+                      Diretor, Diretor-associado, Secretário, Diretor de Música, Capelão, Tesoureiro e Instrutor entram automaticamente. Esta reunião aparece em <strong>Destaque</strong> no Portal do Membro apenas para os selecionados ({automaticCount} automático(s) · {customSelectedCount} selecionado(s) adicionalmente).
+                    </p>
+                  </div>
+
+                  {canSelectCommissionParticipants && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCommissionModalSelectedIds(currentActivity.commissionParticipantIds || []);
+                        setCommissionModalSearch('');
+                        setIsCommissionParticipantsModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>Gerir Participantes</span>
+                    </button>
+                  )}
+                </div>
+
+                {eligibleCommissionList.length === 0 ? (
+                  <p className="text-xs text-amber-900">
+                    Nenhum membro ativo vinculado aos cargos automáticos ou selecionado para esta reunião ainda.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {eligibleCommissionList.map((m) => {
+                      const autoRole = getAutomaticCommissionRoleForMember(m, state.users);
+                      return (
+                        <span
+                          key={m.id}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                            autoRole
+                              ? 'bg-white border-amber-300 text-slate-900'
+                              : 'bg-blue-50 border-blue-200 text-blue-950'
+                          }`}
+                        >
+                          <span>{m.fullName}</span>
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
+                              autoRole
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-blue-100 text-blue-900'
+                            }`}
+                          >
+                            {autoRole ? `Auto · ${ROLE_LABELS[autoRole]?.label || autoRole}` : 'Selecionado'}
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Bloco de Tarefas Operacionais */}
           <div className="space-y-3 pt-2">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1403,60 +1574,87 @@ export const ActivitiesModule: React.FC = () => {
           </div>
 
           {/* Bloco de Presenças sem Duplicados */}
-          <div className="space-y-3 pt-2">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                <Users className="w-4 h-4 text-blue-900" />
-                <span>Chamada Rápida de Presenças (Anti-Duplicação)</span>
-              </h3>
-              {canViewAttendanceTab && (
-                <button
-                  onClick={() => {
-                    setMainTab('presencas');
-                    setAttendanceSelectedActivityId(currentActivity.id);
-                    setAttendanceSubTab('chamada');
-                  }}
-                  className="text-xs font-bold text-blue-900 hover:underline flex items-center gap-1 cursor-pointer"
-                >
-                  <span>Abrir Sub-módulo Completo de Chamada</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+          {(() => {
+            const isCommissionAct = normalizeActivityType(currentActivity.type) === 'reuniao_comissao';
+            const quickAttendanceMembers = getEligibleCommissionMembers(
+              currentActivity,
+              state.members,
+              state.users
+            );
+            return (
+              <div className="space-y-3 pt-2">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                    <Users className="w-4 h-4 text-blue-900" />
+                    <span>
+                      Chamada Rápida de Presenças ({quickAttendanceMembers.length}
+                      {isCommissionAct ? ' selecionados da Comissão' : ''})
+                    </span>
+                  </h3>
+                  {canViewAttendanceTab && (
+                    <button
+                      onClick={() => {
+                        setMainTab('presencas');
+                        setAttendanceSelectedActivityId(currentActivity.id);
+                        setAttendanceSubTab('chamada');
+                      }}
+                      className="text-xs font-bold text-blue-900 hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Abrir Sub-módulo Completo de Chamada</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
 
-            <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg">
-              {state.members
-                .filter((m) => m.status === 'ativo')
-                .map((m) => {
-                  const record = currentActivity.attendees.find((att) => att.memberId === m.id);
-                  const isPresent = record?.present || false;
-
-                  return (
-                    <div key={m.id} className="p-2.5 flex items-center justify-between text-xs hover:bg-slate-50">
-                      <div>
-                        <span className="font-semibold text-slate-900">{m.fullName}</span>
-                        <span className="text-slate-500 text-[10px] ml-2 font-mono">({m.manualNumber})</span>
-                      </div>
-
-                      {can('activities', 'EDIT') ? (
-                        <button
-                          onClick={() => toggleAttendance(currentActivity.id, m.id, !isPresent)}
-                          className={`px-3 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
-                            isPresent ? 'bg-blue-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
-                        >
-                          {isPresent ? 'Presente' : 'Ausente'}
-                        </button>
-                      ) : (
-                        <span className="text-[11px] font-semibold text-slate-700">
-                          {isPresent ? 'Presente' : 'Ausente'}
-                        </span>
-                      )}
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                  {quickAttendanceMembers.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-slate-500">
+                      {isCommissionAct
+                        ? 'Nenhum participante selecionado para esta Reunião da Comissão.'
+                        : 'Nenhum membro ativo registado.'}
                     </div>
-                  );
-                })}
-            </div>
-          </div>
+                  ) : (
+                    quickAttendanceMembers.map((m) => {
+                      const record = currentActivity.attendees.find((att) => att.memberId === m.id);
+                      const isPresent = record?.present || false;
+                      const autoRole = isCommissionAct
+                        ? getAutomaticCommissionRoleForMember(m, state.users)
+                        : null;
+
+                      return (
+                        <div key={m.id} className="p-2.5 flex items-center justify-between text-xs hover:bg-slate-50">
+                          <div>
+                            <span className="font-semibold text-slate-900">{m.fullName}</span>
+                            <span className="text-slate-500 text-[10px] ml-2 font-mono">({m.manualNumber})</span>
+                            {autoRole && (
+                              <span className="ml-2 px-1.5 py-0.5 text-[9px] font-bold bg-amber-100 text-amber-900 rounded">
+                                {ROLE_LABELS[autoRole]?.label || autoRole}
+                              </span>
+                            )}
+                          </div>
+
+                          {can('activities', 'EDIT') ? (
+                            <button
+                              onClick={() => toggleAttendance(currentActivity.id, m.id, !isPresent)}
+                              className={`px-3 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                                isPresent ? 'bg-blue-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                              }`}
+                            >
+                              {isPresent ? 'Presente' : 'Ausente'}
+                            </button>
+                          ) : (
+                            <span className="text-[11px] font-semibold text-slate-700">
+                              {isPresent ? 'Presente' : 'Ausente'}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Bloco de Ata Estruturada (exclusivo para Reunião da Comissão) */}
           <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-3 flex-wrap">
@@ -1498,6 +1696,47 @@ export const ActivitiesModule: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
+              {isSecretary && canActivityHaveMinute(currentActivity.type) && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  {currentActivity.viceMinutePermissionRequestedAt && !currentActivity.viceMinutePermissionGranted && (
+                    <span className="px-2 py-1 text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 rounded">
+                      Vice-Secretário solicitou permissão
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextGranted = !currentActivity.viceMinutePermissionGranted;
+                      const res = grantViceSecretaryMinutePermission(currentActivity.id, nextGranted);
+                      if (res.success) {
+                        setActivityActionFeedback({
+                          type: 'success',
+                          message: nextGranted
+                            ? 'Permissão concedida: o Vice-Secretário pode agora redigir a ata desta reunião.'
+                            : 'Permissão de redação de ata revogada ao Vice-Secretário.',
+                        });
+                        setTimeout(() => setActivityActionFeedback(null), 5000);
+                      } else {
+                        setActivityActionFeedback({ type: 'error', message: res.error || 'Erro ao atualizar permissão.' });
+                        setTimeout(() => setActivityActionFeedback(null), 5000);
+                      }
+                    }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded border flex items-center gap-1.5 cursor-pointer ${
+                      currentActivity.viceMinutePermissionGranted
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                        : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>
+                      {currentActivity.viceMinutePermissionGranted
+                        ? 'Revogar Permissão de Ata (Vice-Secretário)'
+                        : 'Autorizar Vice-Secretário a Redigir Ata'}
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {currentActivity.minute && (
                 <button
                   onClick={() => {
@@ -1538,14 +1777,51 @@ export const ActivitiesModule: React.FC = () => {
                 </button>
               )}
 
-              {can('activities', 'CREATE') && canActivityHaveMinute(currentActivity.type) && (
-                <button
-                  onClick={openMinuteModal}
-                  className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded shadow-xs cursor-pointer"
-                >
-                  {currentActivity.minute ? 'Editar Ata' : 'Redigir Ata'}
-                </button>
-              )}
+              {canActivityHaveMinute(currentActivity.type) &&
+                canDraftActivityMinute(currentUser.role, currentActivity, state.settings.permissionsMatrix) && (
+                  <button
+                    onClick={openMinuteModal}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded shadow-xs cursor-pointer"
+                  >
+                    {currentActivity.minute ? 'Editar Ata' : 'Redigir Ata'}
+                  </button>
+                )}
+
+              {canActivityHaveMinute(currentActivity.type) &&
+                isViceSecretary &&
+                !canDraftActivityMinute(currentUser.role, currentActivity, state.settings.permissionsMatrix) && (
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 rounded">
+                      <Lock className="w-3 h-3" />
+                      <span>
+                        {currentActivity.viceMinutePermissionRequestedAt
+                          ? 'Permissão solicitada — A aguardar Secretária'
+                          : 'Redação de ata bloqueada sem permissão da Secretária'}
+                      </span>
+                    </span>
+                    {!currentActivity.viceMinutePermissionRequestedAt && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = requestViceSecretaryMinutePermission(currentActivity.id);
+                          if (res.success) {
+                            setActivityActionFeedback({
+                              type: 'success',
+                              message: 'Pedido de permissão para redigir ata enviado à Secretária.',
+                            });
+                            setTimeout(() => setActivityActionFeedback(null), 5000);
+                          } else {
+                            setActivityActionFeedback({ type: 'error', message: res.error || 'Erro ao solicitar permissão.' });
+                            setTimeout(() => setActivityActionFeedback(null), 5000);
+                          }
+                        }}
+                        className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded shadow-xs cursor-pointer"
+                      >
+                        Solicitar Permissão à Secretária
+                      </button>
+                    )}
+                  </div>
+                )}
             </div>
           </div>
         </div>
@@ -2091,10 +2367,24 @@ export const ActivitiesModule: React.FC = () => {
                 )}
               </div>
 
+              {/* Aviso de Restrição para Reunião da Comissão */}
+              {normalizeActivityType(attendanceActivity.type) === 'reuniao_comissao' && (
+                <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 flex items-start gap-2.5">
+                  <Star className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>Reunião da Comissão · Chamada Restrita:</strong> Apenas os cargos automáticos da comissão (Diretor, Diretor-associado, Secretário, Diretor de Música, Capelão, Tesoureiro e Instrutor) e os participantes selecionados pela Secretária ou Diretor aparecem elegíveis para participação.
+                  </div>
+                </div>
+              )}
+
               {/* Grelha / Lista de Membros para Chamada */}
               <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden divide-y divide-slate-100">
                 <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 flex justify-between items-center">
-                  <span>Membros Ativos ({filteredAttendanceMembers.length})</span>
+                  <span>
+                    {normalizeActivityType(attendanceActivity.type) === 'reuniao_comissao'
+                      ? `Participantes Selecionados (${filteredAttendanceMembers.length})`
+                      : `Membros Ativos (${filteredAttendanceMembers.length})`}
+                  </span>
                   <span className="text-[11px] text-slate-500 font-normal">
                     Clique para alternar o estatuto de presença em tempo real
                   </span>
@@ -2102,7 +2392,9 @@ export const ActivitiesModule: React.FC = () => {
 
                 {filteredAttendanceMembers.length === 0 ? (
                   <div className="p-8 text-center text-xs text-slate-500">
-                    Nenhum membro encontrado com os filtros selecionados.
+                    {normalizeActivityType(attendanceActivity.type) === 'reuniao_comissao'
+                      ? 'Nenhum participante selecionado para esta Reunião da Comissão corresponde aos filtros.'
+                      : 'Nenhum membro encontrado com os filtros selecionados.'}
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100">
@@ -2378,8 +2670,13 @@ export const ActivitiesModule: React.FC = () => {
         >
           <div className="space-y-4 text-xs">
             {(() => {
-              const totalEvents = state.activities.length;
-              const attendedEvents = state.activities.filter((act) =>
+              const memberEligibleActivities = state.activities.filter(
+                (act) =>
+                  normalizeActivityType(act.type) !== 'reuniao_comissao' ||
+                  isMemberSelectedForCommission(selectedMemberHistoryData, null, act, state.users)
+              );
+              const totalEvents = memberEligibleActivities.length;
+              const attendedEvents = memberEligibleActivities.filter((act) =>
                 act.attendees?.some((att) => att.memberId === selectedMemberHistoryData.id && att.present)
               ).length;
               const missedEvents = totalEvents - attendedEvents;
@@ -2415,7 +2712,7 @@ export const ActivitiesModule: React.FC = () => {
                     </h4>
 
                     <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden max-h-60 overflow-y-auto">
-                      {state.activities.map((act) => {
+                      {memberEligibleActivities.map((act) => {
                         const attRecord = act.attendees?.find((att) => att.memberId === selectedMemberHistoryData.id);
                         const isPresent = attRecord?.present || false;
 
@@ -2498,6 +2795,15 @@ export const ActivitiesModule: React.FC = () => {
             </div>
           )}
 
+          {isViceSecretary && (
+            <div className="p-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-lg text-xs flex items-start gap-2">
+              <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span>
+                Como <strong>Vice-Secretário</strong>, não pode agendar <strong>Reuniões da Comissão</strong>. As atividades criadas ou editadas serão encaminhadas para <strong>autorização obrigatória do Secretário</strong> antes de ficarem ativas.
+              </span>
+            </div>
+          )}
+
           <div>
             <label className="block text-slate-700 font-semibold mb-1">Título da Atividade</label>
             <input
@@ -2526,7 +2832,9 @@ export const ActivitiesModule: React.FC = () => {
               <option value="actividades_sociais">Actividades Sociais</option>
               <option value="actividades_recreativa">Actividades Recreativa</option>
               <option value="programa_sabado">Programa de Sábado</option>
-              <option value="reuniao_comissao">Reunião da Comissão</option>
+              {canScheduleMeetings && (
+                <option value="reuniao_comissao">Reunião da Comissão</option>
+              )}
             </select>
           </div>
 
@@ -2597,28 +2905,129 @@ export const ActivitiesModule: React.FC = () => {
             />
           </div>
 
-          {/* Visibilidade no Portal do Membro */}
-          {canManagePortalVisibility && (
-            <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-lg">
-              <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={activityForm.visibleInMemberPortal}
-                  onChange={(e) =>
-                    setActivityForm({ ...activityForm, visibleInMemberPortal: e.target.checked })
-                  }
-                  className="rounded text-blue-900 mt-0.5"
-                />
-                <div>
-                  <span className="text-slate-900 font-bold block">
-                    Permitir visualização desta atividade no Portal do Membro
-                  </span>
-                  <span className="text-[11px] text-slate-600 block">
-                    Os membros poderão consultar data, local e exportar para o seu calendário (orçamentos e atas internas nunca são exibidos).
-                  </span>
+          {/* Visibilidade no Portal do Membro & Participantes da Comissão */}
+          {normalizeActivityType(activityForm.type) === 'reuniao_comissao' ? (
+            <div className="space-y-3">
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg space-y-1">
+                <div className="flex items-center gap-1.5 font-bold text-amber-950">
+                  <Star className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Publicação Automática em Destaque no Portal do Membro</span>
                 </div>
-              </label>
+                <p className="text-[11px] text-amber-900 leading-relaxed">
+                  Reuniões da Comissão aparecem automaticamente em <strong>Destaque</strong> no Portal do Membro exclusivamente para os participantes selecionados.
+                </p>
+              </div>
+
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span className="text-slate-900 font-bold block">
+                      Participantes da Reunião da Comissão
+                    </span>
+                    <span className="text-[11px] text-slate-600 block">
+                      Diretor, Diretor-associado, Secretário, Diretor de Música, Capelão, Tesoureiro e Instrutor são selecionados automaticamente.
+                    </span>
+                  </div>
+                </div>
+
+                {canSelectCommissionParticipants ? (
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        placeholder="Pesquisar membro para adicionar à comissão..."
+                        value={commissionSearch}
+                        onChange={(e) => setCommissionSearch(e.target.value)}
+                        className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg bg-white">
+                      {activeMembers
+                        .filter((m) => {
+                          const q = commissionSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            m.fullName.toLowerCase().includes(q) ||
+                            m.manualNumber.toLowerCase().includes(q)
+                          );
+                        })
+                        .sort((a, b) => {
+                          const aAuto = getAutomaticCommissionRoleForMember(a, state.users) !== null ? 0 : 1;
+                          const bAuto = getAutomaticCommissionRoleForMember(b, state.users) !== null ? 0 : 1;
+                          if (aAuto !== bAuto) return aAuto - bAuto;
+                          return a.fullName.localeCompare(b.fullName);
+                        })
+                        .map((m) => {
+                          const autoRole = getAutomaticCommissionRoleForMember(m, state.users);
+                          const isChecked =
+                            autoRole !== null || activityForm.commissionParticipantIds.includes(m.id);
+                          return (
+                            <label
+                              key={m.id}
+                              className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+                                autoRole ? 'bg-amber-50/40 cursor-not-allowed' : 'hover:bg-slate-50 cursor-pointer'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  disabled={autoRole !== null}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setActivityForm((prev) => ({
+                                      ...prev,
+                                      commissionParticipantIds: checked
+                                        ? Array.from(new Set([...prev.commissionParticipantIds, m.id]))
+                                        : prev.commissionParticipantIds.filter((pid) => pid !== m.id),
+                                    }));
+                                  }}
+                                  className="rounded text-blue-900"
+                                />
+                                <span className="font-semibold text-slate-900 truncate">{m.fullName}</span>
+                                <span className="text-[10px] font-mono text-slate-500">({m.manualNumber})</span>
+                              </div>
+                              {autoRole && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-900 rounded shrink-0">
+                                  Automático · {ROLE_LABELS[autoRole]?.label || autoRole}
+                                </span>
+                              )}
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-600 bg-white border border-slate-200 rounded p-2">
+                    Apenas a Secretária ou o Diretor podem selecionar participantes adicionais além dos cargos automáticos.
+                  </p>
+                )}
+              </div>
             </div>
+          ) : (
+            canManagePortalVisibility && (
+              <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-lg">
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={activityForm.visibleInMemberPortal}
+                    onChange={(e) =>
+                      setActivityForm({ ...activityForm, visibleInMemberPortal: e.target.checked })
+                    }
+                    className="rounded text-blue-900 mt-0.5"
+                  />
+                  <div>
+                    <span className="text-slate-900 font-bold block">
+                      Permitir visualização desta atividade no Portal do Membro
+                    </span>
+                    <span className="text-[11px] text-slate-600 block">
+                      Os membros poderão consultar data, local e exportar para o seu calendário (orçamentos e atas internas nunca são exibidos).
+                    </span>
+                  </div>
+                </label>
+              </div>
+            )
           )}
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
@@ -3465,6 +3874,130 @@ export const ActivitiesModule: React.FC = () => {
               </button>
             </div>
           </div>
+        </Modal>
+      )}
+
+      {/* MODAL 6: Gerir Participantes da Reunião da Comissão */}
+      {isCommissionParticipantsModalOpen && currentActivity && canSelectCommissionParticipants && (
+        <Modal
+          isOpen={true}
+          onClose={() => setIsCommissionParticipantsModalOpen(false)}
+          title={`Participantes da Comissão: ${currentActivity.title}`}
+          description="Os 7 cargos oficiais da comissão são selecionados automaticamente. Selecione membros adicionais autorizados a participar e visualizar esta reunião em Destaque."
+          maxWidth="md"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const res = updateCommissionParticipants(currentActivity.id, commissionModalSelectedIds);
+              if (res.success) {
+                setIsCommissionParticipantsModalOpen(false);
+                setActivityActionFeedback({
+                  type: 'success',
+                  message: 'Participantes da Reunião da Comissão atualizados e destacados no Portal do Membro.',
+                });
+                setTimeout(() => setActivityActionFeedback(null), 4000);
+              } else {
+                setActivityActionFeedback({
+                  type: 'error',
+                  message: res.error || 'Erro ao atualizar participantes da comissão.',
+                });
+              }
+            }}
+            className="space-y-4 text-xs"
+          >
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-950">
+              <strong>Seleção Automática:</strong> Diretor, Diretor-associado, Secretário, Diretor de Música, Capelão, Tesoureiro e Instrutor participam automaticamente.
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Pesquisar membro por nome ou número..."
+                value={commissionModalSearch}
+                onChange={(e) => setCommissionModalSearch(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+
+            <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg">
+              {activeMembers
+                .filter((m) => {
+                  const q = commissionModalSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    m.fullName.toLowerCase().includes(q) ||
+                    m.manualNumber.toLowerCase().includes(q)
+                  );
+                })
+                .sort((a, b) => {
+                  const aAuto = getAutomaticCommissionRoleForMember(a, state.users) !== null ? 0 : 1;
+                  const bAuto = getAutomaticCommissionRoleForMember(b, state.users) !== null ? 0 : 1;
+                  if (aAuto !== bAuto) return aAuto - bAuto;
+                  return a.fullName.localeCompare(b.fullName);
+                })
+                .map((m) => {
+                  const autoRole = getAutomaticCommissionRoleForMember(m, state.users);
+                  const isSelected =
+                    autoRole !== null || commissionModalSelectedIds.includes(m.id);
+                  return (
+                    <label
+                      key={m.id}
+                      className={`px-3 py-2.5 flex items-center justify-between gap-2 ${
+                        autoRole ? 'bg-amber-50/40 cursor-not-allowed' : 'hover:bg-slate-50 cursor-pointer'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          disabled={autoRole !== null}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setCommissionModalSelectedIds((prev) =>
+                              checked
+                                ? Array.from(new Set([...prev, m.id]))
+                                : prev.filter((id) => id !== m.id)
+                            );
+                          }}
+                          className="rounded text-blue-900"
+                        />
+                        <div className="min-w-0">
+                          <span className="font-bold text-slate-900 block truncate">{m.fullName}</span>
+                          <span className="text-[10px] font-mono text-slate-500">{m.manualNumber}</span>
+                        </div>
+                      </div>
+                      {autoRole ? (
+                        <span className="px-2 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-900 rounded shrink-0">
+                          Automático · {ROLE_LABELS[autoRole]?.label || autoRole}
+                        </span>
+                      ) : isSelected ? (
+                        <span className="px-2 py-0.5 text-[10px] font-bold bg-blue-100 text-blue-900 rounded shrink-0">
+                          Selecionado
+                        </span>
+                      ) : null}
+                    </label>
+                  );
+                })}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setIsCommissionParticipantsModalOpen(false)}
+                className="px-3 py-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-1.5 font-bold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs cursor-pointer"
+              >
+                Guardar Participantes
+              </button>
+            </div>
+          </form>
         </Modal>
       )}
     </div>

@@ -2,11 +2,14 @@ import {
   ActivityRsvpRecord,
   ActivityStage,
   ClubActivity,
+  Member,
   ModuleName,
   PermissionAction,
   RoleType,
+  UserAccount,
 } from '../types';
 import { hasPermission } from '../services/permissionService';
+import { findLinkedUserAccountsForMember } from '../services/accountSyncService';
 import { getTodayISODate } from './date';
 
 export const ACTIVITY_TYPE_LABELS: Record<ClubActivity['type'], string> = {
@@ -153,15 +156,162 @@ export function canManageActivityPortalVisibility(
   return hasPermission(role, 'activities', 'APPROVE');
 }
 
+export const COMMISSION_AUTOMATIC_ROLES: readonly RoleType[] = [
+  'diretor',
+  'diretor_associado',
+  'secretario',
+  'diretor_musica',
+  'capelao',
+  'tesoureiro',
+  'instrutor',
+];
+
 /**
- * Devolve apenas atividades explicitamente autorizadas pelo Diretor para visualização
- * no Portal do Membro, ordenadas por data de início (mais próximas primeiro).
+ * Apenas Secretária, Diretor (ou Administrador Técnico) podem selecionar participantes
+ * adicionais para atividades do tipo "Reunião da Comissão".
  */
-export function getMemberPortalVisibleActivities(activities: ClubActivity[]): ClubActivity[] {
+export function canManageCommissionParticipants(role?: RoleType | null): boolean {
+  return role === 'secretario' || role === 'diretor' || role === 'admin_tecnico';
+}
+
+/**
+ * Devolve o cargo automático da Comissão associado a um membro (caso a sua conta de utilizador
+ * possua um dos cargos automáticos: Diretor, Diretor-associado, Secretário, Diretor de Música,
+ * Capelão, Tesoureiro ou Instrutor).
+ */
+export function getAutomaticCommissionRoleForMember(
+  member: Pick<Member, 'id' | 'manualNumber' | 'email'>,
+  users: UserAccount[]
+): RoleType | null {
+  const linkedAccounts = findLinkedUserAccountsForMember(users || [], member);
+  const activeMatch = linkedAccounts.find(
+    (u) => u.active !== false && COMMISSION_AUTOMATIC_ROLES.includes(u.role)
+  );
+  if (activeMatch) return activeMatch.role;
+  const anyMatch = linkedAccounts.find((u) => COMMISSION_AUTOMATIC_ROLES.includes(u.role));
+  return anyMatch ? anyMatch.role : null;
+}
+
+/**
+ * Verifica se um membro/utilizador está autorizado a participar numa atividade
+ * "Reunião da Comissão" (quer por cargo automático da comissão, quer por seleção
+ * explícita da Secretária ou do Diretor em `commissionParticipantIds`).
+ */
+export function isMemberSelectedForCommission(
+  member: Pick<Member, 'id' | 'manualNumber' | 'email'> | null | undefined,
+  user: Pick<UserAccount, 'id' | 'role' | 'email' | 'linkedMemberId' | 'active'> | null | undefined,
+  activity: Pick<ClubActivity, 'type' | 'commissionParticipantIds'>,
+  allUsers: UserAccount[] = []
+): boolean {
+  if (normalizeActivityType(activity.type) !== 'reuniao_comissao') {
+    return true;
+  }
+
+  if (user && user.active !== false && COMMISSION_AUTOMATIC_ROLES.includes(user.role)) {
+    return true;
+  }
+
+  if (member && getAutomaticCommissionRoleForMember(member, allUsers) !== null) {
+    return true;
+  }
+
+  const selectedIds = Array.isArray(activity.commissionParticipantIds)
+    ? activity.commissionParticipantIds
+    : [];
+
+  if (member && selectedIds.includes(member.id)) {
+    return true;
+  }
+
+  if (user) {
+    if (selectedIds.includes(user.id)) return true;
+    if (user.linkedMemberId && selectedIds.includes(user.linkedMemberId)) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Devolve os membros ativos elegíveis para participação/chamada numa atividade:
+ * - Para "Reunião da Comissão": apenas cargos automáticos e membros selecionados pela Secretária/Diretor.
+ * - Para restantes atividades: todos os membros ativos.
+ */
+export function getEligibleCommissionMembers(
+  activity: Pick<ClubActivity, 'type' | 'commissionParticipantIds'>,
+  members: Member[],
+  users: UserAccount[]
+): Member[] {
+  const active = (members || []).filter((m) => m.status === 'ativo');
+  if (normalizeActivityType(activity.type) !== 'reuniao_comissao') {
+    return active;
+  }
+  return active.filter((m) => isMemberSelectedForCommission(m, null, activity, users));
+}
+
+/**
+ * Resolve os IDs iniciais/efetivos de membros com cargo automático da comissão
+ * para persistência ou apresentação em Reuniões da Comissão.
+ */
+export function resolveAutomaticCommissionMemberIds(
+  members: Member[],
+  users: UserAccount[]
+): string[] {
+  return (members || [])
+    .filter((m) => m.status === 'ativo' && getAutomaticCommissionRoleForMember(m, users) !== null)
+    .map((m) => m.id);
+}
+
+/**
+ * Devolve apenas atividades explicitamente autorizadas pelo Diretor (ou Reuniões da Comissão
+ * em que o membro está selecionado) para visualização no Portal do Membro, ordenadas por data.
+ */
+export function getMemberPortalVisibleActivities(
+  activities: ClubActivity[],
+  viewerContext?: {
+    member?: Pick<Member, 'id' | 'manualNumber' | 'email'> | null;
+    user?: Pick<UserAccount, 'id' | 'role' | 'email' | 'linkedMemberId' | 'active'> | null;
+    users?: UserAccount[];
+  }
+): ClubActivity[] {
   return (activities || [])
-    .filter((act) => act.visibleInMemberPortal === true)
+    .filter((act) => {
+      if (!viewerContext) {
+        return act.visibleInMemberPortal === true;
+      }
+      if (normalizeActivityType(act.type) === 'reuniao_comissao') {
+        if (act.visibleInMemberPortal === false) return false;
+        return isMemberSelectedForCommission(
+          viewerContext.member,
+          viewerContext.user,
+          act,
+          viewerContext.users || []
+        );
+      }
+      return act.visibleInMemberPortal === true;
+    })
     .slice()
     .sort((a, b) => getActivityDateOnly(a.startDate).localeCompare(getActivityDateOnly(b.startDate)));
+}
+
+/**
+ * Devolve as Reuniões da Comissão futuras/em curso que devem aparecer automaticamente
+ * em "Destaque" no Portal do Membro para o utilizador/membro autenticado.
+ */
+export function getMemberPortalHighlightedCommissionMeetings(
+  activities: ClubActivity[],
+  viewerContext: {
+    member?: Pick<Member, 'id' | 'manualNumber' | 'email'> | null;
+    user?: Pick<UserAccount, 'id' | 'role' | 'email' | 'linkedMemberId' | 'active'> | null;
+    users?: UserAccount[];
+  },
+  referenceDateISO: string = getTodayISODate()
+): ClubActivity[] {
+  return getMemberPortalVisibleActivities(activities, viewerContext).filter((act) => {
+    if (normalizeActivityType(act.type) !== 'reuniao_comissao') return false;
+    if (normalizeActivityStage(act.stage) === 'realizado') return false;
+    const refDate = getActivityDateOnly(act.endDate) || getActivityDateOnly(act.startDate);
+    return !refDate || refDate >= referenceDateISO;
+  });
 }
 
 /**

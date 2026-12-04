@@ -19,6 +19,7 @@ import { PaymentProofReport } from '../../types';
 import { formatDateAO } from '../../utils/date';
 import { formatKz } from '../../utils/currency';
 import { useClub } from '../../context/ClubContext';
+import { canAnalyzeReportedReceipts } from '../../services/permissionService';
 import { downloadDocumentFile } from '../../utils/fileUpload';
 import { Base64PdfFrame } from './Base64PdfFrame';
 
@@ -35,7 +36,7 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
   onApprove,
   onReject,
 }) => {
-  const { state, can } = useClub();
+  const { state, currentUser } = useClub();
   const [imageZoom, setImageZoom] = useState(false);
 
   if (!proof) return null;
@@ -88,7 +89,11 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
   };
 
   const isPending = proof.status === 'submetido';
-  const isTreasurerApprover = can('treasury', 'APPROVE');
+  const isTreasurerApprover = canAnalyzeReportedReceipts(
+    currentUser.role,
+    state.settings.viceTreasurerConfig,
+    state.settings.permissionsMatrix
+  );
 
   const modalContent = (
     <div className="print-modal-wrapper fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto print:p-0 print:bg-white print:z-auto print:overflow-visible">

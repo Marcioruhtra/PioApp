@@ -46,6 +46,13 @@ import {
   canExecuteMemberDeletion,
   ACTION_LABELS,
   sanitizeRoleType,
+  VICE_TREASURER_BLOCKED_TREASURY_ACTIONS,
+  canViceSecretaryScheduleMeetings,
+  canDraftActivityMinute,
+  canAnalyzeReportedReceipts,
+  canRegularizeQuotas,
+  canApproveOrExecuteExpense,
+  canViewMonthlyClosingTab,
 } from '../src/services/permissionService';
 import {
   MemberRegistrationFormData,
@@ -126,6 +133,13 @@ import {
   getActivitiesRequiringMinute,
   canManageActivityPortalVisibility,
   getMemberPortalVisibleActivities,
+  getMemberPortalHighlightedCommissionMeetings,
+  COMMISSION_AUTOMATIC_ROLES,
+  canManageCommissionParticipants,
+  getAutomaticCommissionRoleForMember,
+  isMemberSelectedForCommission,
+  getEligibleCommissionMembers,
+  resolveAutomaticCommissionMemberIds,
   doesActivityOccurOnDate,
   getActivityTimeRangeLabel,
   getPreviousCommissionMinute,
@@ -194,6 +208,19 @@ import {
   estimateJsonByteSize,
   getFirestoreWriteCooldownMs,
 } from '../src/services/realtimeSyncService';
+import {
+  VICE_SECRETARY_OPERATION_LABELS,
+  canUserAuthorizeViceSecretaryOp,
+  canUserManageViceMinutePermission,
+  canUserManageViceTreasurerDelegation,
+  resolveViceTreasurerDelegationConfig,
+  buildViceMemberRegistrationAuthorization,
+  buildViceMemberUpdateAuthorization,
+  buildViceDocStatusAuthorization,
+  buildViceActivityAuthorization,
+  buildViceRequestReviewAuthorization,
+} from '../src/services/viceRoleService';
+import { isNotificationAuthorizedForUser } from '../src/utils/notificationSecurity';
 import {
   Member,
   PaymentReceipt,
@@ -929,6 +956,7 @@ function runTests() {
   // 21. TESTE DO CARGO DIRETOR-ASSOCIADO (SUPERVISÃO, RELATÓRIOS E EQUIPAS SEM FINANÇAS/CAPELANIA EXCLUSIVA)
   console.log("\n21. Teste do Cargo Diretor-associado e Segregação de Funções:");
   assert(ROLE_LABELS.diretor_associado?.label === 'Diretor-associado', "Etiqueta institucional 'Diretor-associado' registada corretamente");
+  assert(ROLE_LABELS.membro?.label === 'Membro', "Etiqueta institucional 'Membro' registada corretamente");
   assert(hasPermission('diretor_associado', 'members', 'VIEW') && hasPermission('diretor_associado', 'members', 'EDIT'), "Diretor-associado pode consultar membros e gerir equipas");
   assert(hasPermission('diretor_associado', 'reports', 'VIEW') && hasPermission('diretor_associado', 'reports', 'EXPORT'), "Diretor-associado tem acesso e exportação de relatórios oficiais");
   assert(hasPermission('diretor_associado', 'activities', 'VIEW') && hasPermission('diretor_associado', 'activities', 'EDIT'), "Diretor-associado pode monitorizar e editar atividades e reuniões");
@@ -7718,6 +7746,308 @@ function runTests() {
       Array.isArray(resetZero85.requests) &&
       resetZero85.requests.length === 0,
     "Botão 'Limpar dados na nuvem' e reinicialização do zero removem integralmente os registos de pedidos de 'Atualização de dados' do portal mantendo membros intactos"
+  );
+
+  // =========================================================================
+  // TESTE 85: Reunião da Comissão — Seleção Automática, Gestão e Destaque no Portal
+  // =========================================================================
+  console.log("\n=== TESTE 85: REUNIÃO DA COMISSÃO — PARTICIPANTES & DESTAQUE NO PORTAL ===");
+  assert(
+    COMMISSION_AUTOMATIC_ROLES.length === 7 &&
+      COMMISSION_AUTOMATIC_ROLES.includes('diretor') &&
+      COMMISSION_AUTOMATIC_ROLES.includes('diretor_associado') &&
+      COMMISSION_AUTOMATIC_ROLES.includes('secretario') &&
+      COMMISSION_AUTOMATIC_ROLES.includes('diretor_musica') &&
+      COMMISSION_AUTOMATIC_ROLES.includes('capelao') &&
+      COMMISSION_AUTOMATIC_ROLES.includes('tesoureiro') &&
+      COMMISSION_AUTOMATIC_ROLES.includes('instrutor') &&
+      canManageCommissionParticipants('secretario') === true &&
+      canManageCommissionParticipants('diretor') === true &&
+      canManageCommissionParticipants('admin_tecnico') === true &&
+      canManageCommissionParticipants('membro') === false &&
+      canManageCommissionParticipants('diretor_associado') === false &&
+      canManageCommissionParticipants('tesoureiro') === false &&
+      canManageCommissionParticipants('instrutor') === false,
+    "Os 7 cargos oficiais da comissão estão configurados e apenas Secretária, Diretor ou Admin podem selecionar participantes adicionais"
+  );
+
+  const commMembers85: Member[] = [
+    { ...activeEmbaixador1, id: 'MEM-85-DIR', manualNumber: '2026/8501', fullName: 'Carlos Diretor', status: 'ativo' },
+    { ...activeEmbaixador1, id: 'MEM-85-ASSOC', manualNumber: '2026/8502', fullName: 'Bruno Associado', status: 'ativo' },
+    { ...activeEmbaixador1, id: 'MEM-85-SEC', manualNumber: '2026/8503', fullName: 'Marta Secretária', status: 'ativo' },
+    { ...activeEmbaixador1, id: 'MEM-85-MUS', manualNumber: '2026/8504', fullName: 'Lúcia Música', status: 'ativo' },
+    { ...activeEmbaixador1, id: 'MEM-85-CAP', manualNumber: '2026/8505', fullName: 'Pastor Capelão', status: 'ativo' },
+    { ...activeEmbaixador1, id: 'MEM-85-TES', manualNumber: '2026/8506', fullName: 'Paulo Tesoureiro', status: 'ativo' },
+    { ...activeEmbaixador1, id: 'MEM-85-INS', manualNumber: '2026/8507', fullName: 'André Instrutor', status: 'ativo' },
+    { ...activeEmbaixador1, id: 'MEM-85-CONVIDADO', manualNumber: '2026/8508', fullName: 'Daniela Convidada', status: 'ativo' },
+    { ...activeEmbaixador1, id: 'MEM-85-FORA', manualNumber: '2026/8509', fullName: 'Tiago Não Selecionado', status: 'ativo' },
+  ];
+
+  const commUsers85: UserAccount[] = [
+    { id: 'U-85-DIR', name: 'Carlos Diretor', email: 'dir85@clube.ao', role: 'diretor', linkedMemberId: 'MEM-85-DIR', active: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'U-85-ASSOC', name: 'Bruno Associado', email: 'assoc85@clube.ao', role: 'diretor_associado', linkedMemberId: 'MEM-85-ASSOC', active: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'U-85-SEC', name: 'Marta Secretária', email: 'sec85@clube.ao', role: 'secretario', linkedMemberId: 'MEM-85-SEC', active: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'U-85-MUS', name: 'Lúcia Música', email: 'mus85@clube.ao', role: 'diretor_musica', linkedMemberId: 'MEM-85-MUS', active: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'U-85-CAP', name: 'Pastor Capelão', email: 'cap85@clube.ao', role: 'capelao', linkedMemberId: 'MEM-85-CAP', active: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'U-85-TES', name: 'Paulo Tesoureiro', email: 'tes85@clube.ao', role: 'tesoureiro', linkedMemberId: 'MEM-85-TES', active: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'U-85-INS', name: 'André Instrutor', email: 'ins85@clube.ao', role: 'instrutor', linkedMemberId: 'MEM-85-INS', active: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'U-85-CONV', name: 'Daniela Convidada', email: 'conv85@clube.ao', role: 'membro', linkedMemberId: 'MEM-85-CONVIDADO', active: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'U-85-FORA', name: 'Tiago Não Selecionado', email: 'fora85@clube.ao', role: 'membro', linkedMemberId: 'MEM-85-FORA', active: true, createdAt: '2026-01-01T00:00:00Z' },
+  ];
+
+  const autoIds85 = resolveAutomaticCommissionMemberIds(commMembers85, commUsers85);
+  const commissionMeeting85: ClubActivity = {
+    ...multiDayCamp66,
+    id: 'ACT-85-COM',
+    title: 'Reunião Ordinária da Comissão Executiva',
+    type: 'reuniao_comissao',
+    stage: 'preparacao',
+    startDate: '2026-12-20',
+    endDate: '2026-12-20',
+    visibleInMemberPortal: true,
+    commissionParticipantIds: ['MEM-85-CONVIDADO'],
+    attendees: [],
+  };
+
+  const regularActivity85: ClubActivity = {
+    ...multiDayCamp66,
+    id: 'ACT-85-REG',
+    title: 'Instrução Geral Dominical',
+    type: 'actividade_regular',
+    stage: 'preparacao',
+    startDate: '2026-12-21',
+    visibleInMemberPortal: true,
+    attendees: [],
+  };
+
+  const eligibleForCommission85 = getEligibleCommissionMembers(commissionMeeting85, commMembers85, commUsers85);
+  const eligibleForRegular85 = getEligibleCommissionMembers(regularActivity85, commMembers85, commUsers85);
+
+  const visibleForMusicDir85 = getMemberPortalVisibleActivities(
+    [commissionMeeting85, regularActivity85],
+    { member: commMembers85[3], user: commUsers85[3], users: commUsers85 }
+  );
+  const highlightedForMusicDir85 = getMemberPortalHighlightedCommissionMeetings(
+    [commissionMeeting85, regularActivity85],
+    { member: commMembers85[3], user: commUsers85[3], users: commUsers85 },
+    '2026-12-01'
+  );
+  const highlightedForSelectedMember85 = getMemberPortalHighlightedCommissionMeetings(
+    [commissionMeeting85, regularActivity85],
+    { member: commMembers85[7], user: commUsers85[7], users: commUsers85 },
+    '2026-12-01'
+  );
+  const visibleForExcludedMember85 = getMemberPortalVisibleActivities(
+    [commissionMeeting85, regularActivity85],
+    { member: commMembers85[8], user: commUsers85[8], users: commUsers85 }
+  );
+  const highlightedForExcludedMember85 = getMemberPortalHighlightedCommissionMeetings(
+    [commissionMeeting85, regularActivity85],
+    { member: commMembers85[8], user: commUsers85[8], users: commUsers85 },
+    '2026-12-01'
+  );
+
+  assert(
+    autoIds85.length === 7 &&
+      getAutomaticCommissionRoleForMember(commMembers85[3], commUsers85) === 'diretor_musica' &&
+      getAutomaticCommissionRoleForMember(commMembers85[7], commUsers85) === null &&
+      eligibleForCommission85.length === 8 &&
+      eligibleForCommission85.some((m) => m.id === 'MEM-85-CONVIDADO') &&
+      !eligibleForCommission85.some((m) => m.id === 'MEM-85-FORA') &&
+      eligibleForRegular85.length === 9 &&
+      isMemberSelectedForCommission(commMembers85[4], commUsers85[4], commissionMeeting85, commUsers85) === true &&
+      isMemberSelectedForCommission(commMembers85[7], commUsers85[7], commissionMeeting85, commUsers85) === true &&
+      isMemberSelectedForCommission(commMembers85[8], commUsers85[8], commissionMeeting85, commUsers85) === false &&
+      visibleForMusicDir85.some((a) => a.id === 'ACT-85-COM') &&
+      highlightedForMusicDir85.length === 1 &&
+      highlightedForMusicDir85[0].id === 'ACT-85-COM' &&
+      highlightedForSelectedMember85.length === 1 &&
+      highlightedForSelectedMember85[0].id === 'ACT-85-COM' &&
+      visibleForExcludedMember85.length === 1 &&
+      visibleForExcludedMember85[0].id === 'ACT-85-REG' &&
+      highlightedForExcludedMember85.length === 0,
+    "Reunião da Comissão restringe chamada aos 7 cargos automáticos + selecionados e aparece automaticamente em Destaque no Portal apenas para esses participantes"
+  );
+
+  // =========================================================================
+  // TESTE 86: Vice-Secretário e Vice-Tesoureiro — Permissões, Delegação e Regras Fixas
+  // =========================================================================
+  console.log("\n=== TESTE 86: VICE-SECRETÁRIO & VICE-TESOUREIRO — REGRAS E INTERFACES DE GESTÃO ===");
+
+  // 1. Configuração de cargos e sanitização
+  assert(
+    Boolean(ROLE_LABELS.vice_secretario) &&
+      Boolean(ROLE_LABELS.vice_tesoureiro) &&
+      sanitizeRoleType('vice_secretario') === 'vice_secretario' &&
+      sanitizeRoleType('vice_tesoureiro') === 'vice_tesoureiro' &&
+      ROLE_PERMISSIONS_MATRIX.vice_secretario.members.includes('CREATE') &&
+      ROLE_PERMISSIONS_MATRIX.vice_secretario.members.includes('EDIT') &&
+      ROLE_PERMISSIONS_MATRIX.vice_secretario.activities.includes('CREATE') &&
+      ROLE_PERMISSIONS_MATRIX.vice_tesoureiro.treasury.includes('VIEW') &&
+      ROLE_PERMISSIONS_MATRIX.vice_tesoureiro.treasury.includes('CREATE') &&
+      !ROLE_PERMISSIONS_MATRIX.vice_tesoureiro.treasury.includes('APPROVE') &&
+      !ROLE_PERMISSIONS_MATRIX.vice_tesoureiro.treasury.includes('ARCHIVE') &&
+      !ROLE_PERMISSIONS_MATRIX.vice_tesoureiro.treasury.includes('REOPEN'),
+    "ROLE_LABELS, sanitizeRoleType e ROLE_PERMISSIONS_MATRIX configuram corretamente Vice-Secretário e Vice-Tesoureiro"
+  );
+
+  // 2. syncPermissionsMatrix remove ações permanentemente bloqueadas ao Vice-Tesoureiro mesmo se injetadas
+  const injectedViceMatrix = syncPermissionsMatrix();
+  injectedViceMatrix.vice_tesoureiro.treasury.push('APPROVE', 'ARCHIVE', 'REOPEN', 'WAIVE_QUOTA_DEBT', 'ADMIN');
+  const cleanedViceMatrix = syncPermissionsMatrix(injectedViceMatrix);
+  assert(
+    VICE_TREASURER_BLOCKED_TREASURY_ACTIONS.every(
+      (act) => !cleanedViceMatrix.vice_tesoureiro.treasury.includes(act)
+    ),
+    "syncPermissionsMatrix remove automaticamente ações bloqueadas ao Vice-Tesoureiro (APPROVE, ARCHIVE, REOPEN, etc.)"
+  );
+
+  // 3. Regras do Vice-Secretário (reuniões bloqueadas, atas com permissão prévia, autorização do secretário)
+  const viceSecActor: UserAccount = {
+    id: 'USR-VSEC-86',
+    name: 'Clara Vice-Secretária',
+    email: 'vicesec@clube.ao',
+    role: 'vice_secretario',
+    active: true,
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+
+  assert(
+    canViceSecretaryScheduleMeetings('vice_secretario') === false &&
+      canViceSecretaryScheduleMeetings('secretario') === true &&
+      canViceSecretaryScheduleMeetings('diretor') === true &&
+      canDraftActivityMinute('vice_secretario', { viceMinutePermissionGranted: false }, cleanedViceMatrix) === false &&
+      canDraftActivityMinute('vice_secretario', { viceMinutePermissionGranted: true }, cleanedViceMatrix) === true &&
+      canDraftActivityMinute('secretario', { viceMinutePermissionGranted: false }, cleanedViceMatrix) === true &&
+      canUserAuthorizeViceSecretaryOp('secretario') === true &&
+      canUserAuthorizeViceSecretaryOp('vice_secretario') === false &&
+      canUserAuthorizeViceSecretaryOp('diretor') === false &&
+      canUserManageViceMinutePermission('secretario') === true &&
+      canUserManageViceMinutePermission('vice_secretario') === false &&
+      canViewActivitiesAttendanceTab('vice_secretario') === true,
+    "Vice-Secretário não agenda reuniões, só redige atas com permissão prévia da Secretária e apenas o Secretário autoriza suas operações"
+  );
+
+  // Builders de fila de autorização do Vice-Secretário
+  const regAuthReq86 = buildViceMemberRegistrationAuthorization({
+    actor: viceSecActor,
+    memberData: {
+      ...activeEmbaixador1,
+      manualNumber: '2026/8601',
+      fullName: 'Samuel Novo Membro',
+    },
+    manualNumber: '2026/8601',
+    existing: [],
+    nowISO: '2026-12-04T10:00:00Z',
+  });
+  const updAuthReq86 = buildViceMemberUpdateAuthorization({
+    actor: viceSecActor,
+    targetMember: activeEmbaixador1,
+    updates: { phone: '+244 929 860 001', address: 'Talatona, Luanda' },
+    existing: [regAuthReq86],
+    nowISO: '2026-12-04T10:05:00Z',
+  });
+  const docAuthReq86 = buildViceDocStatusAuthorization({
+    actor: viceSecActor,
+    targetMember: activeEmbaixador1,
+    documentationStatus: 'falta_documento',
+    missingDocumentsNote: 'Falta B.I. atualizado',
+    existing: [regAuthReq86, updAuthReq86],
+    nowISO: '2026-12-04T10:10:00Z',
+  });
+  const actAuthReq86 = buildViceActivityAuthorization({
+    actor: viceSecActor,
+    mode: 'create',
+    activityData: { title: 'Caminhada Ecológica', location: 'Parque', startDate: '2026-12-22', costEstimatedInCents: 150000 },
+    existing: [regAuthReq86, updAuthReq86, docAuthReq86],
+    nowISO: '2026-12-04T10:15:00Z',
+  });
+  const reqReviewAuthReq86 = buildViceRequestReviewAuthorization({
+    actor: viceSecActor,
+    request: {
+      id: 'REQ-86-01',
+      memberId: activeEmbaixador1.id,
+      memberName: activeEmbaixador1.fullName,
+      category: 'atualizacao_dados',
+      subject: 'Alterar Morada',
+      details: 'Nova morada',
+      status: 'pendente',
+      assignedRole: 'secretario',
+      history: [],
+      createdAt: '2026-12-04T09:00:00Z',
+      updatedAt: '2026-12-04T09:00:00Z',
+    },
+    proposedStatus: 'aprovado',
+    responseNotes: 'Verificado pelo Vice-Secretário',
+    applyChanges: true,
+    existing: [regAuthReq86, updAuthReq86, docAuthReq86, actAuthReq86],
+    nowISO: '2026-12-04T10:20:00Z',
+  });
+
+  assert(
+    Object.keys(VICE_SECRETARY_OPERATION_LABELS).length === 6 &&
+      regAuthReq86.status === 'pendente' &&
+      regAuthReq86.operationType === 'registo_membro' &&
+      updAuthReq86.operationType === 'edicao_membro' &&
+      Boolean(updAuthReq86.changesSummary?.some((c) => c.label === 'Telefone')) &&
+      docAuthReq86.operationType === 'situacao_documental_membro' &&
+      actAuthReq86.operationType === 'marcacao_atividade' &&
+      reqReviewAuthReq86.operationType === 'analise_pedido_atualizacao',
+    "Todos os pedidos de autorização obrigatória do Vice-Secretário são estruturados com resumo de alterações e estado pendente"
+  );
+
+  // 4. Regras do Vice-Tesoureiro (delegação do Tesoureiro + bloqueios permanentes)
+  const defaultViceTreasCfg = resolveViceTreasurerDelegationConfig(undefined);
+  const fullViceTreasCfg = resolveViceTreasurerDelegationConfig({
+    allowAnalyzeReportedReceipts: true,
+    allowRegularizeQuotas: true,
+    updatedAt: '2026-12-04T10:30:00Z',
+    updatedByUserId: 'USR-TES',
+    updatedByName: 'Tesoureiro Titular',
+  });
+
+  assert(
+    canUserManageViceTreasurerDelegation('tesoureiro') === true &&
+      canUserManageViceTreasurerDelegation('vice_tesoureiro') === false &&
+      canUserManageViceTreasurerDelegation('secretario') === false &&
+      canViewMonthlyClosingTab('vice_tesoureiro') === false &&
+      canViewMonthlyClosingTab('tesoureiro') === true &&
+      canViewMonthlyClosingTab('diretor') === true &&
+      canViewActivitiesAttendanceTab('vice_tesoureiro') === false &&
+      canAnalyzeReportedReceipts('vice_tesoureiro', defaultViceTreasCfg, cleanedViceMatrix) === false &&
+      canAnalyzeReportedReceipts('vice_tesoureiro', fullViceTreasCfg, cleanedViceMatrix) === true &&
+      canRegularizeQuotas('vice_tesoureiro', defaultViceTreasCfg, cleanedViceMatrix) === false &&
+      canRegularizeQuotas('vice_tesoureiro', fullViceTreasCfg, cleanedViceMatrix) === true &&
+      canApproveOrExecuteExpense('vice_tesoureiro', 'approve', injectedViceMatrix) === false &&
+      canApproveOrExecuteExpense('vice_tesoureiro', 'pay', injectedViceMatrix) === false &&
+      canApproveOrExecuteExpense('tesoureiro', 'pay', cleanedViceMatrix) === true,
+    "Vice-Tesoureiro só analisa recibos reportados e regulariza quotas com permissão do Tesoureiro, nunca aprova/executa despesas e nunca acede ao Fecho Mensal"
+  );
+
+  // 5. Notificações partilhadas com Tesoureiro e Vice-Tesoureiro
+  const viceTreasActor: UserAccount = {
+    id: 'USR-VTES-86',
+    name: 'Rui Vice-Tesoureiro',
+    email: 'vicetes@clube.ao',
+    role: 'vice_tesoureiro',
+    active: true,
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+  assert(
+    isNotificationAuthorizedForUser(
+      {
+        id: 'NOTIF-86',
+        title: 'Comprovativo',
+        message: 'Novo comprovativo',
+        priority: 'normal',
+        category: 'financial',
+        read: false,
+        timestamp: '2026-12-04T10:00:00Z',
+        recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
+      },
+      viceTreasActor
+    ) === true,
+    "Notificações financeiras direcionadas a Tesoureiro e Vice-Tesoureiro são autorizadas para o Vice-Tesoureiro"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

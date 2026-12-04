@@ -135,7 +135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Portal do Membro',
       icon: UserCheck,
       badge: unviewedSuggestions > 0 ? unviewedSuggestions : undefined,
-      description: isDirectorOrAdmin ? 'Área do membro & Caixa de Sugestões' : 'Área pessoal do membro / encarregado',
+      description: isDirectorOrAdmin ? 'Área do membro & Caixa de Sugestões' : 'Área pessoal do membro',
     },
     {
       id: 'my_team',

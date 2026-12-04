@@ -51,6 +51,8 @@ import {
   TeamTask,
   TeamNote,
   TeamAward,
+  ViceSecretaryAuthorizationRequest,
+  ViceTreasurerDelegationConfig,
 } from '../types';
 import {
   ClubDatabaseState,
@@ -86,16 +88,37 @@ import {
   canGrantViewActivityFinancials,
   canExecuteMemberDeletion,
   sanitizeRoleType,
+  VICE_TREASURER_BLOCKED_TREASURY_ACTIONS,
+  canViceSecretaryScheduleMeetings,
+  canDraftActivityMinute,
+  canAnalyzeReportedReceipts,
+  canRegularizeQuotas,
+  canApproveOrExecuteExpense,
 } from '../services/permissionService';
+import {
+  canUserAuthorizeViceSecretaryOp,
+  canUserManageViceMinutePermission,
+  canUserManageViceTreasurerDelegation,
+  resolveViceTreasurerDelegationConfig,
+  buildViceMemberRegistrationAuthorization,
+  buildViceMemberUpdateAuthorization,
+  buildViceDocStatusAuthorization,
+  buildViceActivityAuthorization,
+  buildViceRequestReviewAuthorization,
+  VICE_SECRETARY_OPERATION_LABELS,
+} from '../services/viceRoleService';
 import { resolveMinuteOfficers } from '../utils/documentSigner';
 import { applyBatchTrainingRequirementUpdate } from '../utils/associateTrainingUtils';
 import {
   canActivityHaveMinute,
   canManageActivityPortalVisibility,
+  canManageCommissionParticipants,
   getActivityDateOnly,
   applyBatchAttendanceToActivities,
+  isMemberSelectedForCommission,
   normalizeActivityType,
   normalizeActivityStage,
+  resolveAutomaticCommissionMemberIds,
 } from '../utils/activityUtils';
 import {
   canPostInTeamChat,
@@ -213,8 +236,8 @@ interface ClubContextValue {
   toggleTheme: () => void;
 
   // Membros
-  addMember: (memberData: Omit<Member, 'id' | 'createdAt' | 'updatedAt'>) => { success: boolean; error?: string };
-  updateMember: (id: string, updates: Partial<Member>) => { success: boolean; error?: string };
+  addMember: (memberData: Omit<Member, 'id' | 'createdAt' | 'updatedAt'>) => { success: boolean; pendingAuthorization?: boolean; error?: string };
+  updateMember: (id: string, updates: Partial<Member>) => { success: boolean; pendingAuthorization?: boolean; error?: string };
   archiveMember: (id: string, reason: string, directionAuthorized?: boolean) => { success: boolean; error?: string };
   unarchiveMember: (id: string) => { success: boolean; error?: string };
   renewMemberAnnual: (id: string, year: number) => { success: boolean; error?: string };
@@ -294,7 +317,7 @@ interface ClubContextValue {
     memberId: string,
     documentationStatus: MemberDocumentationStatus,
     missingDocumentsNote?: string
-  ) => { success: boolean; error?: string };
+  ) => { success: boolean; pendingAuthorization?: boolean; error?: string };
   reopenEnrollments: (schedule: {
     openDate?: string;
     openTime?: string;
@@ -419,11 +442,11 @@ interface ClubContextValue {
   reopenFiscalMonth: (id: string, reason: string) => { success: boolean; error?: string };
 
   // Atividades e Reuniões
-  createActivity: (data: Omit<ClubActivity, 'id' | 'createdAt' | 'tasks' | 'attendees'>) => { success: boolean; error?: string; activity?: ClubActivity; id?: string };
+  createActivity: (data: Omit<ClubActivity, 'id' | 'createdAt' | 'tasks' | 'attendees'>) => { success: boolean; pendingAuthorization?: boolean; error?: string; activity?: ClubActivity; id?: string };
   updateActivity: (
     id: string,
     data: Partial<Omit<ClubActivity, 'id' | 'createdAt' | 'tasks' | 'attendees' | 'minute' | 'rsvps'>>
-  ) => { success: boolean; error?: string; activity?: ClubActivity };
+  ) => { success: boolean; pendingAuthorization?: boolean; error?: string; activity?: ClubActivity };
   updateActivityStage: (id: string, stage: ClubActivity['stage']) => { success: boolean; error?: string };
   decideActivityApproval: (
     id: string,
@@ -431,6 +454,10 @@ interface ClubContextValue {
     notes?: string
   ) => { success: boolean; error?: string };
   toggleActivityPortalVisibility: (id: string, visible: boolean) => { success: boolean; error?: string };
+  updateCommissionParticipants: (
+    activityId: string,
+    participantMemberIds: string[]
+  ) => { success: boolean; error?: string };
   deleteActivity: (id: string) => { success: boolean; error?: string };
   toggleAttendance: (activityId: string, memberId: string, present: boolean, notes?: string) => void;
   batchToggleAttendance: (activityId: string, memberIds: string[], present: boolean, notes?: string) => void;
@@ -514,7 +541,7 @@ interface ClubContextValue {
     status: MemberPortalRequest['status'],
     responseNotes: string,
     options?: { applyChanges?: boolean }
-  ) => { success: boolean; error?: string };
+  ) => { success: boolean; pendingAuthorization?: boolean; error?: string };
   submitPaymentProof: (data: {
     feeDefinitionId: string;
     feeTitle: string;
@@ -601,14 +628,29 @@ interface ClubContextValue {
   addUnit: (name: string, leaderUserId?: string) => { success: boolean; error?: string };
   updateUnit: (id: string, name: string, leaderUserId?: string) => { success: boolean; error?: string };
   deleteUnit: (id: string) => { success: boolean; error?: string };
-  assignMemberToUnit: (memberId: string, unitOrTeam?: string) => { success: boolean; error?: string };
+  assignMemberToUnit: (memberId: string, unitOrTeam?: string) => { success: boolean; pendingAuthorization?: boolean; error?: string };
   batchAssignMembersToUnit: (
     memberIds: string[],
     unitOrTeam?: string
   ) => { success: boolean; updatedCount?: number; skippedCount?: number; error?: string };
   deleteMember: (id: string, directionAuthorized?: boolean, reason?: string) => { success: boolean; error?: string };
   selfResetPassword: (newPassword: string) => { success: boolean; error?: string; nextAllowedDate?: string; daysRemaining?: number };
-  updateMemberCategory: (memberId: string, category: MemberCategory) => { success: boolean; error?: string };
+  updateMemberCategory: (memberId: string, category: MemberCategory) => { success: boolean; pendingAuthorization?: boolean; error?: string };
+  decideViceSecretaryAuthorization: (
+    authId: string,
+    authorize: boolean,
+    reason?: string
+  ) => { success: boolean; error?: string };
+  grantViceSecretaryMinutePermission: (
+    activityId: string,
+    granted: boolean
+  ) => { success: boolean; error?: string };
+  requestViceSecretaryMinutePermission: (
+    activityId: string
+  ) => { success: boolean; error?: string };
+  updateViceTreasurerPermissions: (
+    updates: Partial<ViceTreasurerDelegationConfig>
+  ) => { success: boolean; error?: string };
   batchUpdateMembersCategory: (
     memberIds: string[],
     category: MemberCategory
@@ -836,6 +878,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }))
             : prev.settings.units,
           permissionsMatrix: syncPermissionsMatrix(remoteData.settings.permissionsMatrix),
+          viceTreasurerConfig: resolveViceTreasurerDelegationConfig(remoteData.settings.viceTreasurerConfig),
         }
       : prev.settings;
 
@@ -964,6 +1007,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       teamTasks: Array.isArray(remoteData.teamTasks) ? remoteData.teamTasks : [],
       teamNotes: Array.isArray(remoteData.teamNotes) ? remoteData.teamNotes : [],
       teamAwards: Array.isArray(remoteData.teamAwards) ? remoteData.teamAwards : [],
+      viceSecretaryAuthorizations: Array.isArray(remoteData.viceSecretaryAuthorizations)
+        ? remoteData.viceSecretaryAuthorizations
+        : [],
       settings: postFinalizedSettings,
       currentUser: nextCurrentUser,
     };
@@ -1902,6 +1948,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
+    if (module === 'treasury' && role === 'vice_tesoureiro' && add && VICE_TREASURER_BLOCKED_TREASURY_ACTIONS.includes(action)) {
+      return {
+        success: false,
+        error:
+          'Por regra institucional do cargo, o Vice-Tesoureiro nunca pode aprovar/executar despesas, executar fecho mensal ou reabrir meses fiscais.',
+      };
+    }
+
     if (!can('audit', 'ADMIN') && !can('settings', 'EDIT') && currentUser.role !== 'admin_tecnico' && currentUser.role !== 'diretor') {
       return { success: false, error: 'Apenas a Direção ou Administrador pode alterar a matriz de permissões.' };
     }
@@ -2047,7 +2101,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const recipientRoles: RoleType[] | undefined =
       targetAudience === 'lideranca'
-        ? ['diretor', 'diretor_associado', 'secretario', 'tesoureiro', 'instrutor', 'capelao', 'admin_tecnico']
+        ? ['diretor', 'diretor_associado', 'secretario', 'vice_secretario', 'tesoureiro', 'vice_tesoureiro', 'instrutor', 'capelao', 'admin_tecnico']
         : undefined;
 
     const now = getNowISOString();
@@ -2177,6 +2231,46 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Auto-ID interno sequencial seguro: CDA-MEM-00X
     const newId = generateNextMemberId(state.members);
     const now = getNowISOString();
+
+    if (currentUser.role === 'vice_secretario') {
+      const liveState = stateRef.current;
+      const authReq = buildViceMemberRegistrationAuthorization({
+        actor: currentUser,
+        memberData,
+        manualNumber: manualNum,
+        existing: liveState.viceSecretaryAuthorizations || [],
+        nowISO: now,
+      });
+      const auditEntry = createAuditLog(
+        currentUser.id,
+        currentUser.name,
+        currentUser.role,
+        'members',
+        'REGISTO_MEMBRO_VICE_PENDENTE',
+        `Vice-Secretário (${currentUser.name}) registou ${memberData.fullName} (${manualNum}); aguarda autorização obrigatória do Secretário.`,
+        authReq.id,
+        memberData.fullName
+      );
+      commitState(
+        (prev) => ({
+          ...prev,
+          updatedAt: now,
+          viceSecretaryAuthorizations: [authReq, ...(prev.viceSecretaryAuthorizations || [])],
+          auditLogs: [auditEntry, ...prev.auditLogs],
+        }),
+        { saveLocal: true, pushCloud: true }
+      );
+      addNotification({
+        title: 'Registo de Membro Aguarda Autorização',
+        message: `${currentUser.name} (Vice-Secretário) registou ${memberData.fullName} e aguarda a sua autorização obrigatória.`,
+        category: 'member',
+        targetModule: 'members',
+        targetId: authReq.id,
+        recipientRoles: ['secretario'],
+        priority: 'alta',
+      });
+      return { success: true, pendingAuthorization: true };
+    }
 
     const activeEnrollmentConfig = state.settings.enrollmentConfig;
     const activePeriodId =
@@ -3868,9 +3962,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     memberId: string,
     documentationStatus: MemberDocumentationStatus,
     missingDocumentsNote?: string
-  ): { success: boolean; error?: string } => {
+  ): { success: boolean; pendingAuthorization?: boolean; error?: string } => {
     const isAllowed =
       currentUser.role === 'secretario' ||
+      currentUser.role === 'vice_secretario' ||
       currentUser.role === 'admin_tecnico' ||
       can('members', 'EDIT') ||
       currentUser.role === 'diretor' ||
@@ -3897,6 +3992,47 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const now = getNowISOString();
+
+    if (currentUser.role === 'vice_secretario') {
+      const authReq = buildViceDocStatusAuthorization({
+        actor: currentUser,
+        targetMember,
+        documentationStatus,
+        missingDocumentsNote: documentationStatus === 'falta_documento' ? cleanNote : undefined,
+        existing: stateRef.current.viceSecretaryAuthorizations || [],
+        nowISO: now,
+      });
+      const auditEntry = createAuditLog(
+        currentUser.id,
+        currentUser.name,
+        currentUser.role,
+        'members',
+        'SITUACAO_DOCUMENTAL_VICE_PENDENTE',
+        `Vice-Secretário (${currentUser.name}) submeteu atualização documental de ${targetMember.fullName}; aguarda autorização do Secretário.`,
+        authReq.id,
+        targetMember.fullName
+      );
+      commitState(
+        (prev) => ({
+          ...prev,
+          updatedAt: now,
+          viceSecretaryAuthorizations: [authReq, ...(prev.viceSecretaryAuthorizations || [])],
+          auditLogs: [auditEntry, ...prev.auditLogs],
+        }),
+        { saveLocal: true, pushCloud: true }
+      );
+      addNotification({
+        title: 'Situação Documental Aguarda Autorização',
+        message: `${currentUser.name} (Vice-Secretário) definiu a situação documental de ${targetMember.fullName} e aguarda a sua autorização.`,
+        category: 'member',
+        targetModule: 'members',
+        targetId: authReq.id,
+        recipientRoles: ['secretario'],
+        priority: 'normal',
+      });
+      return { success: true, pendingAuthorization: true };
+    }
+
     const updatedMembers = state.members.map((m) =>
       m.id === memberId
         ? {
@@ -4180,6 +4316,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (isDocumentOnlyUpdate && can('members', 'CREATE')) ||
       currentUser.role === 'admin_tecnico' ||
       currentUser.role === 'secretario' ||
+      currentUser.role === 'vice_secretario' ||
       currentUser.role === 'diretor' ||
       currentUser.role === 'diretor_associado';
     if (!isAllowed) {
@@ -4240,6 +4377,48 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
             'Apenas o Diretor ou Secretário com permissão atribuída pelo Administrador na grelha de permissões pode apagar ou substituir uploads nas fichas dos membros.',
         };
       }
+    }
+
+    if (currentUser.role === 'vice_secretario') {
+      if (!targetMember) {
+        return { success: false, error: 'Membro não encontrado para alteração.' };
+      }
+      const authReq = buildViceMemberUpdateAuthorization({
+        actor: currentUser,
+        targetMember,
+        updates,
+        existing: stateRef.current.viceSecretaryAuthorizations || [],
+        nowISO: now,
+      });
+      const auditEntry = createAuditLog(
+        currentUser.id,
+        currentUser.name,
+        currentUser.role,
+        'members',
+        'EDICAO_MEMBRO_VICE_PENDENTE',
+        `Vice-Secretário (${currentUser.name}) submeteu alteração na ficha de ${targetMember.fullName}; aguarda autorização do Secretário.`,
+        authReq.id,
+        targetMember.fullName
+      );
+      commitState(
+        (prev) => ({
+          ...prev,
+          updatedAt: now,
+          viceSecretaryAuthorizations: [authReq, ...(prev.viceSecretaryAuthorizations || [])],
+          auditLogs: [auditEntry, ...prev.auditLogs],
+        }),
+        { saveLocal: true, pushCloud: true }
+      );
+      addNotification({
+        title: 'Alteração de Ficha Aguarda Autorização',
+        message: `${currentUser.name} (Vice-Secretário) alterou dados na ficha de ${targetMember.fullName} e aguarda a sua autorização.`,
+        category: 'member',
+        targetModule: 'members',
+        targetId: authReq.id,
+        recipientRoles: ['secretario'],
+        priority: 'alta',
+      });
+      return { success: true, pendingAuthorization: true };
     }
 
     let savedUpdatedMember: Member | undefined;
@@ -4909,6 +5088,18 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Taxa não encontrada. Cadastre uma taxa em Tesouraria.' };
     }
 
+    if (
+      currentUser.role === 'vice_tesoureiro' &&
+      isFixedQuotaRubric(fee, liveState.settings) &&
+      !canRegularizeQuotas(currentUser.role, liveState.settings.viceTreasurerConfig, liveState.settings.permissionsMatrix)
+    ) {
+      return {
+        success: false,
+        error:
+          'A regularização ou emissão de recibos de quotas pelo Vice-Tesoureiro requer permissão prévia do Tesoureiro.',
+      };
+    }
+
     let memberId = data.memberId;
     let memberName = '';
 
@@ -5171,8 +5362,21 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     referenceOrProof?: string;
     notes?: string;
   }) => {
-    if (!can('treasury', 'CREATE')) {
-      return { success: false, error: 'Apenas a Tesouraria ou perfis autorizados podem regularizar quotas.' };
+    const liveState = stateRef.current;
+    if (
+      !canRegularizeQuotas(
+        currentUser.role,
+        liveState.settings.viceTreasurerConfig,
+        liveState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error:
+          currentUser.role === 'vice_tesoureiro'
+            ? 'O Vice-Tesoureiro só pode regularizar quotas quando autorizado previamente pelo Tesoureiro.'
+            : 'Apenas a Tesouraria ou perfis autorizados podem regularizar quotas.',
+      };
     }
 
     const paidCents = Math.round(Number(data.amountPaidInCents));
@@ -5180,7 +5384,6 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'O montante a regularizar deve ser superior a zero.' };
     }
 
-    const liveState = stateRef.current;
     const member = liveState.members.find(
       (m) => m.id === data.memberId || m.manualNumber === data.memberId
     );
@@ -5328,8 +5531,21 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     referenceOrProof?: string;
     notes?: string;
   }) => {
-    if (!can('treasury', 'CREATE')) {
-      return { success: false, error: 'Apenas a Tesouraria ou perfis autorizados podem regularizar quotas.' };
+    const curState = stateRef.current;
+    if (
+      !canRegularizeQuotas(
+        currentUser.role,
+        curState.settings.viceTreasurerConfig,
+        curState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error:
+          currentUser.role === 'vice_tesoureiro'
+            ? 'O Vice-Tesoureiro só pode regularizar quotas quando autorizado previamente pelo Tesoureiro.'
+            : 'Apenas a Tesouraria ou perfis autorizados podem regularizar quotas.',
+      };
     }
 
     const uniqueIds = Array.from(new Set(data.memberIds || [])).filter(Boolean);
@@ -5342,7 +5558,6 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'O montante fixo por membro deve ser superior a zero.' };
     }
 
-    const curState = stateRef.current;
     const now = getNowISOString();
     const lockCheck = isDateInLockedFiscalPeriod(curState.monthlyClosings, now);
     if (lockCheck.locked) {
@@ -5868,8 +6083,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const approveExpense = (id: string, reason?: string) => {
-    if (!can('treasury', 'APPROVE')) {
-      return { success: false, error: 'Apenas Diretor ou Tesoureiro podem aprovar despesas.' };
+    if (
+      currentUser.role === 'vice_tesoureiro' ||
+      !canApproveOrExecuteExpense(currentUser.role, 'approve', stateRef.current.settings.permissionsMatrix)
+    ) {
+      return {
+        success: false,
+        error:
+          currentUser.role === 'vice_tesoureiro'
+            ? 'Em nenhuma circunstância o Vice-Tesoureiro pode aprovar despesas.'
+            : 'Apenas Diretor ou Tesoureiro podem aprovar despesas.',
+      };
     }
 
     const curState = stateRef.current;
@@ -5947,8 +6171,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const rejectExpense = (id: string, reason: string) => {
-    if (!can('treasury', 'APPROVE') && currentUser.role !== 'admin_tecnico' && currentUser.role !== 'diretor' && currentUser.role !== 'tesoureiro') {
-      return { success: false, error: 'Apenas Diretor ou Tesoureiro podem rejeitar despesas.' };
+    if (
+      currentUser.role === 'vice_tesoureiro' ||
+      !canApproveOrExecuteExpense(currentUser.role, 'approve', stateRef.current.settings.permissionsMatrix)
+    ) {
+      return {
+        success: false,
+        error:
+          currentUser.role === 'vice_tesoureiro'
+            ? 'Em nenhuma circunstância o Vice-Tesoureiro pode aprovar ou rejeitar despesas.'
+            : 'Apenas Diretor ou Tesoureiro podem rejeitar despesas.',
+      };
     }
     const curState = stateRef.current;
     const exp = curState.expenses.find((e) => e.id === id);
@@ -5975,8 +6208,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     proofUrl?: string,
     proofAttachment?: { fileName?: string; base64?: string }
   ) => {
-    if (!can('treasury', 'CREATE') && !can('treasury', 'APPROVE') && currentUser.role !== 'admin_tecnico' && currentUser.role !== 'diretor' && currentUser.role !== 'tesoureiro') {
-      return { success: false, error: 'Sem autorização para efetuar pagamento de despesa.' };
+    if (
+      currentUser.role === 'vice_tesoureiro' ||
+      !canApproveOrExecuteExpense(currentUser.role, 'pay', stateRef.current.settings.permissionsMatrix)
+    ) {
+      return {
+        success: false,
+        error:
+          currentUser.role === 'vice_tesoureiro'
+            ? 'Em nenhuma circunstância o Vice-Tesoureiro pode executar o pagamento de despesas.'
+            : 'Sem autorização para efetuar pagamento de despesa.',
+      };
     }
 
     const curState = stateRef.current;
@@ -6066,8 +6308,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       reconciliationNotes?: string;
     }
   ) => {
-    if (!can('treasury', 'ARCHIVE')) {
-      return { success: false, error: 'Sem autorização para realizar o fecho mensal.' };
+    if (currentUser.role === 'vice_tesoureiro' || !can('treasury', 'ARCHIVE')) {
+      return {
+        success: false,
+        error:
+          currentUser.role === 'vice_tesoureiro'
+            ? 'O Vice-Tesoureiro não tem autorização para executar o fecho mensal.'
+            : 'Sem autorização para realizar o fecho mensal.',
+      };
     }
 
     if (!Number.isInteger(year) || year < 2000 || !Number.isInteger(month) || month < 1 || month > 12) {
@@ -6163,8 +6411,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const reopenFiscalMonth = (id: string, reason: string) => {
-    if (!can('treasury', 'REOPEN')) {
-      return { success: false, error: 'Apenas a Direção Geral tem autorização para reabrir um mês fiscal encerrado.' };
+    if (currentUser.role === 'vice_tesoureiro' || !can('treasury', 'REOPEN')) {
+      return {
+        success: false,
+        error:
+          currentUser.role === 'vice_tesoureiro'
+            ? 'O Vice-Tesoureiro não tem autorização para executar ou solicitar a reabertura de meses fiscais.'
+            : 'Apenas a Direção Geral tem autorização para reabrir um mês fiscal encerrado.',
+      };
     }
     const cleanReason = (reason || '').trim();
     if (cleanReason.length < 5) {
@@ -6227,12 +6481,60 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Sem permissão para agendar atividades.' };
     }
 
+    const normalizedType = normalizeActivityType(data.type);
+    if (!canViceSecretaryScheduleMeetings(currentUser.role) && normalizedType === 'reuniao_comissao') {
+      return {
+        success: false,
+        error: 'O Vice-Secretário não tem autorização para marcar Reuniões da Comissão.',
+      };
+    }
+
     if (data.endDate && getActivityDateOnly(data.endDate) < getActivityDateOnly(data.startDate)) {
       return { success: false, error: 'A data de término não pode ser anterior à data de início.' };
     }
 
     const curState = stateRef.current;
     const now = getNowISOString();
+
+    if (currentUser.role === 'vice_secretario') {
+      const authReq = buildViceActivityAuthorization({
+        actor: currentUser,
+        mode: 'create',
+        activityData: { ...data, type: normalizedType },
+        existing: curState.viceSecretaryAuthorizations || [],
+        nowISO: now,
+      });
+      const auditEntry = createAuditLog(
+        currentUser.id,
+        currentUser.name,
+        currentUser.role,
+        'activities',
+        'CRIACAO_ATIVIDADE_VICE_PENDENTE',
+        `Vice-Secretário (${currentUser.name}) marcou a atividade "${data.title}"; aguarda autorização do Secretário.`,
+        authReq.id,
+        data.title
+      );
+      commitState(
+        (prev) => ({
+          ...prev,
+          updatedAt: now,
+          viceSecretaryAuthorizations: [authReq, ...(prev.viceSecretaryAuthorizations || [])],
+          auditLogs: [auditEntry, ...prev.auditLogs],
+        }),
+        { saveLocal: true, pushCloud: true }
+      );
+      addNotification({
+        title: 'Nova Atividade Aguarda Autorização',
+        message: `${currentUser.name} (Vice-Secretário) marcou "${data.title}" para ${formatDateAO(data.startDate)} e aguarda a sua autorização.`,
+        category: 'member',
+        targetModule: 'members',
+        targetId: authReq.id,
+        recipientRoles: ['secretario'],
+        priority: 'alta',
+      });
+      return { success: true, pendingAuthorization: true };
+    }
+
     const currentYr = curState.settings?.currentYear || getAngolaCurrentYear();
 
     let seq = curState.activities.length + 1;
@@ -6266,11 +6568,26 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
+    const isCommissionMeeting = normalizeActivityType(data.type) === 'reuniao_comissao';
     const canAuthorizePortal = canManageActivityPortalVisibility(
       currentUser.role,
       curState.settings.permissionsMatrix
     );
-    const allowPortalVisibility = canAuthorizePortal ? Boolean(data.visibleInMemberPortal) : false;
+    const allowPortalVisibility =
+      isCommissionMeeting || (canAuthorizePortal ? Boolean(data.visibleInMemberPortal) : false);
+
+    const automaticCommissionMemberIds = isCommissionMeeting
+      ? resolveAutomaticCommissionMemberIds(curState.members, curState.users)
+      : [];
+    const customSelectedParticipantIds =
+      isCommissionMeeting &&
+      canManageCommissionParticipants(currentUser.role) &&
+      Array.isArray(data.commissionParticipantIds)
+        ? data.commissionParticipantIds.filter((id) => Boolean(id))
+        : [];
+    const mergedCommissionParticipantIds = isCommissionMeeting
+      ? Array.from(new Set([...automaticCommissionMemberIds, ...customSelectedParticipantIds]))
+      : undefined;
 
     const newActivity: ClubActivity = {
       ...data,
@@ -6280,6 +6597,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       visibleInMemberPortal: allowPortalVisibility,
       memberPortalPublishedByName: allowPortalVisibility ? currentUser.name : undefined,
       memberPortalPublishedAt: allowPortalVisibility ? now : undefined,
+      commissionParticipantIds: mergedCommissionParticipantIds,
       rsvps: [],
       tasks: [],
       attendees: [],
@@ -6386,17 +6704,83 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'A data de término não pode ser anterior à data de início.' };
     }
 
+    const nextTypeCheck = normalizeActivityType(data.type !== undefined ? data.type : existing.type);
+    if (!canViceSecretaryScheduleMeetings(currentUser.role) && nextTypeCheck === 'reuniao_comissao') {
+      return {
+        success: false,
+        error: 'O Vice-Secretário não pode marcar ou alterar Reuniões da Comissão.',
+      };
+    }
+
     const now = getNowISOString();
+    if (currentUser.role === 'vice_secretario') {
+      const authReq = buildViceActivityAuthorization({
+        actor: currentUser,
+        mode: 'update',
+        activityData: data as Record<string, unknown>,
+        targetActivity: existing,
+        existing: curState.viceSecretaryAuthorizations || [],
+        nowISO: now,
+      });
+      const auditEntry = createAuditLog(
+        currentUser.id,
+        currentUser.name,
+        currentUser.role,
+        'activities',
+        'EDICAO_ATIVIDADE_VICE_PENDENTE',
+        `Vice-Secretário (${currentUser.name}) submeteu alteração à atividade "${nextTitle}"; aguarda autorização do Secretário.`,
+        authReq.id,
+        nextTitle
+      );
+      commitState(
+        (prev) => ({
+          ...prev,
+          updatedAt: now,
+          viceSecretaryAuthorizations: [authReq, ...(prev.viceSecretaryAuthorizations || [])],
+          auditLogs: [auditEntry, ...prev.auditLogs],
+        }),
+        { saveLocal: true, pushCloud: true }
+      );
+      addNotification({
+        title: 'Alteração de Atividade Aguarda Autorização',
+        message: `${currentUser.name} (Vice-Secretário) alterou a atividade "${nextTitle}" e aguarda a sua autorização.`,
+        category: 'member',
+        targetModule: 'members',
+        targetId: authReq.id,
+        recipientRoles: ['secretario'],
+        priority: 'normal',
+      });
+      return { success: true, pendingAuthorization: true };
+    }
+
     const currentYr = curState.settings?.currentYear || getAngolaCurrentYear();
     const canAuthorizePortal = canManageActivityPortalVisibility(
       currentUser.role,
       curState.settings.permissionsMatrix
     );
+    const nextType = normalizeActivityType(data.type !== undefined ? data.type : existing.type);
+    const isCommissionMeeting = nextType === 'reuniao_comissao';
 
-    const nextVisibleInPortal =
-      data.visibleInMemberPortal !== undefined && canAuthorizePortal
-        ? Boolean(data.visibleInMemberPortal)
-        : Boolean(existing.visibleInMemberPortal);
+    const nextVisibleInPortal = isCommissionMeeting
+      ? true
+      : data.visibleInMemberPortal !== undefined && canAuthorizePortal
+      ? Boolean(data.visibleInMemberPortal)
+      : Boolean(existing.visibleInMemberPortal);
+
+    const automaticCommissionMemberIds = isCommissionMeeting
+      ? resolveAutomaticCommissionMemberIds(curState.members, curState.users)
+      : [];
+    const nextCommissionParticipantIds = isCommissionMeeting
+      ? Array.from(
+          new Set([
+            ...automaticCommissionMemberIds,
+            ...(canManageCommissionParticipants(currentUser.role) &&
+            Array.isArray(data.commissionParticipantIds)
+              ? data.commissionParticipantIds.filter((pid) => Boolean(pid))
+              : existing.commissionParticipantIds || []),
+          ])
+        )
+      : undefined;
 
     const nextHasCost = data.hasCost !== undefined ? Boolean(data.hasCost) : Boolean(existing.hasCost);
     const nextEstimatedCost =
@@ -6482,6 +6866,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           costEstimatedInCents: nextEstimatedCost,
           expenseRequestId: nextExpenseId,
           visibleInMemberPortal: nextVisibleInPortal,
+          commissionParticipantIds: nextCommissionParticipantIds,
           memberPortalPublishedByName:
             nextVisibleInPortal && !existing.visibleInMemberPortal
               ? currentUser.name
@@ -6706,8 +7091,78 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
+  const updateCommissionParticipants = (activityId: string, participantMemberIds: string[]) => {
+    if (!canManageCommissionParticipants(currentUser.role)) {
+      return {
+        success: false,
+        error: 'Apenas a Secretária ou o Diretor podem selecionar participantes para Reuniões da Comissão.',
+      };
+    }
+
+    const curState = stateRef.current;
+    const target = curState.activities.find((a) => a.id === activityId);
+    if (!target) {
+      return { success: false, error: 'Atividade não encontrada.' };
+    }
+    if (normalizeActivityType(target.type) !== 'reuniao_comissao') {
+      return {
+        success: false,
+        error: 'A seleção de participantes restritos aplica-se apenas a Reuniões da Comissão.',
+      };
+    }
+
+    const automaticIds = resolveAutomaticCommissionMemberIds(curState.members, curState.users);
+    const cleanedCustomIds = Array.from(new Set((participantMemberIds || []).filter(Boolean)));
+    const mergedIds = Array.from(new Set([...automaticIds, ...cleanedCustomIds]));
+    const now = getNowISOString();
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'activities',
+      'GESTAO_PARTICIPANTES_COMISSAO',
+      `Lista de participantes da Reunião da Comissão "${target.title}" atualizada (${mergedIds.length} participante(s) autorizados).`,
+      activityId,
+      target.title
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        activities: prev.activities.map((a) =>
+          a.id === activityId
+            ? {
+                ...a,
+                commissionParticipantIds: mergedIds,
+                visibleInMemberPortal: true,
+                memberPortalPublishedByName: a.memberPortalPublishedByName || currentUser.name,
+                memberPortalPublishedAt: a.memberPortalPublishedAt || now,
+              }
+            : a
+        ),
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    return { success: true };
+  };
+
   const toggleAttendance = (activityId: string, memberId: string, present: boolean, notes?: string) => {
     if (!can('activities', 'EDIT')) return;
+
+    const curState = stateRef.current;
+    const targetAct = curState.activities.find((a) => a.id === activityId);
+    if (!targetAct) return;
+
+    if (normalizeActivityType(targetAct.type) === 'reuniao_comissao') {
+      const targetMember = curState.members.find((m) => m.id === memberId);
+      if (!targetMember || !isMemberSelectedForCommission(targetMember, null, targetAct, curState.users)) {
+        return;
+      }
+    }
 
     const now = getNowISOString();
     commitState(
@@ -6743,6 +7198,21 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Atividade não encontrada.' };
     }
 
+    const eligibleMemberIds =
+      normalizeActivityType(targetAct.type) === 'reuniao_comissao'
+        ? memberIds.filter((mId) => {
+            const m = curState.members.find((mem) => mem.id === mId);
+            return Boolean(m && isMemberSelectedForCommission(m, null, targetAct, curState.users));
+          })
+        : memberIds;
+
+    if (eligibleMemberIds.length === 0) {
+      return {
+        success: false,
+        error: 'Nenhum dos membros indicados está selecionado para participar nesta Reunião da Comissão.',
+      };
+    }
+
     const now = getNowISOString();
     const auditEntry = createAuditLog(
       currentUser.id,
@@ -6750,7 +7220,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUser.role,
       'activities',
       'CHAMADA_EM_LOTE',
-      `Chamada em lote (${present ? 'Presente' : 'Ausente'}) aplicada a ${memberIds.length} membro(s) em "${targetAct.title}".`,
+      `Chamada em lote (${present ? 'Presente' : 'Ausente'}) aplicada a ${eligibleMemberIds.length} membro(s) em "${targetAct.title}".`,
       activityId,
       targetAct.title
     );
@@ -6759,7 +7229,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (prev) => ({
         ...prev,
         updatedAt: now,
-        activities: applyBatchAttendanceToActivities(prev.activities, activityId, memberIds, present),
+        activities: applyBatchAttendanceToActivities(prev.activities, activityId, eligibleMemberIds, present),
         auditLogs: [auditEntry, ...prev.auditLogs],
       }),
       { saveLocal: true, pushCloud: true }
@@ -6951,6 +7421,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {
         success: false,
         error: 'Atas só podem ser redigidas quando o tipo de atividade for "Reunião da Comissão".',
+      };
+    }
+
+    if (
+      currentUser.role === 'vice_secretario' &&
+      !canDraftActivityMinute(currentUser.role, targetActivity, curState.settings.permissionsMatrix)
+    ) {
+      return {
+        success: false,
+        error:
+          'O Vice-Secretário só pode redigir uma ata após permissão prévia concedida pela Secretária para esta reunião.',
       };
     }
 
@@ -8042,6 +8523,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const assignMemberToUnit = (memberId: string, unitOrTeam?: string) => {
     const isAllowed =
       currentUser.role === 'secretario' ||
+      currentUser.role === 'vice_secretario' ||
       currentUser.role === 'diretor' ||
       currentUser.role === 'diretor_associado' ||
       currentUser.role === 'admin_tecnico' ||
@@ -8062,6 +8544,35 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     const now = getNowISOString();
     const trimmedTarget = unitOrTeam ? unitOrTeam.trim() : undefined;
+
+    if (currentUser.role === 'vice_secretario') {
+      const authReq = buildViceMemberUpdateAuthorization({
+        actor: currentUser,
+        targetMember,
+        updates: { unitOrTeam: trimmedTarget || undefined },
+        existing: stateRef.current.viceSecretaryAuthorizations || [],
+        nowISO: now,
+      });
+      commitState(
+        (prev) => ({
+          ...prev,
+          updatedAt: now,
+          viceSecretaryAuthorizations: [authReq, ...(prev.viceSecretaryAuthorizations || [])],
+        }),
+        { saveLocal: true, pushCloud: true }
+      );
+      addNotification({
+        title: 'Alocação de Equipa Aguarda Autorização',
+        message: `${currentUser.name} (Vice-Secretário) propôs alocar ${targetMember.fullName} à equipa "${trimmedTarget || 'Nenhuma'}" e aguarda a sua autorização.`,
+        category: 'member',
+        targetModule: 'members',
+        targetId: authReq.id,
+        recipientRoles: ['secretario'],
+        priority: 'normal',
+      });
+      return { success: true, pendingAuthorization: true };
+    }
+
     const auditEntry = createAuditLog(
       currentUser.id,
       currentUser.name,
@@ -8091,6 +8602,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const isAllowed =
       currentUser.role === 'admin_tecnico' ||
       currentUser.role === 'secretario' ||
+      currentUser.role === 'vice_secretario' ||
       currentUser.role === 'diretor' ||
       currentUser.role === 'diretor_associado' ||
       can('members', 'EDIT') ||
@@ -8103,6 +8615,35 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Membro não encontrado.' };
     }
     const now = getNowISOString();
+
+    if (currentUser.role === 'vice_secretario') {
+      const authReq = buildViceMemberUpdateAuthorization({
+        actor: currentUser,
+        targetMember,
+        updates: { category },
+        existing: stateRef.current.viceSecretaryAuthorizations || [],
+        nowISO: now,
+      });
+      commitState(
+        (prev) => ({
+          ...prev,
+          updatedAt: now,
+          viceSecretaryAuthorizations: [authReq, ...(prev.viceSecretaryAuthorizations || [])],
+        }),
+        { saveLocal: true, pushCloud: true }
+      );
+      addNotification({
+        title: 'Alteração de Categoria Aguarda Autorização',
+        message: `${currentUser.name} (Vice-Secretário) propôs alterar a categoria de ${targetMember.fullName} para "${category}" e aguarda autorização.`,
+        category: 'member',
+        targetModule: 'members',
+        targetId: authReq.id,
+        recipientRoles: ['secretario'],
+        priority: 'normal',
+      });
+      return { success: true, pendingAuthorization: true };
+    }
+
     const auditEntry = createAuditLog(
       currentUser.id,
       currentUser.name,
@@ -9108,6 +9649,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const canHandleSecretary =
       can('members', 'EDIT') ||
       currentUser.role === 'secretario' ||
+      currentUser.role === 'vice_secretario' ||
       currentUser.role === 'diretor' ||
       currentUser.role === 'admin_tecnico';
     const canHandleTreasury =
@@ -9128,6 +9670,67 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       Boolean(options?.applyChanges) &&
       (status === 'aprovado' || status === 'concluido') &&
       Boolean(req.proposedChanges && Object.keys(req.proposedChanges).length > 0);
+
+    if (currentUser.role === 'vice_secretario') {
+      const authReq = buildViceRequestReviewAuthorization({
+        actor: currentUser,
+        request: req,
+        proposedStatus: status,
+        responseNotes: cleanNotes,
+        applyChanges: shouldApplyChanges,
+        existing: curState.viceSecretaryAuthorizations || [],
+        nowISO: now,
+      });
+      const auditEntry = createAuditLog(
+        currentUser.id,
+        currentUser.name,
+        currentUser.role,
+        'members',
+        'ANALISE_PEDIDO_VICE_PENDENTE',
+        `Vice-Secretário (${currentUser.name}) analisou o pedido ${req.id} (${req.memberName}) com parecer "${status}"; aguarda autorização do Secretário.`,
+        authReq.id,
+        req.memberName
+      );
+      commitState(
+        (prev) => ({
+          ...prev,
+          updatedAt: now,
+          requests: (prev.requests || []).map((item) =>
+            item.id === requestId
+              ? {
+                  ...item,
+                  status: 'em_analise' as const,
+                  assignedUserId: currentUser.id,
+                  assignedUserName: currentUser.name,
+                  history: [
+                    ...(item.history || []),
+                    {
+                      status: 'em_analise' as const,
+                      updatedBy: `${currentUser.name} (Vice-Secretário)`,
+                      updatedAt: now,
+                      note: `Análise preliminar registada (${status})${cleanNotes ? `: ${cleanNotes}` : ''}. Aguarda autorização obrigatória do Secretário.`,
+                    },
+                  ],
+                  updatedAt: now,
+                }
+              : item
+          ),
+          viceSecretaryAuthorizations: [authReq, ...(prev.viceSecretaryAuthorizations || [])],
+          auditLogs: [auditEntry, ...prev.auditLogs],
+        }),
+        { saveLocal: true, pushCloud: true }
+      );
+      addNotification({
+        title: 'Análise de Pedido Aguarda Autorização',
+        message: `${currentUser.name} (Vice-Secretário) analisou o pedido "${req.subject}" de ${req.memberName} e aguarda a sua autorização final.`,
+        category: 'member',
+        targetModule: 'members',
+        targetId: authReq.id,
+        recipientRoles: ['secretario'],
+        priority: 'alta',
+      });
+      return { success: true, pendingAuthorization: true };
+    }
 
     commitState(
       (prev) => {
@@ -9305,7 +9908,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       message: `${memberName} enviou comprovativo de ${data.feeTitle} (${formatKz(data.amountInCents)}). Ref: ${data.referenceCode}`,
       category: 'financial',
       targetModule: 'treasury',
-      recipientRole: 'tesoureiro',
+      recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
       isConfidential: true,
       priority: 'alta',
     });
@@ -9315,11 +9918,23 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const verifyPaymentProof = (proofId: string, approve: boolean, rejectionReason?: string) => {
-    if (!can('treasury', 'APPROVE')) {
-      return { success: false, error: 'Apenas a Tesouraria tem competência para validar comprovativos de pagamento.' };
+    const liveState = stateRef.current;
+    if (
+      !canAnalyzeReportedReceipts(
+        currentUser.role,
+        liveState.settings.viceTreasurerConfig,
+        liveState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error:
+          currentUser.role === 'vice_tesoureiro'
+            ? 'O Vice-Tesoureiro só pode analisar recibos reportados se o Tesoureiro previamente permitir.'
+            : 'Apenas a Tesouraria tem competência para validar comprovativos de pagamento.',
+      };
     }
 
-    const liveState = stateRef.current;
     const proof = liveState.paymentProofs.find((p) => p.id === proofId);
     if (!proof) return { success: false, error: 'Comprovativo não encontrado.' };
     if (proof.status === 'confirmado' || proof.isVerifiedByTreasurer) {
@@ -11250,6 +11865,648 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
+  // --- GESTÃO DE VICE-SECRETÁRIO E VICE-TESOUREIRO ---
+  const decideViceSecretaryAuthorization = (
+    authId: string,
+    authorize: boolean,
+    reason?: string
+  ): { success: boolean; error?: string } => {
+    if (!canUserAuthorizeViceSecretaryOp(currentUser.role)) {
+      return {
+        success: false,
+        error: 'Apenas o Secretário tem autoridade para autorizar ou rejeitar operações do Vice-Secretário.',
+      };
+    }
+
+    const curState = stateRef.current;
+    const authReq = (curState.viceSecretaryAuthorizations || []).find((a) => a.id === authId);
+    if (!authReq) {
+      return { success: false, error: 'Solicitação de autorização não encontrada.' };
+    }
+    if (authReq.status !== 'pendente') {
+      return { success: false, error: 'Esta solicitação já foi decidida anteriormente.' };
+    }
+
+    const now = getNowISOString();
+    const cleanReason = (reason || '').trim();
+
+    if (!authorize) {
+      const rejectNote = cleanReason || 'Operação não autorizada pelo Secretário.';
+      const auditEntry = createAuditLog(
+        currentUser.id,
+        currentUser.name,
+        currentUser.role,
+        'members',
+        'REJEICAO_ATO_VICE_SECRETARIO',
+        `Operação "${authReq.title}" submetida por ${authReq.requestedByName} rejeitada pelo Secretário: ${rejectNote}`,
+        authReq.id,
+        authReq.title,
+        rejectNote
+      );
+
+      commitState(
+        (prev) => ({
+          ...prev,
+          updatedAt: now,
+          viceSecretaryAuthorizations: (prev.viceSecretaryAuthorizations || []).map((item) =>
+            item.id === authId
+              ? {
+                  ...item,
+                  status: 'rejeitado' as const,
+                  decidedByUserId: currentUser.id,
+                  decidedByName: currentUser.name,
+                  decidedAt: now,
+                  decisionReason: rejectNote,
+                }
+              : item
+          ),
+          requests:
+            authReq.operationType === 'analise_pedido_atualizacao' && authReq.payload.requestId
+              ? (prev.requests || []).map((reqItem) =>
+                  reqItem.id === authReq.payload.requestId
+                    ? {
+                        ...reqItem,
+                        status: 'pendente' as const,
+                        history: [
+                          ...(reqItem.history || []),
+                          {
+                            status: 'pendente' as const,
+                            updatedBy: currentUser.name,
+                            updatedAt: now,
+                            note: `Parecer do Vice-Secretário não autorizado pelo Secretário (${rejectNote}). Pedido devolvido para reavaliação.`,
+                          },
+                        ],
+                        updatedAt: now,
+                      }
+                    : reqItem
+                )
+              : prev.requests,
+          auditLogs: [auditEntry, ...prev.auditLogs],
+        }),
+        { saveLocal: true, pushCloud: true }
+      );
+
+      addNotification({
+        title: 'Operação Não Autorizada pelo Secretário',
+        message: `A sua operação "${authReq.title}" foi rejeitada por ${currentUser.name}: ${rejectNote}`,
+        category: 'member',
+        targetModule: 'members',
+        recipientUserId: authReq.requestedByUserId,
+        recipientRoles: ['vice_secretario'],
+        priority: 'alta',
+      });
+
+      return { success: true };
+    }
+
+    let updatedMembers = curState.members;
+    let updatedUsers = curState.users;
+    let updatedActivities = curState.activities;
+    let updatedExpenses = curState.expenses;
+    let updatedRequests = curState.requests || [];
+    let memberToNotifyForRequest: {
+      memberId: string;
+      subject: string;
+      reqId: string;
+      status: MemberPortalRequest['status'];
+      notes?: string;
+    } | null = null;
+
+    if (authReq.operationType === 'registo_membro' && authReq.payload.memberData) {
+      const mData = authReq.payload.memberData as Omit<Member, 'id' | 'createdAt' | 'updatedAt'> & {
+        manualNumber?: string;
+      };
+      const manualNum =
+        (mData.manualNumber || '').trim() ||
+        generateManualNumber(mData.identityCardNumber, mData.birthDate);
+      if (!isMemberNumberUnique(manualNum, updatedMembers)) {
+        return { success: false, error: `O número de matrícula "${manualNum}" já existe no cadastro.` };
+      }
+      const dup = findPotentialDuplicateMember(
+        mData.identityCardNumber,
+        mData.fullName,
+        mData.birthDate,
+        updatedMembers,
+        mData.email,
+        mData.phone
+      );
+      if (dup) {
+        return {
+          success: false,
+          error: `Detetado duplicado no momento da autorização: "${dup.fullName}" já possui o B.I. ${dup.identityCardNumber}.`,
+        };
+      }
+      const newId = generateNextMemberId(updatedMembers);
+      const activeEnrollmentConfig = curState.settings.enrollmentConfig;
+      const activePeriodId =
+        activeEnrollmentConfig?.isOpen && activeEnrollmentConfig.periodId
+          ? activeEnrollmentConfig.periodId
+          : undefined;
+
+      const rawNewMember: Member = {
+        ...mData,
+        manualNumber: manualNum,
+        id: newId,
+        enrolledPeriodId: mData.enrolledPeriodId || activePeriodId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const { sanitized: newMember } = sanitizeMemberIntegrity(rawNewMember);
+      if (isDirectionMember(newMember, updatedUsers)) {
+        newMember.unitOrTeam = undefined;
+      }
+      updatedMembers = [newMember, ...updatedMembers];
+      updatedUsers = syncMemberChangesToUsers(newMember, updatedUsers);
+    } else if (authReq.operationType === 'edicao_membro' && authReq.payload.memberId && authReq.payload.updates) {
+      const targetId = String(authReq.payload.memberId);
+      const updates = authReq.payload.updates as Partial<Member>;
+      const targetMember = updatedMembers.find((m) => m.id === targetId);
+      if (!targetMember) {
+        return { success: false, error: 'O membro alvo desta edição já não existe na base de dados.' };
+      }
+      if (updates.manualNumber && !isMemberNumberUnique(updates.manualNumber, updatedMembers, targetId)) {
+        return { success: false, error: `O número manual "${updates.manualNumber}" já se encontra atribuído.` };
+      }
+      let savedUpdatedMember: Member | undefined;
+      updatedMembers = updatedMembers.map((m) => {
+        if (m.id !== targetId) return m;
+        const merged = { ...m, ...updates, updatedAt: now };
+        const { sanitized } = sanitizeMemberIntegrity(merged);
+        if (isDirectionMember(sanitized, updatedUsers)) {
+          sanitized.unitOrTeam = undefined;
+        }
+        savedUpdatedMember = sanitized;
+        return sanitized;
+      });
+      if (savedUpdatedMember) {
+        updatedUsers = syncMemberChangesToUsers(savedUpdatedMember, updatedUsers, targetMember);
+        if (savedUpdatedMember.status === 'arquivado') {
+          updatedUsers = deactivateLinkedAccountsForMember(updatedUsers, savedUpdatedMember).updatedUsers;
+        } else if (targetMember.status === 'arquivado' && savedUpdatedMember.status === 'ativo') {
+          updatedUsers = reactivateLinkedAccountsForMember(updatedUsers, savedUpdatedMember).updatedUsers;
+        }
+      }
+    } else if (
+      authReq.operationType === 'situacao_documental_membro' &&
+      authReq.payload.memberId &&
+      authReq.payload.documentationStatus
+    ) {
+      const targetId = String(authReq.payload.memberId);
+      const docStatus = authReq.payload.documentationStatus as MemberDocumentationStatus;
+      const note = authReq.payload.missingDocumentsNote as string | undefined;
+      updatedMembers = updatedMembers.map((m) =>
+        m.id === targetId
+          ? {
+              ...m,
+              documentationStatus: docStatus,
+              missingDocumentsNote: docStatus === 'falta_documento' ? note : undefined,
+              documentationUpdatedAt: now,
+              documentationUpdatedByName: authReq.requestedByName,
+              documentationUpdatedByRole: authReq.requestedByRole,
+              updatedAt: now,
+            }
+          : m
+      );
+    } else if (authReq.operationType === 'marcacao_atividade' && authReq.payload.activityData) {
+      const actData = authReq.payload.activityData as unknown as Omit<
+        ClubActivity,
+        'id' | 'createdAt' | 'tasks' | 'attendees'
+      >;
+      const actType = normalizeActivityType(actData.type);
+      if (actType === 'reuniao_comissao') {
+        return {
+          success: false,
+          error: 'O Vice-Secretário não pode marcar Reuniões da Comissão.',
+        };
+      }
+      const currentYr = curState.settings?.currentYear || getAngolaCurrentYear();
+      let seq = updatedActivities.length + 1;
+      let newId = `ACT-${currentYr}-${seq.toString().padStart(3, '0')}`;
+      while (updatedActivities.some((a) => a.id === newId)) {
+        seq++;
+        newId = `ACT-${currentYr}-${seq.toString().padStart(3, '0')}`;
+      }
+      let generatedExpense: ExpenseRequest | null = null;
+      let expenseId: string | undefined = undefined;
+      if (actData.costEstimatedInCents && actData.costEstimatedInCents > 0) {
+        let expSeq = updatedExpenses.length + 1;
+        expenseId = `EXP-${currentYr}-${expSeq.toString().padStart(3, '0')}`;
+        while (updatedExpenses.some((e) => e.id === expenseId)) {
+          expSeq++;
+          expenseId = `EXP-${currentYr}-${expSeq.toString().padStart(3, '0')}`;
+        }
+        generatedExpense = {
+          id: expenseId,
+          activityId: newId,
+          title: `Custo de Atividade: ${actData.title}`,
+          description: `Orçamento e custo operacional solicitado para a atividade "${actData.title}" (${actData.department || 'Geral'}) em ${actData.location}.`,
+          category: 'Atividades e Eventos',
+          amountInCents: actData.costEstimatedInCents,
+          requestedByUserId: authReq.requestedByUserId,
+          requestedByName: authReq.requestedByName,
+          status: 'solicitado',
+          createdAt: now,
+        };
+      }
+      const allowPortal = Boolean(actData.visibleInMemberPortal);
+      const newActivity: ClubActivity = {
+        ...actData,
+        type: actType,
+        stage: normalizeActivityStage(actData.stage),
+        department: actData.department || 'Instrução Geral',
+        id: newId,
+        visibleInMemberPortal: allowPortal,
+        memberPortalPublishedByName: allowPortal ? currentUser.name : undefined,
+        memberPortalPublishedAt: allowPortal ? now : undefined,
+        rsvps: [],
+        tasks: [],
+        attendees: [],
+        expenseRequestId: expenseId,
+        costEstimatedInCents: actData.costEstimatedInCents || 0,
+        costApprovedInCents: 0,
+        costPaidInCents: 0,
+        createdAt: now,
+      };
+      updatedActivities = [newActivity, ...updatedActivities];
+      if (generatedExpense) {
+        updatedExpenses = [generatedExpense, ...updatedExpenses];
+      }
+    } else if (
+      authReq.operationType === 'edicao_atividade' &&
+      authReq.payload.activityId &&
+      authReq.payload.activityData
+    ) {
+      const targetActId = String(authReq.payload.activityId);
+      const actUpdates = authReq.payload.activityData as Partial<ClubActivity>;
+      const existingAct = updatedActivities.find((a) => a.id === targetActId);
+      if (!existingAct) {
+        return { success: false, error: 'A atividade alvo desta alteração já não existe.' };
+      }
+      const nextActType = normalizeActivityType(actUpdates.type !== undefined ? actUpdates.type : existingAct.type);
+      if (nextActType === 'reuniao_comissao') {
+        return { success: false, error: 'Reuniões da Comissão não podem ser alteradas pelo Vice-Secretário.' };
+      }
+      const nextHasCost = actUpdates.hasCost !== undefined ? Boolean(actUpdates.hasCost) : Boolean(existingAct.hasCost);
+      const nextEstimatedCost =
+        nextHasCost && actUpdates.costEstimatedInCents !== undefined
+          ? Math.max(0, actUpdates.costEstimatedInCents)
+          : nextHasCost
+          ? existingAct.costEstimatedInCents
+          : 0;
+
+      const updatedAct: ClubActivity = {
+        ...existingAct,
+        ...actUpdates,
+        type: nextActType,
+        stage: normalizeActivityStage(actUpdates.stage !== undefined ? actUpdates.stage : existingAct.stage),
+        hasCost: nextHasCost && nextEstimatedCost > 0,
+        costEstimatedInCents: nextEstimatedCost,
+      };
+      updatedActivities = updatedActivities.map((a) => (a.id === targetActId ? updatedAct : a));
+    } else if (authReq.operationType === 'analise_pedido_atualizacao' && authReq.payload.requestId) {
+      const reqId = String(authReq.payload.requestId);
+      const targetReq = updatedRequests.find((r) => r.id === reqId);
+      if (!targetReq) {
+        return { success: false, error: 'O pedido de atualização alvo já não existe.' };
+      }
+      const finalStatus = (authReq.payload.status as MemberPortalRequest['status']) || 'aprovado';
+      const finalNotes = String(authReq.payload.responseNotes || '').trim();
+      const applyChanges =
+        Boolean(authReq.payload.applyChanges) &&
+        (finalStatus === 'aprovado' || finalStatus === 'concluido') &&
+        Boolean(targetReq.proposedChanges && Object.keys(targetReq.proposedChanges).length > 0);
+
+      updatedRequests = updatedRequests.map((item) =>
+        item.id === reqId
+          ? {
+              ...item,
+              status: finalStatus,
+              assignedUserId: authReq.requestedByUserId,
+              assignedUserName: authReq.requestedByName,
+              responseNotes: finalNotes || item.responseNotes,
+              history: [
+                ...(item.history || []),
+                {
+                  status: finalStatus,
+                  updatedBy: `${authReq.requestedByName} (Autorizado por ${currentUser.name})`,
+                  updatedAt: now,
+                  note: applyChanges
+                    ? `${finalNotes || 'Dados aplicados à ficha.'} (Ficha atualizada após autorização do Secretário)`
+                    : finalNotes || 'Decisão autorizada pelo Secretário.',
+                },
+              ],
+              updatedAt: now,
+            }
+          : item
+      );
+
+      if (applyChanges && targetReq.proposedChanges) {
+        const changes = targetReq.proposedChanges;
+        const previousMember = updatedMembers.find((m) => m.id === targetReq.memberId);
+        updatedMembers = updatedMembers.map((m) => {
+          if (m.id !== targetReq.memberId) return m;
+          return {
+            ...m,
+            phone: changes.phone || m.phone,
+            address: changes.address || m.address,
+            email: changes.email !== undefined ? changes.email : m.email,
+            guardianName: changes.guardianName !== undefined ? changes.guardianName : m.guardianName,
+            guardianPhone: changes.guardianPhone !== undefined ? changes.guardianPhone : m.guardianPhone,
+            identityCardNumber: changes.identityCardNumber || m.identityCardNumber,
+            identityCardExpiryDate:
+              changes.identityCardExpiryDate !== undefined
+                ? changes.identityCardExpiryDate
+                : m.identityCardExpiryDate,
+            emergencyContact: {
+              ...m.emergencyContact,
+              name: changes.emergencyContactName || m.emergencyContact?.name || '',
+              phone: changes.emergencyContactPhone || m.emergencyContact?.phone || '',
+            },
+            updatedAt: now,
+          };
+        });
+        const updatedMember = updatedMembers.find((m) => m.id === targetReq.memberId);
+        if (updatedMember) {
+          updatedUsers = syncMemberChangesToUsers(updatedMember, updatedUsers, previousMember);
+        }
+      }
+
+      memberToNotifyForRequest = {
+        memberId: targetReq.memberId,
+        subject: targetReq.subject,
+        reqId: targetReq.id,
+        status: finalStatus,
+        notes: finalNotes,
+      };
+    }
+
+    const opLabel = VICE_SECRETARY_OPERATION_LABELS[authReq.operationType] || authReq.operationType;
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'AUTORIZACAO_ATO_VICE_SECRETARIO',
+      `${opLabel} (${authReq.title}) executado por ${authReq.requestedByName} foi autorizado pelo Secretário ${currentUser.name}.`,
+      authReq.id,
+      authReq.title,
+      cleanReason || undefined
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        members: updatedMembers,
+        users: updatedUsers,
+        activities: updatedActivities,
+        expenses: updatedExpenses,
+        requests: updatedRequests,
+        viceSecretaryAuthorizations: (prev.viceSecretaryAuthorizations || []).map((item) =>
+          item.id === authId
+            ? {
+                ...item,
+                status: 'autorizado' as const,
+                decidedByUserId: currentUser.id,
+                decidedByName: currentUser.name,
+                decidedAt: now,
+                decisionReason: cleanReason || 'Autorizado e executado pela Secretaria.',
+              }
+            : item
+        ),
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    addNotification({
+      title: 'Operação Autorizada pelo Secretário',
+      message: `A sua operação "${authReq.title}" foi autorizada e aplicada por ${currentUser.name}.`,
+      category: 'member',
+      targetModule: 'members',
+      recipientUserId: authReq.requestedByUserId,
+      recipientRoles: ['vice_secretario'],
+      priority: 'normal',
+    });
+
+    if (memberToNotifyForRequest) {
+      const targetMember = updatedMembers.find((m) => m.id === memberToNotifyForRequest!.memberId);
+      const linkedUser = updatedUsers.find(
+        (u) =>
+          u.linkedMemberId === memberToNotifyForRequest!.memberId ||
+          (targetMember?.manualNumber && u.manualNumber === targetMember.manualNumber)
+      );
+      if (linkedUser) {
+        const statusLabel =
+          memberToNotifyForRequest.status === 'concluido'
+            ? 'Concluído'
+            : memberToNotifyForRequest.status === 'aprovado'
+            ? 'Aprovado'
+            : memberToNotifyForRequest.status === 'rejeitado'
+            ? 'Rejeitado'
+            : 'Em Análise';
+        addNotification({
+          title: `Pedido Cadastral ${statusLabel}`,
+          message: `O seu pedido "${memberToNotifyForRequest.subject}" (${memberToNotifyForRequest.reqId}) foi atualizado pela Secretaria${
+            memberToNotifyForRequest.notes ? `: ${memberToNotifyForRequest.notes}` : '.'
+          }`,
+          category: 'request',
+          targetModule: 'member_portal',
+          recipientUserId: linkedUser.id,
+          targetMemberId: memberToNotifyForRequest.memberId,
+          isConfidential: true,
+          priority: 'normal',
+        });
+      }
+    }
+
+    return { success: true };
+  };
+
+  const grantViceSecretaryMinutePermission = (
+    activityId: string,
+    granted: boolean
+  ): { success: boolean; error?: string } => {
+    if (!canUserManageViceMinutePermission(currentUser.role)) {
+      return {
+        success: false,
+        error: 'Apenas a Secretária pode conceder ou revogar permissão ao Vice-Secretário para redigir atas.',
+      };
+    }
+
+    const curState = stateRef.current;
+    const targetActivity = curState.activities.find((a) => a.id === activityId);
+    if (!targetActivity || !canActivityHaveMinute(targetActivity.type)) {
+      return {
+        success: false,
+        error: 'Reunião da Comissão não encontrada para delegação de ata.',
+      };
+    }
+
+    const now = getNowISOString();
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'activities',
+      granted ? 'CONCESSAO_PERMISSAO_ATA_VICE' : 'REVOGACAO_PERMISSAO_ATA_VICE',
+      `${granted ? 'Concedida' : 'Revogada'} ao Vice-Secretário permissão para redigir a ata da reunião "${targetActivity.title}".`,
+      activityId,
+      targetActivity.title
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        activities: prev.activities.map((a) =>
+          a.id === activityId
+            ? {
+                ...a,
+                viceMinutePermissionGranted: granted,
+                viceMinutePermissionGrantedByUserId: granted ? currentUser.id : undefined,
+                viceMinutePermissionGrantedByName: granted ? currentUser.name : undefined,
+                viceMinutePermissionGrantedAt: granted ? now : undefined,
+                ...(granted
+                  ? { viceMinutePermissionRequestedAt: undefined, viceMinutePermissionRequestedByName: undefined }
+                  : {}),
+              }
+            : a
+        ),
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    addNotification({
+      title: granted ? 'Permissão para Redigir Ata Concedida' : 'Permissão para Redigir Ata Revogada',
+      message: granted
+        ? `${currentUser.name} (Secretário) autorizou o Vice-Secretário a redigir a ata da reunião "${targetActivity.title}".`
+        : `${currentUser.name} (Secretário) revogou a autorização para redigir a ata da reunião "${targetActivity.title}".`,
+      category: 'member',
+      targetModule: 'activities',
+      targetId: activityId,
+      recipientRoles: ['vice_secretario'],
+      priority: granted ? 'alta' : 'normal',
+    });
+
+    return { success: true };
+  };
+
+  const requestViceSecretaryMinutePermission = (
+    activityId: string
+  ): { success: boolean; error?: string } => {
+    if (currentUser.role !== 'vice_secretario') {
+      return {
+        success: false,
+        error: 'Apenas o Vice-Secretário necessita solicitar permissão prévia para redigir atas.',
+      };
+    }
+
+    const curState = stateRef.current;
+    const targetActivity = curState.activities.find((a) => a.id === activityId);
+    if (!targetActivity || !canActivityHaveMinute(targetActivity.type)) {
+      return { success: false, error: 'Reunião da Comissão não encontrada.' };
+    }
+    if (targetActivity.viceMinutePermissionGranted) {
+      return { success: false, error: 'Já possui autorização da Secretária para redigir esta ata.' };
+    }
+
+    const now = getNowISOString();
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        activities: prev.activities.map((a) =>
+          a.id === activityId
+            ? {
+                ...a,
+                viceMinutePermissionRequestedAt: now,
+                viceMinutePermissionRequestedByName: currentUser.name,
+              }
+            : a
+        ),
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    addNotification({
+      title: 'Pedido de Permissão para Redigir Ata',
+      message: `${currentUser.name} (Vice-Secretário) solicita permissão para redigir a ata da reunião "${targetActivity.title}".`,
+      category: 'member',
+      targetModule: 'activities',
+      targetId: activityId,
+      recipientRoles: ['secretario'],
+      priority: 'alta',
+    });
+
+    return { success: true };
+  };
+
+  const updateViceTreasurerPermissions = (
+    updates: Partial<ViceTreasurerDelegationConfig>
+  ): { success: boolean; error?: string } => {
+    if (!canUserManageViceTreasurerDelegation(currentUser.role)) {
+      return {
+        success: false,
+        error: 'Apenas o Tesoureiro pode conceder ou revogar permissões delegáveis ao Vice-Tesoureiro.',
+      };
+    }
+
+    const now = getNowISOString();
+    const curState = stateRef.current;
+    const prevCfg = resolveViceTreasurerDelegationConfig(curState.settings.viceTreasurerConfig);
+    const nextCfg: ViceTreasurerDelegationConfig = {
+      allowAnalyzeReportedReceipts:
+        updates.allowAnalyzeReportedReceipts !== undefined
+          ? Boolean(updates.allowAnalyzeReportedReceipts)
+          : prevCfg.allowAnalyzeReportedReceipts,
+      allowRegularizeQuotas:
+        updates.allowRegularizeQuotas !== undefined
+          ? Boolean(updates.allowRegularizeQuotas)
+          : prevCfg.allowRegularizeQuotas,
+      updatedAt: now,
+      updatedByUserId: currentUser.id,
+      updatedByName: currentUser.name,
+    };
+
+    const summary = `Analisar Comprovativos: ${nextCfg.allowAnalyzeReportedReceipts ? 'Permitido' : 'Bloqueado'} · Regularizar Quotas: ${nextCfg.allowRegularizeQuotas ? 'Permitido' : 'Bloqueado'}`;
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'treasury',
+      'GESTAO_PERMISSOES_VICE_TESOUREIRO',
+      `Permissões do Vice-Tesoureiro atualizadas por ${currentUser.name}: ${summary}`,
+      'vice_tesoureiro',
+      'Vice-Tesoureiro'
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        settings: {
+          ...prev.settings,
+          viceTreasurerConfig: nextCfg,
+        },
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    addNotification({
+      title: 'Permissões do Vice-Tesoureiro Atualizadas',
+      message: `${currentUser.name} (Tesoureiro) atualizou as suas permissões: ${summary}`,
+      category: 'financial',
+      targetModule: 'treasury',
+      recipientRoles: ['vice_tesoureiro'],
+      priority: 'alta',
+    });
+
+    return { success: true };
+  };
+
   return (
     <ClubContext.Provider
       value={{
@@ -11307,6 +12564,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateActivityStage,
         decideActivityApproval,
         toggleActivityPortalVisibility,
+        updateCommissionParticipants,
         deleteActivity,
         toggleAttendance,
         batchToggleAttendance,
@@ -11385,6 +12643,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         batchAssignMembersToUnit,
         deleteMember,
         updateMemberCategory,
+        decideViceSecretaryAuthorization,
+        grantViceSecretaryMinutePermission,
+        requestViceSecretaryMinutePermission,
+        updateViceTreasurerPermissions,
         batchUpdateMembersCategory,
         batchUpdateMembersDocumentationStatus,
         batchRenewMembersAnnual,

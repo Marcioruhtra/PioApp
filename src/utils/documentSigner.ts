@@ -27,7 +27,7 @@ const GENERIC_PLACEHOLDER_NAMES = new Set([
 export function cleanOperatorDisplayName(rawName?: string): string {
   if (!rawName) return '';
   return rawName
-    .replace(/\s*\((?:tesoureir[oa]|secretári[oa](?:\(a\))?|secretari[oa](?:\(a\))?|diretor(?:-associado)?|administrador(?:\s+técnico)?|instrutor(?:\s*\/\s*guia)?|capel[aã]o|membro(?:\s*\/\s*encarregado)?)\)\s*$/i, '')
+    .replace(/\s*\((?:vice-tesoureir[oa]|tesoureir[oa]|vice-secretári[oa](?:\(a\))?|vice-secretari[oa](?:\(a\))?|secretári[oa](?:\(a\))?|secretari[oa](?:\(a\))?|diretor(?:-associado)?|administrador(?:\s+técnico)?|instrutor(?:\s*\/\s*guia)?|capel[aã]o|membro(?:\s*\/\s*encarregado)?)\)\s*$/i, '')
     .trim();
 }
 
@@ -36,7 +36,9 @@ function inferRoleFromLegacyTag(rawName?: string): RoleType | undefined {
   const lower = rawName.toLowerCase();
   if (lower.includes('diretor-associado') || lower.includes('diretor associado')) return 'diretor_associado';
   if (lower.includes('administrador')) return 'admin_tecnico';
+  if (lower.includes('vice-tesoureir') || lower.includes('vice tesoureir')) return 'vice_tesoureiro';
   if (lower.includes('tesoureir')) return 'tesoureiro';
+  if (lower.includes('vice-secretári') || lower.includes('vice-secretari') || lower.includes('vice secretári') || lower.includes('vice secretari')) return 'vice_secretario';
   if (lower.includes('secretári') || lower.includes('secretari')) return 'secretario';
   if (lower.includes('instrutor')) return 'instrutor';
   if (lower.includes('capel')) return 'capelao';
@@ -156,8 +158,10 @@ export function resolveMinuteOfficers(
   const resolvedDrafter = draftingUser || fallbackSecretary;
   const secretaryName =
     cleanOperatorDisplayName(resolvedDrafter?.name) || 'Secretário do Clube';
+  const secretaryRoleTag =
+    resolvedDrafter?.role === 'vice_secretario' ? 'Vice-Secretário' : 'Secretário';
   const secretary = resolvedDrafter
-    ? `${secretaryName} (Secretário)`
+    ? `${secretaryName} (${secretaryRoleTag})`
     : 'Secretário do Clube';
 
   return {
