@@ -1372,56 +1372,60 @@ export const MembersModule: React.FC = () => {
           <Users className="w-4 h-4" />
           <span>Fichas de Membros ({state.members.length})</span>
         </button>
-        <button
-          type="button"
-          onClick={() => setActiveView('enrollments')}
-          className={`pb-3 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 relative ${
-            activeView === 'enrollments'
-              ? 'border-blue-900 text-blue-900'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <ClipboardList className="w-4 h-4" />
-          <span>Solicitação de Inscrição</span>
-          {pendingEnrollmentsCount > 0 && (
-            <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-emerald-600 text-white animate-pulse">
-              {pendingEnrollmentsCount}
-            </span>
-          )}
-          {pendingReconfReviewCount > 0 && (
-            <span
-              className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-indigo-600 text-white"
-              title="Reconfirmações com alteração de dados aguardando análise da Secretaria"
+        {!isViceSecretary && (
+          <>
+            <button
+              type="button"
+              onClick={() => setActiveView('enrollments')}
+              className={`pb-3 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 relative ${
+                activeView === 'enrollments'
+                  ? 'border-blue-900 text-blue-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
             >
-              {pendingReconfReviewCount} reconf.
-            </span>
-          )}
-          {pendingMemberAccounts.length > 0 && (
-            <span
-              className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-amber-500 text-white"
-              title="Contas de login criadas por membros aguardando confirmação do Diretor"
+              <ClipboardList className="w-4 h-4" />
+              <span>Solicitação de Inscrição</span>
+              {pendingEnrollmentsCount > 0 && (
+                <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-emerald-600 text-white animate-pulse">
+                  {pendingEnrollmentsCount}
+                </span>
+              )}
+              {pendingReconfReviewCount > 0 && (
+                <span
+                  className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-indigo-600 text-white"
+                  title="Reconfirmações com alteração de dados aguardando análise da Secretaria"
+                >
+                  {pendingReconfReviewCount} reconf.
+                </span>
+              )}
+              {pendingMemberAccounts.length > 0 && (
+                <span
+                  className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-amber-500 text-white"
+                  title="Contas de login criadas por membros aguardando confirmação do Diretor"
+                >
+                  {pendingMemberAccounts.length} conta(s)
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('authorizations')}
+              className={`pb-3 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 relative ${
+                activeView === 'authorizations'
+                  ? 'border-blue-900 text-blue-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
             >
-              {pendingMemberAccounts.length} conta(s)
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveView('authorizations')}
-          className={`pb-3 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 relative ${
-            activeView === 'authorizations'
-              ? 'border-blue-900 text-blue-900'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <ShieldCheck className="w-4 h-4" />
-          <span>Autorizações da Direção</span>
-          {pendingAuthCount > 0 && (
-            <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-amber-500 text-white animate-pulse">
-              {pendingAuthCount}
-            </span>
-          )}
-        </button>
+              <ShieldCheck className="w-4 h-4" />
+              <span>Autorizações da Direção</span>
+              {pendingAuthCount > 0 && (
+                <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-amber-500 text-white animate-pulse">
+                  {pendingAuthCount}
+                </span>
+              )}
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={() => setActiveView('updates')}
@@ -2018,7 +2022,7 @@ export const MembersModule: React.FC = () => {
         </div>
       )}
 
-      {activeView === 'enrollments' && (
+      {activeView === 'enrollments' && !isViceSecretary && (
         <div className="space-y-4 w-full max-w-full min-w-0">
           {/* Header e Filtros de Solicitações de Inscrição */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4 w-full max-w-full min-w-0">
@@ -2806,7 +2810,7 @@ export const MembersModule: React.FC = () => {
         </div>
       )}
 
-      {activeView === 'authorizations' && (
+      {activeView === 'authorizations' && !isViceSecretary && (
         <div className="space-y-4 w-full max-w-full min-w-0">
           {/* Header e Filtros de Autorização */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4 w-full max-w-full min-w-0">
