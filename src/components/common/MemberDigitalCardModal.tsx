@@ -181,7 +181,7 @@ export const MemberDigitalCardModal: React.FC<MemberDigitalCardModalProps> = ({
         @media print {
           @page {
             size: A4 portrait;
-            margin: 10mm;
+            margin: 8mm;
           }
         }
       `}</style>
@@ -218,9 +218,9 @@ export const MemberDigitalCardModal: React.FC<MemberDigitalCardModalProps> = ({
         </div>
 
         {/* Conteúdo Principal do Cartão Digital */}
-        <div className="p-4 sm:p-8 bg-slate-100 dark:bg-slate-950 print:bg-white print:p-0">
+        <div className="p-4 sm:p-8 bg-slate-100 dark:bg-slate-950 print:bg-white print:p-0 print:h-[275mm] print:flex print:flex-col">
           {/* Cabeçalho visível apenas na impressão */}
-          <div className="hidden print:flex items-center justify-between border-b border-slate-300 pb-2 mb-6 text-slate-900">
+          <div className="hidden print:flex items-center justify-between border-b border-slate-300 pb-2 text-slate-900 shrink-0">
             <div>
               <h2 className="text-sm font-black uppercase tracking-wider">{clubName}</h2>
               <p className="text-[10px] text-slate-600">Credencial Oficial de Membro — Frente e Verso</p>
@@ -237,11 +237,11 @@ export const MemberDigitalCardModal: React.FC<MemberDigitalCardModalProps> = ({
             </p>
           </div>
 
-          {/* Grelha do Cartão: lado a lado no ecrã amplo, um embaixo do outro e em proporção ampliada na impressão */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center justify-items-center max-w-4xl mx-auto print:grid-cols-1 print:gap-7 print:max-w-none print:pt-2">
+          {/* Grelha do Cartão: lado a lado no ecrã amplo, um embaixo do outro, centralizado na folha A4 e em proporção ampliada na impressão */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center justify-items-center max-w-4xl mx-auto print:flex-1 print:flex print:flex-col print:items-center print:justify-center print:gap-[9mm] print:max-w-none print:w-full">
             
             {/* LADO FRENTE DO CARTÃO */}
-            <div className="print-break-inside-avoid relative bg-slate-900 bg-gradient-to-br from-blue-950 via-slate-900 to-blue-900 text-white rounded-2xl shadow-xl border-2 border-amber-400/50 overflow-hidden flex flex-col justify-between w-full max-w-[420px] h-[262px] sm:h-[268px] print:w-[156mm] print:max-w-none print:h-[98mm] mx-auto print:shadow-none print:border-slate-600 print:rounded-2xl">
+            <div className="print-break-inside-avoid relative bg-slate-900 bg-gradient-to-br from-blue-950 via-slate-900 to-blue-900 text-white rounded-2xl shadow-xl border-2 border-amber-400/50 overflow-hidden flex flex-col justify-between w-full max-w-[420px] h-[262px] sm:h-[268px] print:w-[164mm] print:max-w-none print:h-[104mm] mx-auto print:mx-0 print:shadow-none print:border-slate-600 print:rounded-2xl">
               
               {/* Marca de Água de Fundo */}
               <div className="absolute -right-10 -bottom-10 opacity-5 pointer-events-none">
@@ -383,7 +383,7 @@ export const MemberDigitalCardModal: React.FC<MemberDigitalCardModalProps> = ({
 
 
             {/* LADO VERSO DO CARTÃO */}
-            <div className="print-break-inside-avoid relative bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-2xl shadow-xl border-2 border-slate-300 dark:border-slate-800 overflow-hidden flex flex-col justify-between w-full max-w-[420px] h-[262px] sm:h-[268px] print:w-[156mm] print:max-w-none print:h-[98mm] mx-auto print:shadow-none print:border-slate-600 print:bg-white print:text-slate-900">
+            <div className="print-break-inside-avoid relative bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-2xl shadow-xl border-2 border-slate-300 dark:border-slate-800 overflow-hidden flex flex-col justify-between w-full max-w-[420px] h-[262px] sm:h-[268px] print:w-[164mm] print:max-w-none print:h-[104mm] mx-auto print:mx-0 print:shadow-none print:border-slate-600 print:bg-white print:text-slate-900">
               
               {/* Cabeçalho do Verso */}
               <div className="bg-slate-900 text-white px-3.5 py-2 print:px-5 print:py-3 flex items-center justify-between border-b border-amber-400/30 shrink-0">

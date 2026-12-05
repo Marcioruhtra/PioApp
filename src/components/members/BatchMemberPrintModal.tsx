@@ -136,7 +136,7 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
         @media print {
           @page {
             size: ${mode === 'cards' ? 'A4 landscape' : 'A4 portrait'};
-            margin: ${mode === 'cards' ? '8mm' : '10mm'};
+            margin: ${mode === 'cards' ? '5mm' : '10mm'};
           }
         }
       `}</style>
@@ -222,7 +222,7 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
               {cardPages.map((pageMembers, pageIndex) => (
                 <div
                   key={`card-sheet-${pageIndex}`}
-                  className="[&:not(:last-child)]:print:break-after-page space-y-4 print:space-y-[5mm]"
+                  className="[&:not(:last-child)]:print:break-after-page space-y-4 print:space-y-0 print:h-[195mm] print:w-full print:flex print:flex-col"
                 >
                   {/* Indicador de folha no ecrã */}
                   <div className="flex items-center justify-between px-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider print:hidden">
@@ -235,20 +235,20 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                   </div>
 
                   {/* Cabeçalho compacto por folha na Impressão */}
-                  <div className="hidden print:flex items-center justify-between border-b border-slate-300 pb-1.5 text-slate-900">
+                  <div className="hidden print:flex items-center justify-between border-b border-slate-300 pb-1 text-slate-900 shrink-0">
                     <div>
-                      <h2 className="text-xs font-black uppercase tracking-wider">{clubName}</h2>
-                      <p className="text-[9.5px] text-slate-600">
+                      <h2 className="text-[11px] font-black uppercase tracking-wider">{clubName}</h2>
+                      <p className="text-[9px] text-slate-600">
                         Emissão em Lote de Credenciais Oficiais ({includeBackSide ? 'Frente e Verso' : 'Apenas Frente'}) · Folha {pageIndex + 1} de {cardPages.length}
                       </p>
                     </div>
-                    <div className="text-right text-[9.5px] font-mono text-slate-600 tabular-nums">
+                    <div className="text-right text-[9px] font-mono text-slate-600 tabular-nums">
                       <div>Esta folha: {pageMembers.length} de 2 máx. · Total: {liveMembers.length}</div>
                       <div>Ano Fiscal {currentYear} · {todayFormatted}</div>
                     </div>
                   </div>
 
-                  <div className="space-y-5 print:space-y-[6mm]">
+                  <div className="space-y-5 print:space-y-0 print:flex-1 print:flex print:flex-col print:items-center print:justify-center print:gap-[4mm] print:w-full">
                     {pageMembers.map((m) => {
                       const categoryColorClass =
                         {
@@ -277,38 +277,44 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                       return (
                         <div
                           key={m.id}
-                          className={`print-break-inside-avoid grid gap-4 items-center justify-items-center ${
+                          className={`print-break-inside-avoid ${
                             includeBackSide
-                              ? 'grid-cols-1 md:grid-cols-2 print:grid-cols-2 print:gap-[6mm]'
-                              : 'grid-cols-1 max-w-[460px] print:max-w-none mx-auto'
+                              ? 'grid grid-cols-1 md:grid-cols-2 gap-4 items-center justify-items-center print:flex print:flex-row print:items-center print:justify-center print:gap-[4.5mm] print:w-full'
+                              : 'flex justify-center items-center w-full'
                           }`}
                         >
                           {/* FRENTE */}
-                          <div className="relative bg-slate-900 bg-gradient-to-br from-blue-950 via-slate-900 to-blue-900 text-white rounded-2xl shadow-md border-2 border-amber-400/50 overflow-hidden flex flex-col justify-between w-full max-w-[440px] h-[268px] print:w-[134mm] print:max-w-none print:h-[82mm] mx-auto print:mx-0 print:shadow-none print:border-slate-600">
+                          <div
+                            className={`relative bg-slate-900 bg-gradient-to-br from-blue-950 via-slate-900 to-blue-900 text-white rounded-2xl shadow-md border-2 border-amber-400/50 overflow-hidden flex flex-col justify-between w-full max-w-[440px] h-[268px] print:max-w-none mx-auto print:mx-0 print:shadow-none print:border-slate-600 ${
+                              includeBackSide
+                                ? 'print:w-[140mm] print:h-[89mm]'
+                                : 'print:w-[144mm] print:h-[90mm]'
+                            }`}
+                          >
                             <div className="absolute -right-10 -bottom-10 opacity-5 pointer-events-none">
-                              <img src="/assets/aistudio/logo.png" alt="" className="w-56 h-56 print:w-68 print:h-68 object-contain" />
+                              <img src="/assets/aistudio/logo.png" alt="" className="w-56 h-56 print:w-72 print:h-72 object-contain" />
                             </div>
 
                             <div className="bg-slate-950/90 print:bg-slate-950 px-3.5 py-2 print:px-4 print:py-2.5 border-b border-amber-400/30 flex items-center justify-between gap-2 shrink-0">
                               <div className="flex items-center gap-2 print:gap-2.5 min-w-0 flex-1">
                                 <img src="/assets/aistudio/logo.png" alt="Logo" className="w-7 h-7 print:w-9 print:h-9 object-contain shrink-0" />
                                 <div className="min-w-0 flex-1">
-                                  <h4 className="text-[9.5px] print:text-[11.5px] font-black uppercase tracking-wider text-amber-400 leading-tight truncate">
+                                  <h4 className="text-[9.5px] print:text-[12px] font-black uppercase tracking-wider text-amber-400 leading-tight truncate">
                                     {clubName}
                                   </h4>
-                                  <p className="text-[7.5px] print:text-[8.5px] text-slate-300 tracking-wider font-mono uppercase truncate">
+                                  <p className="text-[7.5px] print:text-[9px] text-slate-300 tracking-wider font-mono uppercase truncate">
                                     Credencial Oficial · {headquarters}
                                   </p>
                                 </div>
                               </div>
-                              <span className={`px-2 py-0.5 print:px-2.5 print:py-0.5 rounded text-[8.5px] print:text-[9.5px] font-black uppercase tracking-wider shrink-0 ${categoryColorClass}`}>
+                              <span className={`px-2 py-0.5 print:px-2.5 print:py-0.5 rounded text-[8.5px] print:text-[10px] font-black uppercase tracking-wider shrink-0 ${categoryColorClass}`}>
                                 {categoryLabel}
                               </span>
                             </div>
 
-                            <div className="px-3.5 py-2 print:px-5 print:py-3 flex items-center gap-3 print:gap-4 z-10 flex-1 min-h-0">
+                            <div className="px-3.5 py-2 print:px-5 print:py-3.5 flex items-center gap-3 print:gap-4.5 z-10 flex-1 min-h-0">
                               <div className="relative shrink-0">
-                                <div className="w-[74px] h-[94px] print:w-[90px] print:h-[114px] rounded-xl bg-slate-800 border-2 border-amber-400/80 overflow-hidden flex items-center justify-center">
+                                <div className="w-[74px] h-[94px] print:w-[96px] print:h-[122px] rounded-xl bg-slate-800 border-2 border-amber-400/80 overflow-hidden flex items-center justify-center">
                                   {m.photoUrl ? (
                                     <img src={m.photoUrl} alt={m.fullName} className="w-full h-full object-cover" />
                                   ) : (
@@ -323,39 +329,39 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                                 </div>
                               </div>
 
-                              <div className="min-w-0 flex-1 flex flex-col justify-center gap-1.5 print:gap-2">
+                              <div className="min-w-0 flex-1 flex flex-col justify-center gap-1.5 print:gap-2.5">
                                 <div>
                                   <span className="text-[7px] print:text-[8.5px] uppercase tracking-widest text-slate-300 font-bold block leading-none mb-0.5 print:mb-1">
                                     Nome do Titular
                                   </span>
-                                  <h2 className="text-xs print:text-[14px] font-black text-white leading-tight line-clamp-2 uppercase tracking-tight">
+                                  <h2 className="text-xs print:text-[15px] font-black text-white leading-tight line-clamp-2 uppercase tracking-tight">
                                     {m.fullName}
                                   </h2>
                                 </div>
 
-                                <div className="flex items-center justify-between gap-2 bg-slate-950/80 print:bg-slate-950 border border-amber-400/50 rounded-md px-2 py-1 print:px-2.5 print:py-1">
-                                  <span className="text-[7px] print:text-[8.5px] uppercase tracking-wider text-amber-300 font-bold shrink-0">
+                                <div className="flex items-center justify-between gap-2 bg-slate-950/80 print:bg-slate-950 border border-amber-400/50 rounded-md px-2 py-1 print:px-3 print:py-1.5">
+                                  <span className="text-[7px] print:text-[9px] uppercase tracking-wider text-amber-300 font-bold shrink-0">
                                     Nº Matrícula:
                                   </span>
-                                  <span className="font-mono font-black text-amber-300 text-[11px] print:text-[12.5px] tracking-wider truncate tabular-nums">
+                                  <span className="font-mono font-black text-amber-300 text-[11px] print:text-[13.5px] tracking-wider truncate tabular-nums">
                                     {m.manualNumber || 'S/N'}
                                   </span>
                                 </div>
 
                                 <div className="grid grid-cols-2 gap-2 print:gap-3">
                                   <div className="min-w-0">
-                                    <span className="text-[7px] print:text-[8px] uppercase tracking-widest text-slate-300 block font-semibold leading-none mb-0.5">
+                                    <span className="text-[7px] print:text-[8.5px] uppercase tracking-widest text-slate-300 block font-semibold leading-none mb-0.5">
                                       Equipa
                                     </span>
-                                    <p className="text-[9.5px] print:text-[11px] font-bold text-amber-300 truncate leading-tight">
+                                    <p className="text-[9.5px] print:text-[11.5px] font-bold text-amber-300 truncate leading-tight">
                                       {getMemberTeamLabel(m, state.users)}
                                     </p>
                                   </div>
                                   <div className="min-w-0">
-                                    <span className="text-[7px] print:text-[8px] uppercase tracking-widest text-slate-300 block font-semibold leading-none mb-0.5">
+                                    <span className="text-[7px] print:text-[8.5px] uppercase tracking-widest text-slate-300 block font-semibold leading-none mb-0.5">
                                       B.I. (Angola)
                                     </span>
-                                    <p className="text-[9.5px] print:text-[11px] font-mono font-bold text-slate-100 truncate leading-tight tabular-nums">
+                                    <p className="text-[9.5px] print:text-[11.5px] font-mono font-bold text-slate-100 truncate leading-tight tabular-nums">
                                       {m.identityCardNumber || 'N/A'}
                                     </p>
                                   </div>
@@ -363,7 +369,7 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
 
                                 {showsInvestiture && (
                                   <div>
-                                    <div className="inline-flex items-center gap-1 bg-amber-400/15 border border-amber-400/40 px-1.5 py-0.5 print:px-2 print:py-0.5 rounded text-[8px] print:text-[9px] text-amber-200 leading-none">
+                                    <div className="inline-flex items-center gap-1 bg-amber-400/15 border border-amber-400/40 px-1.5 py-0.5 print:px-2 print:py-0.5 rounded text-[8px] print:text-[9.5px] text-amber-200 leading-none">
                                       <Award className="w-2.5 h-2.5 print:w-3 print:h-3 text-amber-400 shrink-0" />
                                       <span>
                                         Investidura: <strong>{investitureDateFormatted}</strong>
@@ -374,7 +380,7 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                               </div>
                             </div>
 
-                            <div className="bg-slate-950/95 print:bg-slate-950 px-3.5 py-1.5 print:px-4 print:py-2 border-t border-slate-800 flex items-center justify-between text-[7.5px] print:text-[8.5px] text-slate-300 shrink-0">
+                            <div className="bg-slate-950/95 print:bg-slate-950 px-3.5 py-1.5 print:px-4 print:py-2 border-t border-slate-800 flex items-center justify-between text-[7.5px] print:text-[9px] text-slate-300 shrink-0">
                               <div className="flex items-center gap-1">
                                 <ShieldCheck className="w-3 h-3 print:w-3.5 print:h-3.5 text-emerald-400 shrink-0" />
                                 <span>Documento Oficial de Identificação</span>
@@ -387,28 +393,28 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
 
                           {/* VERSO */}
                           {includeBackSide && (
-                            <div className="relative bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-2xl shadow-md border-2 border-slate-300 dark:border-slate-800 overflow-hidden flex flex-col justify-between w-full max-w-[440px] h-[268px] print:w-[134mm] print:max-w-none print:h-[82mm] mx-auto print:mx-0 print:shadow-none print:border-slate-600 print:bg-white print:text-slate-900">
+                            <div className="relative bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-2xl shadow-md border-2 border-slate-300 dark:border-slate-800 overflow-hidden flex flex-col justify-between w-full max-w-[440px] h-[268px] print:w-[140mm] print:max-w-none print:h-[89mm] mx-auto print:mx-0 print:shadow-none print:border-slate-600 print:bg-white print:text-slate-900">
                               <div className="bg-slate-900 text-white px-3.5 py-2 print:px-4 print:py-2.5 flex items-center justify-between border-b border-amber-400/30 shrink-0">
-                                <span className="text-[9px] print:text-[10.5px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1">
+                                <span className="text-[9px] print:text-[11px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1">
                                   <QrCode className="w-3.5 h-3.5 print:w-4 print:h-4 shrink-0" />
                                   Validação Digital & Segurança
                                 </span>
-                                <span className="text-[8px] print:text-[9px] font-mono text-slate-300 tabular-nums">
+                                <span className="text-[8px] print:text-[9.5px] font-mono text-slate-300 tabular-nums">
                                   ID: {m.id}
                                 </span>
                               </div>
 
-                              <div className="px-3.5 py-2 print:px-5 print:py-3 flex items-center gap-3 print:gap-4 flex-1 min-h-0">
+                              <div className="px-3.5 py-2 print:px-5 print:py-3.5 flex items-center gap-3 print:gap-4.5 flex-1 min-h-0">
                                 <div className="shrink-0 flex flex-col items-center">
                                   <div className="p-1 print:p-1.5 bg-white rounded-xl border-2 border-blue-900">
                                     {qrUrl ? (
                                       <img
                                         src={qrUrl}
                                         alt={`QR ${m.fullName}`}
-                                        className="w-20 h-20 print:w-[112px] print:h-[112px] object-contain"
+                                        className="w-20 h-20 print:w-[120px] print:h-[120px] object-contain"
                                       />
                                     ) : (
-                                      <div className="w-20 h-20 print:w-[112px] print:h-[112px] bg-slate-100 flex items-center justify-center">
+                                      <div className="w-20 h-20 print:w-[120px] print:h-[120px] bg-slate-100 flex items-center justify-center">
                                         <QrCode className="w-7 h-7 text-slate-400" />
                                       </div>
                                     )}
@@ -418,34 +424,34 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                                   </span>
                                 </div>
 
-                                <div className="min-w-0 flex-1 space-y-1.5 print:space-y-2 text-[8.5px] print:text-[10px]">
-                                  <div className="bg-slate-50 dark:bg-slate-800 print:bg-slate-50 p-1.5 px-2 print:p-2 print:px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 print:border-slate-200">
+                                <div className="min-w-0 flex-1 space-y-1.5 print:space-y-2.5 text-[8.5px] print:text-[10.5px]">
+                                  <div className="bg-slate-50 dark:bg-slate-800 print:bg-slate-50 p-1.5 px-2 print:p-2 print:px-3 rounded-lg border border-slate-200 dark:border-slate-700 print:border-slate-200">
                                     <div className="flex items-center justify-between">
                                       <span className="text-slate-500 dark:text-slate-400 print:text-slate-600 font-bold flex items-center gap-1">
                                         <Heart className="w-3 h-3 print:w-3.5 print:h-3.5 text-rose-500 fill-rose-500 shrink-0" /> Grupo Sanguíneo:
                                       </span>
-                                      <strong className="font-bold font-mono text-rose-600 dark:text-rose-400 print:text-rose-600 text-[11px] print:text-[12.5px]">
+                                      <strong className="font-bold font-mono text-rose-600 dark:text-rose-400 print:text-rose-600 text-[11px] print:text-[13.5px]">
                                         {m.bloodType || 'N/I'}
                                       </strong>
                                     </div>
                                   </div>
 
-                                  <div className="bg-slate-50 dark:bg-slate-800 print:bg-slate-50 p-1.5 px-2 print:p-2 print:px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 print:border-slate-200">
-                                    <div className="flex items-center gap-1 text-slate-500 dark:text-slate-400 print:text-slate-600 font-bold text-[7.5px] print:text-[8.5px] uppercase">
+                                  <div className="bg-slate-50 dark:bg-slate-800 print:bg-slate-50 p-1.5 px-2 print:p-2 print:px-3 rounded-lg border border-slate-200 dark:border-slate-700 print:border-slate-200">
+                                    <div className="flex items-center gap-1 text-slate-500 dark:text-slate-400 print:text-slate-600 font-bold text-[7.5px] print:text-[9px] uppercase">
                                       <Phone className="w-2.5 h-2.5 print:w-3 print:h-3 text-blue-600 shrink-0" />
                                       <span>Emergência / Encarregado</span>
                                     </div>
-                                    <p className="font-semibold text-slate-800 dark:text-slate-100 print:text-slate-900 truncate text-[8.5px] print:text-[10px] mt-0.5">
+                                    <p className="font-semibold text-slate-800 dark:text-slate-100 print:text-slate-900 truncate text-[8.5px] print:text-[10.5px] mt-0.5">
                                       {guardianDisplay}
                                     </p>
                                     {(m.guardianPhone || m.emergencyContact?.phone) && (
-                                      <p className="font-mono text-[8px] print:text-[9.5px] text-slate-600 dark:text-slate-300 print:text-slate-700 truncate tabular-nums">
+                                      <p className="font-mono text-[8px] print:text-[10px] text-slate-600 dark:text-slate-300 print:text-slate-700 truncate tabular-nums">
                                         {m.guardianPhone || m.emergencyContact?.phone}
                                       </p>
                                     )}
                                   </div>
 
-                                  <div className="text-[7.5px] print:text-[9px] text-slate-500 dark:text-slate-400 print:text-slate-600 leading-tight border-t border-slate-200 dark:border-slate-700 print:border-slate-200 pt-1">
+                                  <div className="text-[7.5px] print:text-[9.5px] text-slate-500 dark:text-slate-400 print:text-slate-600 leading-tight border-t border-slate-200 dark:border-slate-700 print:border-slate-200 pt-1">
                                     <p className={`line-clamp-2 ${m.allergiesOrMedicalNotes ? 'text-rose-600 dark:text-rose-400 print:text-rose-700 font-semibold' : ''}`}>
                                       <strong>Alergias/Avisos:</strong> {allergiesNotes}
                                     </p>
@@ -453,16 +459,16 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                                 </div>
                               </div>
 
-                              <div className="bg-slate-50 dark:bg-slate-950 print:bg-slate-50 px-3.5 py-1.5 print:px-4 print:py-2 border-t border-slate-200 dark:border-slate-800 print:border-slate-200 flex items-center justify-between text-[7.5px] print:text-[8.5px] text-slate-500 print:text-slate-600 shrink-0">
+                              <div className="bg-slate-50 dark:bg-slate-950 print:bg-slate-50 px-3.5 py-1.5 print:px-4 print:py-2 border-t border-slate-200 dark:border-slate-800 print:border-slate-200 flex items-center justify-between text-[7.5px] print:text-[9px] text-slate-500 print:text-slate-600 shrink-0">
                                 <div className="text-center">
-                                  <div className="border-b border-slate-400 w-24 print:w-28 mb-0.5 font-serif italic text-[7px] print:text-[8px]">
+                                  <div className="border-b border-slate-400 w-24 print:w-28 mb-0.5 font-serif italic text-[7px] print:text-[8.5px]">
                                     Secretaria Geral
                                   </div>
                                   <span className="text-[6.5px] print:text-[7.5px] uppercase font-bold text-slate-400 print:text-slate-500 block">
                                     Assinatura Autorizada
                                   </span>
                                 </div>
-                                <div className="text-right font-mono text-[7px] print:text-[8px] text-slate-500 print:text-slate-600 leading-tight tabular-nums">
+                                <div className="text-right font-mono text-[7px] print:text-[8.5px] text-slate-500 print:text-slate-600 leading-tight tabular-nums">
                                   <span>Conferência Geral EBX</span><br />
                                   <span>Nº Embaixador: {m.manualNumber || 'S/N'}</span>
                                 </div>
