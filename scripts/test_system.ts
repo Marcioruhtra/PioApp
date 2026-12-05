@@ -97,6 +97,8 @@ import {
   buildReconfirmationReviewRequest,
   approveReconfirmationReviewRequest,
   rejectReconfirmationReviewRequest,
+  evaluateQuickReconfirmationEligibility,
+  buildQuickUnchangedReconfirmationInput,
 } from '../src/services/enrollmentService';
 import { formatKz, parseKzToCents } from '../src/utils/currency';
 import {
@@ -8048,6 +8050,97 @@ function runTests() {
       viceTreasActor
     ) === true,
     "Notificações financeiras direcionadas a Tesoureiro e Vice-Tesoureiro são autorizadas para o Vice-Tesoureiro"
+  );
+
+  // =========================================================================
+  // TESTE 87: RECONFIRMAÇÃO EM 1 CLIQUE ("OS MEUS DADOS CONTINUAM IGUAIS")
+  // =========================================================================
+  console.log("\n=== TESTE 87: RECONFIRMAÇÃO EM 1 CLIQUE ===");
+
+  const quickBaseMember: Member = {
+    id: 'CDA-MEM-Q87',
+    manualNumber: 'EBX-87001',
+    fullName: 'Mateus António Campos',
+    birthDate: '2006-05-14',
+    gender: 'M',
+    identityCardNumber: '008700112LA041',
+    identityCardExpiryDate: '2029-10-20',
+    phone: '923870001',
+    email: 'mateus87@clube.ao',
+    address: 'Viana, Luanda',
+    category: 'embaixador',
+    unitOrTeam: 'Águias',
+    emergencyContact: {
+      name: 'António Campos',
+      relationship: 'Pai',
+      phone: '923870099',
+      phoneVerified: true,
+    },
+    allergiesOrMedicalNotes: 'Nenhuma',
+    investitureDate: '2023-08-12',
+    joinedDate: '2022-02-01',
+    annualRenewalYear: 2025,
+    status: 'inativo',
+    reconfirmationCount: 0,
+    createdAt: '2022-02-01T00:00:00Z',
+    updatedAt: '2025-12-01T00:00:00Z',
+  };
+
+  const quickRefDate = new Date('2026-12-04T10:00:00Z');
+  const eligValid = evaluateQuickReconfirmationEligibility(quickBaseMember, quickRefDate);
+  const quickPayload = buildQuickUnchangedReconfirmationInput(quickBaseMember);
+  const quickChanges = detectReconfirmationDataChanges(quickBaseMember, quickPayload);
+  const quickApplied = applyMemberReconfirmation({
+    member: quickBaseMember,
+    existingMembers: [quickBaseMember],
+    data: quickPayload,
+    periodId: 'PER-2026-S1',
+    users: [],
+    nowISO: '2026-12-04T10:00:00Z',
+  });
+
+  assert(
+    eligValid.canQuickReconfirm === true &&
+      quickChanges.length === 0 &&
+      quickApplied.success === true &&
+      quickApplied.updatedMember?.status === 'ativo' &&
+      quickApplied.updatedMember?.lastReconfirmedPeriodId === 'PER-2026-S1' &&
+      quickApplied.updatedMember?.reconfirmationCount === 1,
+    "Reconfirmação em 1 Clique gera payload sem alterações, reconfirma imediatamente e reativa membro elegível"
+  );
+
+  const expiredBiMember87: Member = {
+    ...quickBaseMember,
+    id: 'CDA-MEM-Q87-EXP',
+    identityCardExpiryDate: '2026-01-10',
+  };
+  const eligExpired = evaluateQuickReconfirmationEligibility(expiredBiMember87, quickRefDate);
+
+  const incompleteMember87: Member = {
+    ...quickBaseMember,
+    id: 'CDA-MEM-Q87-INC',
+    email: '',
+    investitureDate: '',
+  };
+  const eligIncomplete = evaluateQuickReconfirmationEligibility(incompleteMember87, quickRefDate);
+
+  const expiringSoonMember87: Member = {
+    ...quickBaseMember,
+    id: 'CDA-MEM-Q87-SOON',
+    identityCardExpiryDate: '2026-12-20',
+  };
+  const eligSoon = evaluateQuickReconfirmationEligibility(expiringSoonMember87, quickRefDate);
+
+  assert(
+    eligExpired.canQuickReconfirm === false &&
+      eligExpired.blockType === 'expired_bi' &&
+      eligIncomplete.canQuickReconfirm === false &&
+      eligIncomplete.blockType === 'incomplete_data' &&
+      eligIncomplete.missingFields.includes('E-mail válido') &&
+      eligIncomplete.missingFields.includes('Data Oficial de Investidura') &&
+      eligSoon.canQuickReconfirm === true &&
+      eligSoon.isBiExpiringSoon === true,
+    "Reconfirmação em 1 Clique bloqueia B.I. caducado ou campos em falta e permite com aviso preventivo quando B.I. está a expirar em breve"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

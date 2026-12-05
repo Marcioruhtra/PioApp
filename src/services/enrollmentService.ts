@@ -1584,6 +1584,127 @@ export function findMemberForReconfirmation(
   return { found: true, member: matched };
 }
 
+export interface QuickReconfirmationEligibility {
+  canQuickReconfirm: boolean;
+  blockType?: 'status_blocked' | 'expired_bi' | 'incomplete_data';
+  reason?: string;
+  missingFields: string[];
+  isBiExpired: boolean;
+  isBiExpiringSoon: boolean;
+  biExpiryLabel?: string;
+}
+
+/**
+ * Avalia se o membro pode usar a Reconfirmação em 1 Clique ("Os meus dados continuam iguais").
+ * Bloqueia se o B.I. estiver caducado, se o estado da ficha não for elegível ou se houver
+ * algum campo obrigatório em falta na ficha atual.
+ */
+export function evaluateQuickReconfirmationEligibility(
+  member: Member,
+  referenceDate?: Date
+): QuickReconfirmationEligibility {
+  const biValidity = evaluateIdentityCardValidity(member.identityCardExpiryDate, referenceDate);
+  const isAutoArchived = isAutoArchivedForNonReconfirmation(member);
+
+  if (member.status === 'transferido' || (member.status === 'arquivado' && !isAutoArchived)) {
+    return {
+      canQuickReconfirm: false,
+      blockType: 'status_blocked',
+      reason:
+        member.status === 'transferido'
+          ? 'A ficha encontra-se Transferida e não está elegível para reconfirmação.'
+          : 'A ficha encontra-se arquivada manualmente. Contacte a Secretaria para regularização.',
+      missingFields: [],
+      isBiExpired: biValidity.isExpired,
+      isBiExpiringSoon: biValidity.isExpiringSoon,
+      biExpiryLabel: biValidity.label,
+    };
+  }
+
+  const missingFields: string[] = [];
+  if (normStr(member.fullName).length < 3) missingFields.push('Nome Completo');
+  if (!normStr(member.birthDate)) missingFields.push('Data de Nascimento');
+  if (member.gender !== 'M' && member.gender !== 'F') missingFields.push('Sexo');
+  if (!normalizeIdentityCardNumber(member.identityCardNumber)) missingFields.push('Número do B.I.');
+  if (!normStr(member.identityCardExpiryDate)) missingFields.push('Validade do B.I.');
+  if (!normStr(member.phone)) missingFields.push('Telefone Principal');
+  const cleanEmail = normStr(member.email).toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    missingFields.push('E-mail válido');
+  }
+  if (!normStr(member.address)) missingFields.push('Município / Bairro');
+  if (!normStr(member.allergiesOrMedicalNotes)) missingFields.push('Alergias / Cuidados Médicos');
+  if (
+    (member.category === 'embaixador' || member.category === 'lider') &&
+    !normStr(member.investitureDate)
+  ) {
+    missingFields.push('Data Oficial de Investidura');
+  }
+
+  if (biValidity.isExpired) {
+    return {
+      canQuickReconfirm: false,
+      blockType: 'expired_bi',
+      reason: `O seu Bilhete de Identidade expirou em ${formatDateAO(member.identityCardExpiryDate)}. Clique em «Preciso atualizar algum dado» para atualizar a validade e o documento do B.I. antes de reconfirmar.`,
+      missingFields,
+      isBiExpired: true,
+      isBiExpiringSoon: false,
+      biExpiryLabel: biValidity.label,
+    };
+  }
+
+  if (missingFields.length > 0) {
+    return {
+      canQuickReconfirm: false,
+      blockType: 'incomplete_data',
+      reason: `Existem dados obrigatórios em falta ou incompletos na sua ficha (${missingFields.join(', ')}). Clique em «Preciso atualizar algum dado» para completar antes de concluir.`,
+      missingFields,
+      isBiExpired: false,
+      isBiExpiringSoon: biValidity.isExpiringSoon,
+      biExpiryLabel: biValidity.label,
+    };
+  }
+
+  return {
+    canQuickReconfirm: true,
+    missingFields: [],
+    isBiExpired: false,
+    isBiExpiringSoon: biValidity.isExpiringSoon,
+    biExpiryLabel: biValidity.label,
+  };
+}
+
+/**
+ * Constrói o payload idêntico à ficha atual do membro para reconfirmação imediata em 1 clique
+ * (sem alterações cadastrais), garantindo zero diferenças em detectReconfirmationDataChanges.
+ */
+export function buildQuickUnchangedReconfirmationInput(member: Member): MemberReconfirmationInput {
+  return {
+    fullName: member.fullName || '',
+    birthDate: member.birthDate || '',
+    gender: member.gender === 'F' ? 'F' : 'M',
+    identityCardNumber: member.identityCardNumber || '',
+    identityCardExpiryDate: member.identityCardExpiryDate || '',
+    phone: member.phone || '',
+    email: member.email || '',
+    address: member.address || '',
+    guardianName: member.guardianName || '',
+    guardianPhone: member.guardianPhone || '',
+    emergencyName: member.emergencyContact?.name || '',
+    emergencyRelationship: member.emergencyContact?.relationship || '',
+    emergencyPhone: member.emergencyContact?.phone || '',
+    bloodType: member.bloodType || '',
+    allergiesOrMedicalNotes: member.allergiesOrMedicalNotes || '',
+    investitureDate: member.investitureDate || '',
+    professionalCourse: member.professionalCourse || '',
+    biDocumentFileName: member.biDocumentFileName,
+    biDocumentBase64: member.biDocumentBase64,
+    photoDocumentFileName: member.photoDocumentFileName,
+    photoDocumentBase64: member.photoDocumentBase64,
+    newAttachedDocuments: [],
+  };
+}
+
 export function applyMemberReconfirmation(params: {
   member: Member;
   existingMembers: Member[];

@@ -578,8 +578,8 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                       ? 'Reconfirme e atualize os seus dados para reativar imediatamente a sua ficha de membro e a sua conta de acesso.'
                       : reconfirmationInfo.periodId &&
                         registeredMember.lastReconfirmedPeriodId === reconfirmationInfo.periodId
-                      ? 'Pode atualizar novamente os seus dados e documentos enquanto o período estiver aberto.'
-                      : 'Confirme e atualize os seus dados e documentos para manter o seu estado Ativo após o encerramento.'}
+                      ? 'Pode reconfirmar em 1 clique ou atualizar os seus dados enquanto o período estiver aberto.'
+                      : 'Confirme em 1 clique se os seus dados continuam iguais, ou atualize o que mudou para manter o seu estado Ativo.'}
                   </p>
                 </div>
                 {reconfirmationInfo.onStartReconfirmation && (

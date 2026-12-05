@@ -3063,7 +3063,7 @@ export const MemberPortalModule: React.FC = () => {
           isOpen={isReconfirmationModalOpen}
           onClose={() => setIsReconfirmationModalOpen(false)}
           title="Reconfirmação de Dados e Documentos"
-          description="Atualize os seus dados cadastrais e documentos anexados para confirmar a sua permanência ativa no clube."
+          description="Confira os seus dados em 1 clique caso continuem iguais, ou atualize qualquer campo ou documento para confirmar a sua permanência ativa no clube."
           maxWidth="3xl"
         >
           <MemberReconfirmationForm
