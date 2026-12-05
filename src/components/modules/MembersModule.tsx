@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Users,
   UserPlus,
@@ -182,7 +182,7 @@ export const MembersModule: React.FC = () => {
   const isDirector = currentUser.role === 'diretor';
   const isAssociateDirector = currentUser.role === 'diretor_associado';
   const isDirectorOrSecretary = isDirector || isSecretary || isAdmin;
-  const canViewSecretaryViceTab = isSecretary || isViceSecretary || isDirector || isAdmin;
+  const canViewSecretaryViceTab = isViceSecretary;
   const canManageTeams = isDirector || isAssociateDirector || isSecretary || isAdmin;
   const canEdit = can('members', 'EDIT') || isSecretary || isViceSecretary || isAdmin || isDirector || isAssociateDirector;
   const canEditCategory = isAdmin || isSecretary || isDirector || isAssociateDirector;
@@ -219,6 +219,13 @@ export const MembersModule: React.FC = () => {
 
   // Visualização e Navegação
   const [activeView, setActiveView] = useState<'members' | 'enrollments' | 'authorizations' | 'updates' | 'secretary_vice'>('members');
+
+  useEffect(() => {
+    if (!canViewSecretaryViceTab && activeView === 'secretary_vice') {
+      setActiveView('members');
+    }
+  }, [canViewSecretaryViceTab, activeView]);
+
   const [viceAuthFilter, setViceAuthFilter] = useState<'pendente' | 'autorizado' | 'rejeitado' | 'todos'>('pendente');
   const [viceDecisionModal, setViceDecisionModal] = useState<{
     auth: ViceSecretaryAuthorizationRequest;
@@ -744,6 +751,19 @@ export const MembersModule: React.FC = () => {
   const pendingAuthCount = useMemo(() => {
     return (state.deletionRequests || []).filter((r) => r.status === 'pendente').length;
   }, [state.deletionRequests]);
+
+  const pendingViceSecretaryCount = useMemo(() => {
+    const pendingOps = (state.viceSecretaryAuthorizations || []).filter(
+      (a) => a.status === 'pendente'
+    ).length;
+    const pendingMinuteReqs = (state.activities || []).filter(
+      (act) =>
+        normalizeActivityType(act.type) === 'reuniao_comissao' &&
+        Boolean(act.viceMinutePermissionRequestedAt) &&
+        !act.viceMinutePermissionGranted
+    ).length;
+    return pendingOps + pendingMinuteReqs;
+  }, [state.viceSecretaryAuthorizations, state.activities]);
 
   const filteredAuthRequests = useMemo(() => {
     const list = state.deletionRequests || [];
@@ -1418,9 +1438,9 @@ export const MembersModule: React.FC = () => {
             >
               <ShieldCheck className="w-4 h-4" />
               <span>Autorizações da Direção</span>
-              {pendingAuthCount > 0 && (
+              {(pendingAuthCount + (isSecretary ? pendingViceSecretaryCount : 0)) > 0 && (
                 <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-amber-500 text-white animate-pulse">
-                  {pendingAuthCount}
+                  {pendingAuthCount + (isSecretary ? pendingViceSecretaryCount : 0)}
                 </span>
               )}
             </button>
@@ -1460,24 +1480,12 @@ export const MembersModule: React.FC = () => {
             }`}
           >
             <UserCheck className="w-4 h-4" />
-            <span>Gestão da Secretaria (Vice-Secretário)</span>
-            {(() => {
-              const pendingOps = (state.viceSecretaryAuthorizations || []).filter(
-                (a) => a.status === 'pendente'
-              ).length;
-              const pendingMinuteReqs = (state.activities || []).filter(
-                (act) =>
-                  normalizeActivityType(act.type) === 'reuniao_comissao' &&
-                  Boolean(act.viceMinutePermissionRequestedAt) &&
-                  !act.viceMinutePermissionGranted
-              ).length;
-              const badgeTotal = pendingOps + pendingMinuteReqs;
-              return badgeTotal > 0 ? (
-                <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-amber-500 text-white animate-pulse">
-                  {badgeTotal}
-                </span>
-              ) : null;
-            })()}
+            <span>Gestão do Vice-Secretário</span>
+            {pendingViceSecretaryCount > 0 && (
+              <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-amber-500 text-white animate-pulse">
+                {pendingViceSecretaryCount}
+              </span>
+            )}
           </button>
         )}
       </div>
@@ -2812,6 +2820,30 @@ export const MembersModule: React.FC = () => {
 
       {activeView === 'authorizations' && !isViceSecretary && (
         <div className="space-y-4 w-full max-w-full min-w-0">
+          {isSecretary && pendingViceSecretaryCount > 0 && (
+            <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  Existem <strong>{pendingViceSecretaryCount}</strong> operação(ões) ou pedido(s) de ata do{' '}
+                  <strong>Vice-Secretário</strong> a aguardar autorização obrigatória do Secretário.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  document.getElementById('secretario-vice-autorizacoes')?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'start',
+                  });
+                }}
+                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg transition-colors self-start sm:self-auto shrink-0 cursor-pointer"
+              >
+                Rever Autorizações do Vice-Secretário
+              </button>
+            </div>
+          )}
+
           {/* Header e Filtros de Autorização */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4 w-full max-w-full min-w-0">
             <div>
@@ -3367,7 +3399,8 @@ export const MembersModule: React.FC = () => {
         );
       })()}
 
-      {activeView === 'secretary_vice' && canViewSecretaryViceTab && (() => {
+      {((activeView === 'secretary_vice' && canViewSecretaryViceTab) ||
+        (activeView === 'authorizations' && isSecretary)) && (() => {
         const allAuths = (state.viceSecretaryAuthorizations || []).slice().sort((a, b) =>
           (b.requestedAt || '').localeCompare(a.requestedAt || '')
         );
@@ -3386,7 +3419,7 @@ export const MembersModule: React.FC = () => {
         const canManageMinutePerms = canUserManageViceMinutePermission(currentUser.role);
 
         return (
-          <div className="space-y-6 w-full max-w-full min-w-0">
+          <div id="secretario-vice-autorizacoes" className="space-y-6 w-full max-w-full min-w-0">
             <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs space-y-4">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div>

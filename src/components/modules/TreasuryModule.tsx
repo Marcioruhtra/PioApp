@@ -135,11 +135,7 @@ export const TreasuryModule: React.FC = () => {
     state.settings.permissionsMatrix
   );
   const canSeeClosingsTab = canViewMonthlyClosingTab(currentUser.role);
-  const canSeeViceTreasuryTab =
-    currentUser.role === 'tesoureiro' ||
-    currentUser.role === 'vice_tesoureiro' ||
-    currentUser.role === 'diretor' ||
-    currentUser.role === 'admin_tecnico';
+  const canSeeViceTreasuryTab = isViceTreasurer;
 
   // Separadores da Tesouraria
   const [activeTab, setActiveTab] = useState<
@@ -1016,6 +1012,119 @@ export const TreasuryModule: React.FC = () => {
               ))}
             </div>
           </div>
+
+          {isTreasurer && (
+            <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-blue-900 shrink-0" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                    Delegação de Competências — Vice-Tesoureiro
+                  </h3>
+                </div>
+                {viceTreasuryConfig?.updatedAt && (
+                  <span className="text-[11px] text-slate-500">
+                    Atualizado por <strong>{viceTreasuryConfig.updatedByName || 'Tesoureiro'}</strong> em{' '}
+                    {formatDateTimeAO(viceTreasuryConfig.updatedAt)}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-900">Analisar Comprovativos Reportados</span>
+                      <span
+                        className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded ${
+                          viceTreasuryConfig?.allowAnalyzeReportedReceipts
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {viceTreasuryConfig?.allowAnalyzeReportedReceipts ? 'Permitido' : 'Bloqueado'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Permite validar ou rejeitar comprovativos submetidos pelos membros.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextValue = !viceTreasuryConfig?.allowAnalyzeReportedReceipts;
+                      const res = updateViceTreasurerPermissions({
+                        allowAnalyzeReportedReceipts: nextValue,
+                      });
+                      if (res.success) {
+                        showFeedback(
+                          'success',
+                          nextValue
+                            ? 'Permissão concedida: o Vice-Tesoureiro pode agora analisar comprovativos reportados.'
+                            : 'Permissão revogada: análise de comprovativos reportados bloqueada ao Vice-Tesoureiro.'
+                        );
+                      } else {
+                        showFeedback('error', res.error || 'Erro ao atualizar permissão.');
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      viceTreasuryConfig?.allowAnalyzeReportedReceipts
+                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                        : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                    }`}
+                  >
+                    {viceTreasuryConfig?.allowAnalyzeReportedReceipts ? 'Revogar' : 'Permitir'}
+                  </button>
+                </div>
+
+                <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-900">Regularizar Quotas de Membros</span>
+                      <span
+                        className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded ${
+                          viceTreasuryConfig?.allowRegularizeQuotas
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {viceTreasuryConfig?.allowRegularizeQuotas ? 'Permitido' : 'Bloqueado'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Permite regularizar quotas individuais ou em lote e emitir recibos de quota fixa.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextValue = !viceTreasuryConfig?.allowRegularizeQuotas;
+                      const res = updateViceTreasurerPermissions({
+                        allowRegularizeQuotas: nextValue,
+                      });
+                      if (res.success) {
+                        showFeedback(
+                          'success',
+                          nextValue
+                            ? 'Permissão concedida: o Vice-Tesoureiro pode agora regularizar quotas.'
+                            : 'Permissão revogada: regularização de quotas bloqueada ao Vice-Tesoureiro.'
+                        );
+                      } else {
+                        showFeedback('error', res.error || 'Erro ao atualizar permissão.');
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      viceTreasuryConfig?.allowRegularizeQuotas
+                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                        : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                    }`}
+                  >
+                    {viceTreasuryConfig?.allowRegularizeQuotas ? 'Revogar' : 'Permitir'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1120,11 +1229,57 @@ export const TreasuryModule: React.FC = () => {
             </div>
           </div>
 
+          {isTreasurer && (
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 text-slate-700">
+                <ShieldCheck className="w-4 h-4 text-blue-900 shrink-0" />
+                <span>
+                  Delegação ao <strong>Vice-Tesoureiro</strong> (Regularização de Quotas):{' '}
+                  <strong
+                    className={
+                      viceTreasuryConfig?.allowRegularizeQuotas ? 'text-emerald-700' : 'text-slate-700'
+                    }
+                  >
+                    {viceTreasuryConfig?.allowRegularizeQuotas ? 'Permitido' : 'Bloqueado'}
+                  </strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextValue = !viceTreasuryConfig?.allowRegularizeQuotas;
+                  const res = updateViceTreasurerPermissions({
+                    allowRegularizeQuotas: nextValue,
+                  });
+                  if (res.success) {
+                    showFeedback(
+                      'success',
+                      nextValue
+                        ? 'Permissão concedida: o Vice-Tesoureiro pode agora regularizar quotas.'
+                        : 'Permissão revogada: regularização de quotas bloqueada ao Vice-Tesoureiro.'
+                    );
+                  } else {
+                    showFeedback('error', res.error || 'Erro ao atualizar permissão.');
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors self-start sm:self-auto shrink-0 cursor-pointer ${
+                  viceTreasuryConfig?.allowRegularizeQuotas
+                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                    : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                }`}
+              >
+                {viceTreasuryConfig?.allowRegularizeQuotas
+                  ? 'Revogar Regularização ao Vice-Tesoureiro'
+                  : 'Permitir Regularização ao Vice-Tesoureiro'}
+              </button>
+            </div>
+          )}
+
           {isViceTreasurer && !canRegularize && (
             <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center gap-2.5">
               <Lock className="w-4 h-4 text-amber-700 shrink-0" />
               <span>
-                A <strong>regularização de quotas</strong> (individual e em lote) encontra-se bloqueada para o Vice-Tesoureiro até que o <strong>Tesoureiro</strong> conceda permissão prévia na aba <strong>Gestão do Vice-Tesoureiro</strong>.
+                A <strong>regularização de quotas</strong> (individual e em lote) encontra-se bloqueada para o Vice-Tesoureiro até que o <strong>Tesoureiro</strong> conceda permissão prévia.
               </span>
             </div>
           )}
@@ -1559,11 +1714,57 @@ export const TreasuryModule: React.FC = () => {
               </span>
             </div>
 
+            {isTreasurer && (
+              <div className="mx-4 sm:mx-6 mt-4 p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2 text-slate-700">
+                  <ShieldCheck className="w-4 h-4 text-blue-900 shrink-0" />
+                  <span>
+                    Delegação ao <strong>Vice-Tesoureiro</strong> (Análise de Comprovativos):{' '}
+                    <strong
+                      className={
+                        viceTreasuryConfig?.allowAnalyzeReportedReceipts ? 'text-emerald-700' : 'text-slate-700'
+                      }
+                    >
+                      {viceTreasuryConfig?.allowAnalyzeReportedReceipts ? 'Permitido' : 'Bloqueado'}
+                    </strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextValue = !viceTreasuryConfig?.allowAnalyzeReportedReceipts;
+                    const res = updateViceTreasurerPermissions({
+                      allowAnalyzeReportedReceipts: nextValue,
+                    });
+                    if (res.success) {
+                      showFeedback(
+                        'success',
+                        nextValue
+                          ? 'Permissão concedida: o Vice-Tesoureiro pode agora analisar comprovativos reportados.'
+                          : 'Permissão revogada: análise de comprovativos reportados bloqueada ao Vice-Tesoureiro.'
+                      );
+                    } else {
+                      showFeedback('error', res.error || 'Erro ao atualizar permissão.');
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors self-start sm:self-auto shrink-0 cursor-pointer ${
+                    viceTreasuryConfig?.allowAnalyzeReportedReceipts
+                      ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                      : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                  }`}
+                >
+                  {viceTreasuryConfig?.allowAnalyzeReportedReceipts
+                    ? 'Revogar Análise ao Vice-Tesoureiro'
+                    : 'Permitir Análise ao Vice-Tesoureiro'}
+                </button>
+              </div>
+            )}
+
             {isViceTreasurer && !canAnalyzeProofs && (
               <div className="mx-4 sm:mx-6 mt-4 p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center gap-2.5">
                 <Lock className="w-4 h-4 text-amber-700 shrink-0" />
                 <span>
-                  O Vice-Tesoureiro pode visualizar os comprovativos submetidos, mas a <strong>aprovação ou rejeição</strong> só é liberada quando o <strong>Tesoureiro</strong> conceder permissão prévia na aba <strong>Gestão do Vice-Tesoureiro</strong>.
+                  O Vice-Tesoureiro pode visualizar os comprovativos submetidos, mas a <strong>aprovação ou rejeição</strong> só é liberada quando o <strong>Tesoureiro</strong> conceder permissão prévia.
                 </span>
               </div>
             )}
@@ -2493,7 +2694,7 @@ export const TreasuryModule: React.FC = () => {
               <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-950 flex items-center gap-2">
                 <Lock className="w-4 h-4 text-blue-900 shrink-0" />
                 <span>
-                  Apenas o <strong>Tesoureiro</strong> titular pode ativar ou revogar as permissões delegáveis abaixo. O seu perfil visualiza o estado atual em modo de consulta.
+                  Apenas o <strong>Tesoureiro</strong> titular pode ativar ou revogar as permissões delegáveis abaixo. Acompanha abaixo o estado atual das tuas permissões e restrições institucionais.
                 </span>
               </div>
             )}
