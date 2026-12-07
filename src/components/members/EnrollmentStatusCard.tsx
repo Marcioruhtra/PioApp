@@ -14,7 +14,6 @@ import {
   Lock,
   MessageSquare,
   Paperclip,
-  PenTool,
   RefreshCw,
   ShieldCheck,
   Upload,
@@ -37,6 +36,7 @@ import {
   ALL_ENROLLMENT_EDIT_SCOPES,
   ENROLLMENT_DOC_REQUEST_MODE_LABELS,
   ENROLLMENT_EDIT_SCOPE_LABELS,
+  evaluateEnrollmentAvailability,
   formatRequestedDocumentsSummary,
   getEnrollmentPhaseInfo,
   isAutoArchivedForNonReconfirmation,
@@ -94,9 +94,15 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
   } = useClub();
   const request = requestProp
     ? state.enrollmentRequests?.find(
-        (r) => r.id === requestProp.id || r.protocolNumber === requestProp.protocolNumber
+        (r) =>
+          r.id === requestProp.id ||
+          r.protocolNumber === requestProp.protocolNumber ||
+          r.resubmittedFromProtocol === requestProp.protocolNumber
       ) || requestProp
     : undefined;
+  const enrollmentAvailability = evaluateEnrollmentAvailability(state.settings.enrollmentConfig);
+  const allowRejectedResubmissionAfterClose =
+    state.settings.enrollmentConfig?.allowRejectedResubmissionAfterClose !== false;
 
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [password, setPassword] = useState('');
@@ -1098,7 +1104,6 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                         : ALL_ENROLLMENT_EDIT_SCOPES
                     }
                     candidateEditNote={request.candidateEditNote}
-                    enableDigitalSignatures={true}
                     hideEnrollmentFeeSection={true}
                     submitLabel="Guardar Alterações Submetidas"
                     initialData={{
@@ -1129,12 +1134,6 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                       photoDocumentBase64: request.photoDocumentBase64,
                       photoQualityStatus: request.photoQualityStatus,
                       photoQualityNote: request.photoQualityNote,
-                      candidateSignatureBase64: request.candidateSignatureBase64,
-                      candidateSignedAt: request.candidateSignedAt,
-                      guardianSignatureBase64: request.guardianSignatureBase64,
-                      guardianSignedAt: request.guardianSignedAt,
-                      acceptedClubTerms: Boolean(request.acceptedClubTermsAt),
-                      acceptedClubTermsAt: request.acceptedClubTermsAt,
                     }}
                     onSubmit={async (data) => {
                       const res = await updateCandidateEnrollmentData(request.protocolNumber, data);
@@ -1379,23 +1378,43 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                 </p>
               </div>
 
-              <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h5 className="font-bold text-slate-900 dark:text-white text-xs">
-                    Pretende refazer a sua inscrição?
-                  </h5>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-                    Pode reutilizar os seus dados atuais, editar o que for necessário e substituir ou manter os seus documentos anexados.
-                  </p>
+              <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 space-y-2.5">
+                {!enrollmentAvailability.isEnrollmentsOpen && (
+                  <div
+                    className={`p-2 rounded-md border text-[11px] font-medium flex items-start gap-1.5 ${
+                      allowRejectedResubmissionAfterClose
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                        : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      {allowRejectedResubmissionAfterClose
+                        ? 'Período geral encerrado, mas o seu acesso foi mantido: apenas candidatos com inscrição recusada podem corrigir e submeter novamente.'
+                        : 'O período de inscrições encerrou e o reenvio pós-encerramento encontra-se desativado pela Direção.'}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h5 className="font-bold text-slate-900 dark:text-white text-xs">
+                      Pretende refazer a sua inscrição?
+                    </h5>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                      Pode reutilizar os seus dados atuais, editar o que for necessário e substituir ou manter os seus documentos anexados.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!enrollmentAvailability.isEnrollmentsOpen && !allowRejectedResubmissionAfterClose}
+                    onClick={() => setIsResubmitModalOpen(true)}
+                    className="px-3.5 py-2 bg-blue-900 hover:bg-blue-800 disabled:opacity-45 disabled:cursor-not-allowed text-white font-bold rounded-lg text-[11px] inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Refazer Inscrição</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setIsResubmitModalOpen(true)}
-                  className="px-3.5 py-2 bg-blue-900 hover:bg-blue-800 text-white font-bold rounded-lg text-[11px] inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Refazer Inscrição</span>
-                </button>
               </div>
 
               {isResubmitModalOpen && (
@@ -1409,7 +1428,6 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                     mode="self_enrollment"
                     units={[]}
                     isResubmission={true}
-                    enableDigitalSignatures={true}
                     enrollmentFeeConfig={state.settings.enrollmentConfig}
                     accounts={state.accounts}
                     fees={state.fees}
@@ -1441,12 +1459,6 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                       photoDocumentBase64: request.photoDocumentBase64,
                       photoQualityStatus: request.photoQualityStatus,
                       photoQualityNote: request.photoQualityNote,
-                      candidateSignatureBase64: request.candidateSignatureBase64,
-                      candidateSignedAt: request.candidateSignedAt,
-                      guardianSignatureBase64: request.guardianSignatureBase64,
-                      guardianSignedAt: request.guardianSignedAt,
-                      acceptedClubTerms: Boolean(request.acceptedClubTermsAt),
-                      acceptedClubTermsAt: request.acceptedClubTermsAt,
                       enrollmentFeePaymentMode: request.enrollmentFeePaymentMode,
                       enrollmentFeeDefinitionId: request.enrollmentFeeReported?.feeDefinitionId,
                       enrollmentFeeTitle: request.enrollmentFeeReported?.feeTitle,
@@ -1618,51 +1630,6 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                     <strong>Motivo (Tesouraria):</strong> {linkedFeeProof.rejectionReason}
                   </p>
                 )}
-              </div>
-            )}
-
-            {(request.candidateSignatureBase64 || request.guardianSignatureBase64) && (
-              <div className="sm:col-span-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 space-y-2">
-                <div className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                  <PenTool className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-                  <span>Assinaturas Digitais Registadas no Ato da Inscrição</span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {request.candidateSignatureBase64 && (
-                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60">
-                      <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                        Candidato
-                        {request.candidateSignedAt
-                          ? ` · ${formatDateTimeAO(request.candidateSignedAt)}`
-                          : ''}
-                      </div>
-                      <div className="bg-white rounded p-1 flex justify-center">
-                        <img
-                          src={request.candidateSignatureBase64}
-                          alt="Assinatura do Candidato"
-                          className="h-12 w-auto object-contain"
-                        />
-                      </div>
-                    </div>
-                  )}
-                  {request.guardianSignatureBase64 && (
-                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60">
-                      <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                        Encarregado de Educação
-                        {request.guardianSignedAt
-                          ? ` · ${formatDateTimeAO(request.guardianSignedAt)}`
-                          : ''}
-                      </div>
-                      <div className="bg-white rounded p-1 flex justify-center">
-                        <img
-                          src={request.guardianSignatureBase64}
-                          alt="Assinatura do Encarregado"
-                          className="h-12 w-auto object-contain"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
               </div>
             )}
 

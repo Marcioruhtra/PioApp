@@ -533,20 +533,38 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <span>Fazer Reconfirmação de Dados</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  void refreshFromCloud();
-                  setSubmittedRequest(null);
-                  setLookupResult(null);
-                  setEnrollmentModalTab('status');
-                  setIsEnrollmentModalOpen(true);
-                }}
-                className="w-full text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-blue-900 dark:hover:text-blue-400 transition-colors flex items-center justify-center gap-1 cursor-pointer"
-              >
-                <Search className="w-3 h-3" />
-                <span>Consultar estado de inscrição</span>
-              </button>
+              {!enrollmentAvailability.isEnrollmentsOpen &&
+              state.settings.enrollmentConfig?.allowRejectedResubmissionAfterClose !== false ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void refreshFromCloud();
+                    setSubmittedRequest(null);
+                    setLookupResult(null);
+                    setEnrollmentModalTab('status');
+                    setIsEnrollmentModalOpen(true);
+                  }}
+                  className="w-full py-2.5 px-4 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800 rounded-lg font-bold text-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                  <span>Regularizar Inscrição Recusada / Consultar Estado</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void refreshFromCloud();
+                    setSubmittedRequest(null);
+                    setLookupResult(null);
+                    setEnrollmentModalTab('status');
+                    setIsEnrollmentModalOpen(true);
+                  }}
+                  className="w-full text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-blue-900 dark:hover:text-blue-400 transition-colors flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <Search className="w-3 h-3" />
+                  <span>Consultar estado de inscrição</span>
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -606,14 +624,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             ? 'Inscrição & Reconfirmação no Clube'
             : enrollmentAvailability.isReconfirmationOpen
             ? 'Reconfirmação de Dados no Clube'
-            : 'Inscrição Direta no Clube'
+            : enrollmentAvailability.isEnrollmentsOpen
+            ? 'Inscrição Direta no Clube'
+            : 'Consulta de Estado & Regularização de Inscrição'
         }
         description={
           enrollmentAvailability.isEnrollmentsOpen && enrollmentAvailability.isReconfirmationOpen
             ? 'Submeta uma nova inscrição, reconfirme/atualize os dados da sua ficha de membro ou consulte o seu estado.'
             : enrollmentAvailability.isReconfirmationOpen
             ? 'Reconfirme e atualize os dados e documentos da sua ficha de membro ou consulte o seu estado.'
-            : 'Preencha a ficha oficial de inscrição para avaliação e autorização da Secretaria do Clube.'
+            : enrollmentAvailability.isEnrollmentsOpen
+            ? 'Preencha a ficha oficial de inscrição para avaliação e autorização da Secretaria do Clube.'
+            : 'Consulte o estado da sua inscrição ou regularize uma solicitação marcada como Recusada.'
         }
         maxWidth="3xl"
       >
@@ -717,14 +739,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       </span>
                     </div>
                   )}
-                  {submittedRequest.candidateSignatureBase64 && (
-                    <div className="sm:col-span-2">
-                      <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block">Assinaturas Digitais no Ecrã</span>
-                      <span className="font-semibold text-emerald-800 dark:text-emerald-300">
-                        Candidato assinado{submittedRequest.guardianSignatureBase64 ? ' · Encarregado de Educação assinado' : ''}
-                      </span>
-                    </div>
-                  )}
                 </div>
 
                 <div className="flex items-center justify-end gap-2 pt-2">
@@ -751,7 +765,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <MemberRegistrationForm
                 mode="self_enrollment"
                 units={state.settings.units}
-                enableDigitalSignatures={true}
                 enrollmentFeeConfig={state.settings.enrollmentConfig}
                 accounts={state.accounts}
                 fees={state.fees}
@@ -987,6 +1000,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <strong className="text-slate-900 dark:text-white">Data de Nascimento</strong> para consultar o estado da inscrição e verificar se está{' '}
                 <strong className="text-emerald-700 dark:text-emerald-400">Regularizado</strong> ou com <strong className="text-amber-700 dark:text-amber-400">Falta de Documento</strong>.
               </p>
+
+              {!enrollmentAvailability.isEnrollmentsOpen &&
+                state.settings.enrollmentConfig?.allowRejectedResubmissionAfterClose !== false && (
+                  <div className="p-3 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/40 text-blue-950 dark:text-blue-200 text-[11px] leading-relaxed">
+                    <strong>Período de novas inscrições encerrado:</strong> Apenas candidatos cuja inscrição anterior foi{' '}
+                    <strong>Recusada</strong> podem consultar a ficha abaixo e clicar em <strong>«Refazer Inscrição»</strong> para corrigir e submeter novamente.
+                  </div>
+                )}
 
               <form onSubmit={handleLookupEnrollmentStatus} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                 <div>

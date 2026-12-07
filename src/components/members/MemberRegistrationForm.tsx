@@ -11,9 +11,7 @@ import {
   Loader2,
   Lock,
   Paperclip,
-  PenTool,
   RefreshCw,
-  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -43,7 +41,6 @@ import {
   AttachmentQualityBadge,
   StoredQualityPill,
 } from '../common/AttachmentQualityBadge';
-import { SignaturePad } from '../common/SignaturePad';
 import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentViewerModal';
 import {
   ALL_ENROLLMENT_EDIT_SCOPES,
@@ -74,7 +71,6 @@ interface MemberRegistrationFormProps {
   allowedEditScopes?: EnrollmentEditScope[];
   candidateEditNote?: string;
   submitLabel?: string;
-  enableDigitalSignatures?: boolean;
   enrollmentFeeConfig?: EnrollmentScheduleConfig;
   accounts?: TreasuryAccount[];
   fees?: FeeDefinition[];
@@ -127,12 +123,6 @@ const createEmptyFormData = (
     photoDocumentBase64: '',
     photoQualityStatus: undefined,
     photoQualityNote: undefined,
-    candidateSignatureBase64: '',
-    candidateSignedAt: undefined,
-    guardianSignatureBase64: '',
-    guardianSignedAt: undefined,
-    acceptedClubTerms: false,
-    acceptedClubTermsAt: undefined,
     enrollmentFeePaymentMode: enrollmentFeeConfig?.enrollmentFeeEnabled
       ? enrollmentFeeConfig.enrollmentFeeRequired
         ? 'pagar_agora'
@@ -170,7 +160,6 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
   allowedEditScopes,
   candidateEditNote,
   submitLabel,
-  enableDigitalSignatures = false,
   enrollmentFeeConfig,
   accounts = [],
   fees: _fees = [],
@@ -190,7 +179,6 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
   const canEditEncarregado = canEditScope('encarregado_emergencia');
   const canEditCategoriaSaude = canEditScope('categoria_saude');
   const canEditDocumentos = canEditScope('documentos');
-  const canEditAssinaturas = canEditScope('assinaturas');
 
   const [formData, setFormData] = useState<MemberRegistrationFormData>(() => {
     const empty = createEmptyFormData(defaultCategory, mode, enrollmentFeeConfig, accounts);
@@ -202,8 +190,6 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
       gender: initialData.gender || empty.gender,
       documentDeliveryMethod:
         initialData.documentDeliveryMethod || empty.documentDeliveryMethod,
-      acceptedClubTerms:
-        initialData.acceptedClubTerms ?? Boolean(initialData.acceptedClubTermsAt),
       enrollmentFeePaymentMode:
         initialData.enrollmentFeePaymentMode ?? empty.enrollmentFeePaymentMode,
       enrollmentFeeDefinitionId:
@@ -237,9 +223,6 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
   const biValidity = evaluateIdentityCardValidity(formData.identityCardExpiryDate);
   const candidateAge = calculateAgeYears(formData.birthDate);
   const isMinorCandidate = candidateAge !== null && candidateAge < 18;
-  const requiresGuardianSignature =
-    enableDigitalSignatures &&
-    (isMinorCandidate || (formData.guardianName || '').trim().length > 0);
   const showIntegratedFeeSection =
     mode === 'self_enrollment' &&
     Boolean(enrollmentFeeConfig?.enrollmentFeeEnabled) &&
@@ -418,14 +401,6 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
     };
 
     const validation = validateRegistrationFields(normalizedPayload, mode, {
-      requireDigitalSignatures:
-        mode === 'self_enrollment' &&
-        enableDigitalSignatures &&
-        (!isScopedEdit || canEditAssinaturas),
-      requireClubTerms:
-        mode === 'self_enrollment' &&
-        enableDigitalSignatures &&
-        (!isScopedEdit || canEditAssinaturas),
       enrollmentConfig: showIntegratedFeeSection ? enrollmentFeeConfig : undefined,
       requireEnrollmentFeeCheck: showIntegratedFeeSection,
     });
@@ -827,7 +802,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               Encarregado de Educação
             </h4>
-            {enableDigitalSignatures && isMinorCandidate && (
+            {mode === 'self_enrollment' && isMinorCandidate && (
               <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700">
                 Candidato menor ({candidateAge} anos) · Obrigatório
               </span>
@@ -845,7 +820,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
               Nome do Encarregado{' '}
-              {mode === 'secretary' || (enableDigitalSignatures && isMinorCandidate) ? (
+              {mode === 'secretary' || isMinorCandidate ? (
                 <span className="text-rose-500">*</span>
               ) : (
                 <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
@@ -860,14 +835,14 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
               }
               disabled={!canEditEncarregado}
               className={inputBaseClass}
-              required={mode === 'secretary' || (enableDigitalSignatures && isMinorCandidate)}
+              required={mode === 'secretary' || isMinorCandidate}
             />
           </div>
 
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
               Telefone do Encarregado{' '}
-              {mode === 'secretary' || (enableDigitalSignatures && isMinorCandidate) ? (
+              {mode === 'secretary' || isMinorCandidate ? (
                 <span className="text-rose-500">*</span>
               ) : (
                 <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
@@ -882,7 +857,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
               }
               disabled={!canEditEncarregado}
               className={inputBaseClass}
-              required={mode === 'secretary' || (enableDigitalSignatures && isMinorCandidate)}
+              required={mode === 'secretary' || isMinorCandidate}
             />
           </div>
         </div>
@@ -1600,106 +1575,6 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
               </div>
             )}
           </div>
-        </div>
-      )}
-
-      {/* SECÇÃO 8: ASSINATURA DIGITAL NO ECRÃ & COMPROMISSO */}
-      {mode === 'self_enrollment' && enableDigitalSignatures && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-              <PenTool className="w-4 h-4 text-blue-800 dark:text-blue-400" />
-              <span>Assinatura Digital no Ecrã & Compromisso</span>
-            </h4>
-            {isScopedEdit && !canEditAssinaturas && (
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
-                <Lock className="w-3 h-3" />
-                Protegido pela Secretaria
-              </span>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <SignaturePad
-              label="Assinatura Digital do Candidato"
-              subtitle="Assinatura obrigatória do próprio candidato a membro."
-              value={formData.candidateSignatureBase64}
-              signedAt={formData.candidateSignedAt}
-              signerNameHint={formData.fullName}
-              required
-              badgeText="Obrigatória"
-              badgeVariant="required"
-              disabled={isScopedEdit && !canEditAssinaturas}
-              onChange={(base64, signedAt) =>
-                setFormData((prev) => ({
-                  ...prev,
-                  candidateSignatureBase64: base64,
-                  candidateSignedAt: signedAt,
-                }))
-              }
-            />
-
-            <SignaturePad
-              label="Assinatura Digital do Encarregado de Educação"
-              subtitle={
-                isMinorCandidate
-                  ? 'Como o candidato é menor de 18 anos, o encarregado deve assinar aqui.'
-                  : (formData.guardianName || '').trim()
-                  ? 'Como informou um encarregado, recolha também a assinatura dele abaixo.'
-                  : 'Opcional para candidatos adultos sem encarregado indicado.'
-              }
-              value={formData.guardianSignatureBase64}
-              signedAt={formData.guardianSignedAt}
-              signerNameHint={formData.guardianName}
-              required={requiresGuardianSignature}
-              badgeText={
-                isMinorCandidate
-                  ? 'Obrigatória (Menor < 18 anos)'
-                  : (formData.guardianName || '').trim()
-                  ? 'Obrigatória (Encarregado indicado)'
-                  : 'Opcional'
-              }
-              badgeVariant={requiresGuardianSignature ? 'warning' : 'optional'}
-              disabled={isScopedEdit && !canEditAssinaturas}
-              onChange={(base64, signedAt) =>
-                setFormData((prev) => ({
-                  ...prev,
-                  guardianSignatureBase64: base64,
-                  guardianSignedAt: signedAt,
-                }))
-              }
-            />
-          </div>
-
-          <label
-            className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs transition-colors ${
-              formData.acceptedClubTerms
-                ? 'border-emerald-300 bg-emerald-50/70 dark:border-emerald-700 dark:bg-emerald-950/30 text-emerald-950 dark:text-emerald-200'
-                : 'border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300'
-            } ${isScopedEdit && !canEditAssinaturas ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
-          >
-            <input
-              type="checkbox"
-              checked={Boolean(formData.acceptedClubTerms)}
-              disabled={isScopedEdit && !canEditAssinaturas}
-              onChange={(e) => {
-                const checked = e.target.checked;
-                setFormData((prev) => ({
-                  ...prev,
-                  acceptedClubTerms: checked,
-                  acceptedClubTermsAt: checked ? new Date().toISOString() : undefined,
-                }));
-              }}
-              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-            />
-            <span className="leading-relaxed">
-              <strong className="inline-flex items-center gap-1 text-slate-900 dark:text-white">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                Declaração e Compromisso Institucional:
-              </strong>{' '}
-              Confirmo que todas as informações e anexos submetidos são verdadeiros e aceito as normas disciplinares e de funcionamento do clube.
-            </span>
-          </label>
         </div>
       )}
 

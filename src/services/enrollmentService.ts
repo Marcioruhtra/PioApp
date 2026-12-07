@@ -86,12 +86,6 @@ export interface MemberRegistrationFormData {
   photoDocumentBase64?: string;
   photoQualityStatus?: AttachmentQualityStatus;
   photoQualityNote?: string;
-  candidateSignatureBase64?: string;
-  candidateSignedAt?: string;
-  guardianSignatureBase64?: string;
-  guardianSignedAt?: string;
-  acceptedClubTerms?: boolean;
-  acceptedClubTermsAt?: string;
   enrollmentFeePaymentMode?: 'pagar_agora' | 'pagar_depois';
   enrollmentFeeDefinitionId?: string;
   enrollmentFeeTitle?: string;
@@ -110,8 +104,6 @@ export interface MemberRegistrationFormData {
 }
 
 export interface EnrollmentValidationOptions {
-  requireDigitalSignatures?: boolean;
-  requireClubTerms?: boolean;
   enrollmentConfig?: EnrollmentScheduleConfig;
   requireEnrollmentFeeCheck?: boolean;
 }
@@ -281,44 +273,14 @@ export function validateRegistrationFields(
       }
     }
 
-    if (options?.requireDigitalSignatures) {
-      const ageYears = calculateAgeYears(cleanBirth);
-      const isMinor = ageYears !== null && ageYears < 18;
-      const requiresGuardianSignature = isMinor || cleanGuardianName.length > 0;
-
-      if (isMinor && (!cleanGuardianName || !cleanGuardianPhone)) {
-        return {
-          valid: false,
-          error:
-            'Para candidatos menores de 18 anos, o Nome e Telefone do Encarregado de Educação são obrigatórios.',
-        };
-      }
-
-      if (options.requireClubTerms !== false && !data.acceptedClubTerms && !data.acceptedClubTermsAt) {
-        return {
-          valid: false,
-          error:
-            'Confirme que leu e aceita o compromisso e as normas do clube antes de enviar a inscrição.',
-        };
-      }
-
-      const hasCandidateSig = (data.candidateSignatureBase64 || '').trim().startsWith('data:image/');
-      if (!hasCandidateSig) {
-        return {
-          valid: false,
-          error: 'A Assinatura Digital do Candidato no ecrã é obrigatória.',
-        };
-      }
-
-      const hasGuardianSig = (data.guardianSignatureBase64 || '').trim().startsWith('data:image/');
-      if (requiresGuardianSignature && !hasGuardianSig) {
-        return {
-          valid: false,
-          error: isMinor
-            ? 'Como o candidato é menor de 18 anos, a Assinatura Digital do Encarregado de Educação no ecrã é obrigatória.'
-            : 'Como informou um Encarregado de Educação, a Assinatura Digital do Encarregado no ecrã é obrigatória.',
-        };
-      }
+    const ageYears = calculateAgeYears(cleanBirth);
+    const isMinor = ageYears !== null && ageYears < 18;
+    if (isMinor && (!cleanGuardianName || !cleanGuardianPhone)) {
+      return {
+        valid: false,
+        error:
+          'Para candidatos menores de 18 anos, o Nome e Telefone do Encarregado de Educação são obrigatórios.',
+      };
     }
 
     const feeCfg = options?.enrollmentConfig;
@@ -907,8 +869,6 @@ export function buildEnrollmentRequest(
   const guardianPhone = (data.guardianPhone || '').trim();
   const cleanName = data.fullName.trim();
   const cleanPhone = data.phone.trim();
-  const candidateSignature = (data.candidateSignatureBase64 || '').trim() || undefined;
-  const guardianSignature = (data.guardianSignatureBase64 || '').trim() || undefined;
   const feeReport = buildEnrollmentFeeReportFromData(data);
 
   return {
@@ -973,14 +933,6 @@ export function buildEnrollmentRequest(
     photoQualityNote:
       data.documentDeliveryMethod === 'anexar_digital'
         ? (data.photoQualityNote || '').trim() || undefined
-        : undefined,
-    candidateSignatureBase64: candidateSignature,
-    candidateSignedAt: candidateSignature ? data.candidateSignedAt || now : undefined,
-    guardianSignatureBase64: guardianSignature,
-    guardianSignedAt: guardianSignature ? data.guardianSignedAt || now : undefined,
-    acceptedClubTermsAt:
-      data.acceptedClubTerms || data.acceptedClubTermsAt
-        ? data.acceptedClubTermsAt || now
         : undefined,
     enrollmentFeePaymentMode: data.enrollmentFeePaymentMode,
     enrollmentFeeReported: feeReport,
@@ -1121,10 +1073,6 @@ export function buildApprovedMemberFromEnrollment(
     documentationUpdatedByName: overrides?.updatedByName || req.reviewedByName,
     documentationUpdatedByRole: overrides?.updatedByRole || req.reviewedByRole,
     enrollmentProtocol: req.protocolNumber,
-    candidateSignatureBase64: req.candidateSignatureBase64,
-    guardianSignatureBase64: req.guardianSignatureBase64,
-    enrollmentSignaturesRecordedAt:
-      req.candidateSignedAt || req.guardianSignedAt || (req.candidateSignatureBase64 ? req.submittedAt : undefined),
     createdAt: now,
     updatedAt: now,
   };
@@ -1406,18 +1354,25 @@ export function markEnrollmentReviewed(
 
 export function lookupEnrollmentStatusByIdentity(
   requests: MemberEnrollmentRequest[],
-  identityCardNumber: string,
+  identityCardOrManualNumber: string,
   birthDate: string
 ): MemberEnrollmentRequest | undefined {
-  const cleanBI = normalizeIdentityCardNumber(identityCardNumber);
+  const rawIdentifier = String(identityCardOrManualNumber || '').trim();
+  const cleanBI = normalizeIdentityCardNumber(rawIdentifier);
+  const cleanUpper = rawIdentifier.toUpperCase();
   const cleanBirth = (birthDate || '').trim();
-  if (!cleanBI || !cleanBirth) return undefined;
+  if ((!cleanBI && !cleanUpper) || !cleanBirth) return undefined;
 
-  const matches = requests.filter(
-    (r) =>
-      normalizeIdentityCardNumber(r.identityCardNumber) === cleanBI &&
-      String(r.birthDate || '').trim() === cleanBirth
-  );
+  const matches = requests.filter((r) => {
+    if (!r || String(r.birthDate || '').trim() !== cleanBirth) return false;
+    const rBI = normalizeIdentityCardNumber(r.identityCardNumber);
+    const rManual = String(r.manualNumber || '').trim().toUpperCase();
+    const rProtocol = String(r.protocolNumber || '').trim().toUpperCase();
+    return (
+      (Boolean(cleanBI) && rBI === cleanBI) ||
+      (Boolean(cleanUpper) && (rManual === cleanUpper || rProtocol === cleanUpper))
+    );
+  });
   if (matches.length === 0) return undefined;
 
   return [...matches].sort((a, b) =>
@@ -1451,7 +1406,7 @@ export function lookupMemberOrEnrollmentStatus(
   const cleanBirth = (birthDate || '').trim();
   if (!cleanBI || !cleanBirth) return undefined;
 
-  const matchedRequest = lookupEnrollmentStatusByIdentity(requests || [], cleanBI, cleanBirth);
+  const matchedRequest = lookupEnrollmentStatusByIdentity(requests || [], rawIdentifier, cleanBirth);
 
   const matchedMember = (members || []).find((m) => {
     if (!m) return false;
@@ -2291,7 +2246,8 @@ export function buildResubmittedEnrollmentRequest(
   resolvedManualNumber: string,
   currentYear: number,
   existingRequests: MemberEnrollmentRequest[],
-  submittedByUserId?: string
+  submittedByUserId?: string,
+  options?: { resubmittedAfterClose?: boolean }
 ): MemberEnrollmentRequest {
   const newProtocol = generateNextEnrollmentProtocol(currentYear, existingRequests);
   const now = getNowISOString();
@@ -2302,11 +2258,6 @@ export function buildResubmittedEnrollmentRequest(
 
   const hasNewBiDoc = Boolean((data.biDocumentBase64 || '').trim() && (data.biDocumentFileName || '').trim());
   const hasNewPhotoDoc = Boolean((data.photoDocumentBase64 || '').trim() && (data.photoDocumentFileName || '').trim());
-  const candidateSignature =
-    (data.candidateSignatureBase64 || '').trim() || rejectedReq.candidateSignatureBase64;
-  const guardianSignature =
-    (data.guardianSignatureBase64 || '').trim() ||
-    (guardianName ? rejectedReq.guardianSignatureBase64 : undefined);
   const feeReport = buildEnrollmentFeeReportFromData(data, rejectedReq.enrollmentFeeReported);
 
   return {
@@ -2391,21 +2342,11 @@ export function buildResubmittedEnrollmentRequest(
           ? (data.photoQualityNote || '').trim() || undefined
           : rejectedReq.photoQualityNote
         : undefined,
-    candidateSignatureBase64: candidateSignature,
-    candidateSignedAt: candidateSignature
-      ? data.candidateSignedAt || rejectedReq.candidateSignedAt || now
-      : undefined,
-    guardianSignatureBase64: guardianSignature,
-    guardianSignedAt: guardianSignature
-      ? data.guardianSignedAt || rejectedReq.guardianSignedAt || now
-      : undefined,
-    acceptedClubTermsAt:
-      data.acceptedClubTerms || data.acceptedClubTermsAt || rejectedReq.acceptedClubTermsAt
-        ? data.acceptedClubTermsAt || rejectedReq.acceptedClubTermsAt || now
-        : undefined,
     enrollmentFeePaymentMode:
       data.enrollmentFeePaymentMode ?? rejectedReq.enrollmentFeePaymentMode,
     enrollmentFeeReported: feeReport,
+    resubmittedFromProtocol: rejectedReq.protocolNumber,
+    ...(options?.resubmittedAfterClose ? { resubmittedAfterClose: true } : {}),
     status: 'pendente',
     submittedAt: now,
     submittedByUserId: submittedByUserId || rejectedReq.submittedByUserId,
@@ -3163,7 +3104,6 @@ export const ENROLLMENT_EDIT_SCOPE_LABELS: Record<EnrollmentEditScope, string> =
   encarregado_emergencia: 'Encarregado de Educação e Emergência',
   categoria_saude: 'Categoria, Curso, Investidura, Grupo Sanguíneo e Alergias',
   documentos: 'Documentos Anexados (B.I. e Fotografia)',
-  assinaturas: 'Assinaturas Digitais (Candidato e Encarregado)',
 };
 
 export const ALL_ENROLLMENT_EDIT_SCOPES: EnrollmentEditScope[] = [
@@ -3172,7 +3112,6 @@ export const ALL_ENROLLMENT_EDIT_SCOPES: EnrollmentEditScope[] = [
   'encarregado_emergencia',
   'categoria_saude',
   'documentos',
-  'assinaturas',
 ];
 
 export function toggleEnrollmentCandidateEdit(
@@ -3328,28 +3267,9 @@ export function applyCandidateEnrollmentUpdate(
     photoQualityNote: canEdit('documentos')
       ? rawSubmission.photoQualityNote
       : req.photoQualityNote,
-    candidateSignatureBase64: canEdit('assinaturas')
-      ? rawSubmission.candidateSignatureBase64
-      : req.candidateSignatureBase64,
-    candidateSignedAt: canEdit('assinaturas')
-      ? rawSubmission.candidateSignedAt
-      : req.candidateSignedAt,
-    guardianSignatureBase64: canEdit('assinaturas')
-      ? rawSubmission.guardianSignatureBase64
-      : req.guardianSignatureBase64,
-    guardianSignedAt: canEdit('assinaturas')
-      ? rawSubmission.guardianSignedAt
-      : req.guardianSignedAt,
-    acceptedClubTerms: canEdit('assinaturas')
-      ? rawSubmission.acceptedClubTerms || Boolean(rawSubmission.acceptedClubTermsAt)
-      : Boolean(req.acceptedClubTermsAt || true),
-    acceptedClubTermsAt: canEdit('assinaturas')
-      ? rawSubmission.acceptedClubTermsAt || req.acceptedClubTermsAt
-      : req.acceptedClubTermsAt,
   };
 
   const fieldsCheck = validateRegistrationFields(mergedSubmission, 'self_enrollment', {
-    requireDigitalSignatures: canEdit('assinaturas'),
     requireEnrollmentFeeCheck: false,
   });
   if (!fieldsCheck.valid || !fieldsCheck.resolvedManualNumber) {
@@ -3450,19 +3370,6 @@ export function applyCandidateEnrollmentUpdate(
       mergedSubmission.documentDeliveryMethod === 'anexar_digital'
         ? (mergedSubmission.photoQualityNote || '').trim() || undefined
         : undefined,
-    candidateSignatureBase64:
-      (mergedSubmission.candidateSignatureBase64 || '').trim() || undefined,
-    candidateSignedAt: mergedSubmission.candidateSignatureBase64
-      ? mergedSubmission.candidateSignedAt || now
-      : undefined,
-    guardianSignatureBase64:
-      (mergedSubmission.guardianSignatureBase64 || '').trim() || undefined,
-    guardianSignedAt: mergedSubmission.guardianSignatureBase64
-      ? mergedSubmission.guardianSignedAt || now
-      : undefined,
-    acceptedClubTermsAt:
-      mergedSubmission.acceptedClubTermsAt ||
-      (mergedSubmission.acceptedClubTerms ? now : req.acceptedClubTermsAt),
     status: 'em_analise',
     allowCandidateEdit: false,
     candidateEditAllowedScopes: undefined,
@@ -3882,6 +3789,313 @@ export function rejectReconfirmationReviewRequest(params: {
   return {
     success: true,
     updatedRequest,
+  };
+}
+
+export interface EnrollmentDuplicateMemberMatch {
+  member: Member;
+  matchReasons: string[];
+  isReentryCandidate: boolean;
+  isAutoArchivedReconfirmation: boolean;
+}
+
+export interface EnrollmentDuplicateRequestMatch {
+  request: MemberEnrollmentRequest;
+  matchReasons: string[];
+}
+
+export interface EnrollmentDuplicateInspectionResult {
+  hasAnyMatch: boolean;
+  hasActiveMemberConflict: boolean;
+  hasReentryCandidate: boolean;
+  hasOtherRequestConflict: boolean;
+  memberMatches: EnrollmentDuplicateMemberMatch[];
+  requestMatches: EnrollmentDuplicateRequestMatch[];
+}
+
+function normalizePhoneCompact(phone?: string): string {
+  return String(phone || '').replace(/[\s+()-]+/g, '').trim();
+}
+
+function normalizeNameComparable(name?: string): string {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Cruza uma solicitação de inscrição com toda a base de Membros (ativos, inativos, arquivados, transferidos)
+ * e com outras solicitações de inscrição, identificando possíveis duplicados ou reingressos.
+ */
+export function detectEnrollmentDuplicatesAndReentry(
+  req: MemberEnrollmentRequest,
+  members: Member[],
+  allRequests: MemberEnrollmentRequest[]
+): EnrollmentDuplicateInspectionResult {
+  const cleanBI = normalizeIdentityCardNumber(req.identityCardNumber);
+  const cleanPhone = normalizePhoneCompact(req.phone);
+  const cleanEmail = String(req.email || '').trim().toLowerCase();
+  const cleanName = normalizeNameComparable(req.fullName);
+  const cleanBirth = String(req.birthDate || '').trim();
+
+  const memberMatches: EnrollmentDuplicateMemberMatch[] = [];
+
+  for (const m of members || []) {
+    if (!m) continue;
+    const reasons: string[] = [];
+    const mBI = normalizeIdentityCardNumber(m.identityCardNumber);
+    const mPhone = normalizePhoneCompact(m.phone);
+    const mEmail = String(m.email || '').trim().toLowerCase();
+    const mName = normalizeNameComparable(m.fullName);
+    const mBirth = String(m.birthDate || '').trim();
+
+    if (cleanBI && mBI && cleanBI === mBI) {
+      reasons.push('Mesmo Nº de B.I.');
+    }
+    if (cleanPhone && mPhone && cleanPhone.length >= 6 && cleanPhone === mPhone) {
+      reasons.push('Mesmo Telefone');
+    }
+    if (cleanEmail && mEmail && cleanEmail === mEmail) {
+      reasons.push('Mesmo E-mail');
+    }
+    if (cleanName && cleanBirth && mName && mBirth && cleanName === mName && cleanBirth === mBirth) {
+      reasons.push('Mesmo Nome e Data de Nascimento');
+    }
+
+    if (reasons.length > 0) {
+      const isAutoArchived = isAutoArchivedForNonReconfirmation(m);
+      const isReentryCandidate =
+        m.status === 'arquivado' || m.status === 'inativo' || m.status === 'transferido';
+      memberMatches.push({
+        member: m,
+        matchReasons: reasons,
+        isReentryCandidate,
+        isAutoArchivedReconfirmation: isAutoArchived,
+      });
+    }
+  }
+
+  const requestMatches: EnrollmentDuplicateRequestMatch[] = [];
+  for (const other of allRequests || []) {
+    if (!other || other.id === req.id || other.memberDeletedAt) continue;
+    const reasons: string[] = [];
+    const oBI = normalizeIdentityCardNumber(other.identityCardNumber);
+    const oPhone = normalizePhoneCompact(other.phone);
+    const oEmail = String(other.email || '').trim().toLowerCase();
+    const oName = normalizeNameComparable(other.fullName);
+    const oBirth = String(other.birthDate || '').trim();
+
+    if (cleanBI && oBI && cleanBI === oBI) {
+      reasons.push('Mesmo Nº de B.I.');
+    }
+    if (cleanPhone && oPhone && cleanPhone.length >= 6 && cleanPhone === oPhone) {
+      reasons.push('Mesmo Telefone');
+    }
+    if (cleanEmail && oEmail && cleanEmail === oEmail) {
+      reasons.push('Mesmo E-mail');
+    }
+    if (cleanName && cleanBirth && oName && oBirth && cleanName === oName && cleanBirth === oBirth) {
+      reasons.push('Mesmo Nome e Data de Nascimento');
+    }
+
+    if (reasons.length > 0) {
+      requestMatches.push({
+        request: other,
+        matchReasons: reasons,
+      });
+    }
+  }
+
+  const hasActiveMemberConflict = memberMatches.some((mm) => mm.member.status === 'ativo');
+  const hasReentryCandidate = memberMatches.some((mm) => mm.isReentryCandidate);
+  const hasOtherRequestConflict = requestMatches.some(
+    (rm) => rm.request.status === 'pendente' || rm.request.status === 'em_analise' || rm.request.status === 'aprovado'
+  );
+
+  return {
+    hasAnyMatch: memberMatches.length > 0 || requestMatches.length > 0,
+    hasActiveMemberConflict,
+    hasReentryCandidate,
+    hasOtherRequestConflict,
+    memberMatches,
+    requestMatches,
+  };
+}
+
+/**
+ * Reabilita/reativa uma ficha existente (arquivada, inativa ou transferida) a partir de uma
+ * solicitação de inscrição de reingresso, preservando matrícula e histórico financeiro.
+ */
+export function buildReactivatedMemberFromEnrollment(
+  req: MemberEnrollmentRequest,
+  existingMember: Member,
+  currentYear: number,
+  overrides?: {
+    category?: MemberCategory;
+    unitOrTeam?: string;
+    documentationStatus?: MemberDocumentationStatus;
+    missingDocumentsNote?: string;
+    updatedByName?: string;
+    updatedByRole?: RoleType;
+    activePeriodId?: string;
+  }
+): { success: boolean; member?: Member; error?: string } {
+  if (existingMember.status === 'ativo') {
+    return {
+      success: false,
+      error: `O membro "${existingMember.fullName}" (${existingMember.manualNumber}) já se encontra Ativo nas Fichas de Membros.`,
+    };
+  }
+
+  const now = getNowISOString();
+  const finalCategory = overrides?.category ?? req.category ?? existingMember.category;
+  const finalUnit =
+    overrides?.unitOrTeam !== undefined
+      ? overrides.unitOrTeam.trim() || undefined
+      : req.unitOrTeam || existingMember.unitOrTeam;
+
+  const hasPendingRequestedDocs = req.documentRequestStatus === 'solicitado';
+  const hasCompletedRequestedDocs =
+    req.documentRequestStatus === 'enviado_digital' || req.documentRequestStatus === 'entregue';
+
+  const defaultDocStatus: MemberDocumentationStatus =
+    overrides?.documentationStatus ??
+    (hasPendingRequestedDocs
+      ? 'falta_documento'
+      : !hasCompletedRequestedDocs &&
+        req.documentDeliveryMethod === 'presencial' &&
+        !existingMember.biDocumentBase64
+      ? 'falta_documento'
+      : 'regularizado');
+
+  const resolvedMissingNote =
+    defaultDocStatus === 'falta_documento'
+      ? (overrides?.missingDocumentsNote || '').trim() ||
+        'Documentação pendente na reativação da ficha'
+      : undefined;
+
+  const existingExtras = existingMember.attachedDocuments || [];
+  const extraDocAttachments: MemberAttachedDocument[] =
+    req.extraRequestedDocumentBase64 && req.extraRequestedDocumentFileName
+      ? [
+          ...existingExtras,
+          {
+            id: `DOC-REING-${Date.now()}`,
+            title: (
+              req.extraRequestedDocumentTitle ||
+              req.documentRequestNote ||
+              'Documento de Reingresso'
+            )
+              .trim()
+              .slice(0, 80),
+            fileName: req.extraRequestedDocumentFileName,
+            base64: req.extraRequestedDocumentBase64,
+            uploadedAt: req.documentDeliveredAt || now,
+            uploadedByName: req.fullName,
+          },
+        ]
+      : existingExtras;
+
+  const nextMember: Member = {
+    ...existingMember,
+    fullName: req.fullName || existingMember.fullName,
+    birthDate: req.birthDate || existingMember.birthDate,
+    gender: req.gender || existingMember.gender,
+    identityCardNumber: req.identityCardNumber || existingMember.identityCardNumber,
+    identityCardExpiryDate:
+      (req.identityCardExpiryDate || '').trim() || existingMember.identityCardExpiryDate,
+    phone: req.phone || existingMember.phone,
+    email: req.email || existingMember.email,
+    address: req.address || existingMember.address,
+    category: finalCategory,
+    unitOrTeam: finalUnit,
+    guardianName: (req.guardianName || '').trim() || existingMember.guardianName,
+    guardianPhone: (req.guardianPhone || '').trim() || existingMember.guardianPhone,
+    guardianValidated:
+      Boolean((req.guardianName || '').trim()) || existingMember.guardianValidated,
+    emergencyContact: req.emergencyContact || existingMember.emergencyContact,
+    bloodType: (req.bloodType || '').trim() || existingMember.bloodType,
+    allergiesOrMedicalNotes:
+      (req.allergiesOrMedicalNotes || '').trim() || existingMember.allergiesOrMedicalNotes,
+    professionalCourse:
+      (req.professionalCourse || '').trim() || existingMember.professionalCourse,
+    investitureDate:
+      finalCategory === 'embaixador' || finalCategory === 'lider'
+        ? req.investitureDate || existingMember.investitureDate
+        : existingMember.investitureDate,
+    annualRenewalYear: currentYear,
+    status: 'ativo',
+    archiveReason: undefined,
+    archivedAt: undefined,
+    biDocumentFileName: req.biDocumentFileName || existingMember.biDocumentFileName,
+    biDocumentBase64: req.biDocumentBase64 || existingMember.biDocumentBase64,
+    photoDocumentFileName: req.photoDocumentFileName || existingMember.photoDocumentFileName,
+    photoDocumentBase64: req.photoDocumentBase64 || existingMember.photoDocumentBase64,
+    photoUrl:
+      (req.photoDocumentBase64?.startsWith('data:image/')
+        ? req.photoDocumentBase64
+        : undefined) || existingMember.photoUrl,
+    ...(extraDocAttachments.length > 0 ? { attachedDocuments: extraDocAttachments } : {}),
+    documentationStatus: defaultDocStatus,
+    missingDocumentsNote: resolvedMissingNote,
+    documentationUpdatedAt: now,
+    documentationUpdatedByName: overrides?.updatedByName || existingMember.documentationUpdatedByName,
+    documentationUpdatedByRole: overrides?.updatedByRole || existingMember.documentationUpdatedByRole,
+    enrollmentProtocol: req.protocolNumber,
+    ...(overrides?.activePeriodId ? { lastReconfirmedPeriodId: overrides.activePeriodId, lastReconfirmedAt: now } : {}),
+    updatedAt: now,
+  };
+
+  const { sanitized } = sanitizeMemberIntegrity(nextMember);
+  return { success: true, member: sanitized };
+}
+
+/**
+ * Reabre uma solicitação de inscrição recusada, retornando-a para a fase 'em_analise'
+ * mantendo o protocolo original.
+ */
+export function reopenRejectedEnrollment(
+  req: MemberEnrollmentRequest,
+  reviewer: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  reason?: string,
+  nowISO?: string
+): { success: boolean; request?: MemberEnrollmentRequest; error?: string } {
+  if (req.status !== 'rejeitado') {
+    return {
+      success: false,
+      error: 'Apenas solicitações com estado Inscrição Recusada podem ser reabertas para análise.',
+    };
+  }
+
+  const now = nowISO || getNowISOString();
+  const cleanReason = (reason || '').trim();
+
+  return {
+    success: true,
+    request: {
+      ...req,
+      status: 'em_analise',
+      reopenedAt: now,
+      reopenedByUserId: reviewer.id,
+      reopenedByName: reviewer.name,
+      reopenedByRole: reviewer.role as RoleType,
+      reopenReason: cleanReason || undefined,
+      underReviewStartedByUserId: reviewer.id,
+      underReviewStartedByName: reviewer.name,
+      underReviewStartedByRole: reviewer.role as RoleType,
+      underReviewStartedAt: now,
+      reviewedByUserId: undefined,
+      reviewedByName: undefined,
+      reviewedByRole: undefined,
+      reviewedAt: undefined,
+      decisionReason: undefined,
+      reviewMessage: cleanReason
+        ? `Inscrição reaberta para reanálise pela Secretaria: ${cleanReason}`
+        : req.reviewMessage || 'Inscrição reaberta para reanálise pela Secretaria.',
+    },
   };
 }
 

@@ -165,9 +165,6 @@ export interface Member {
   lastReconfirmedPeriodId?: string; // Último período de inscrições em que o membro reconfirmou os dados
   lastReconfirmedAt?: string; // Data/hora da última reconfirmação de dados e documentos
   reconfirmationCount?: number; // Quantidade de reconfirmações realizadas
-  candidateSignatureBase64?: string; // Assinatura digital capturada no ecrã no ato da inscrição
-  guardianSignatureBase64?: string; // Assinatura digital do Encarregado de Educação capturada no ecrã
-  enrollmentSignaturesRecordedAt?: string; // Data/hora das assinaturas digitais da inscrição
   createdAt: string;
   updatedAt: string;
 }
@@ -687,6 +684,7 @@ export interface EnrollmentScheduleConfig {
   enrollmentFeeAccountName?: string; // Nome da conta destino exibida na inscrição pública
   enrollmentFeeAccountNumber?: string; // IBAN / Nº de conta exibido ao candidato
   enrollmentFeeInstructions?: string; // Instruções de pagamento (ex: descrição da transferência)
+  allowRejectedResubmissionAfterClose?: boolean; // Permite apenas a candidatos com inscrição recusada refazer/submeter após o encerramento do período (predefinição: true)
   updatedAt?: string;
   updatedByUserId?: string;
   updatedByName?: string;
@@ -961,8 +959,7 @@ export type EnrollmentEditScope =
   | 'contactos'
   | 'encarregado_emergencia'
   | 'categoria_saude'
-  | 'documentos'
-  | 'assinaturas';
+  | 'documentos';
 
 export interface MemberEnrollmentRequest {
   id: string; // ex: INS-2026-0001
@@ -995,11 +992,6 @@ export interface MemberEnrollmentRequest {
   photoDocumentBase64?: string;
   photoQualityStatus?: AttachmentQualityStatus;
   photoQualityNote?: string;
-  candidateSignatureBase64?: string;
-  candidateSignedAt?: string;
-  guardianSignatureBase64?: string;
-  guardianSignedAt?: string;
-  acceptedClubTermsAt?: string;
   enrollmentFeePaymentMode?: 'pagar_agora' | 'pagar_depois';
   enrollmentFeeReported?: EnrollmentFeeReport;
   documentRequestStatus?: EnrollmentDocumentRequestStatus;
@@ -1035,6 +1027,14 @@ export interface MemberEnrollmentRequest {
   reviewedAt?: string;
   decisionReason?: string;
   reviewMessage?: string;
+  resubmittedFromProtocol?: string;
+  resubmittedAfterClose?: boolean;
+  reopenedAt?: string;
+  reopenedByUserId?: string;
+  reopenedByName?: string;
+  reopenedByRole?: RoleType;
+  reopenReason?: string;
+  reactivatedFromMemberId?: string;
   createdMemberId?: string;
   memberDeletedAt?: string;
   memberDeletedByUserId?: string;

@@ -41,6 +41,9 @@ import {
   Image as ImageIcon,
   Gift,
   Printer,
+  Banknote,
+  RotateCcw,
+  Copy,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import {
@@ -57,6 +60,7 @@ import {
   MemberReconfirmationReviewRequest,
   MemberPortalRequest,
   ViceSecretaryAuthorizationRequest,
+  PaymentProofReport,
 } from '../../types';
 import {
   evaluateIdentityCardValidity,
@@ -99,7 +103,11 @@ import {
   ALL_ENROLLMENT_EDIT_SCOPES,
   ENROLLMENT_EDIT_SCOPE_LABELS,
   formatRequestedDocumentsSummary,
+  detectEnrollmentDuplicatesAndReentry,
+  EnrollmentDuplicateInspectionResult,
+  isAutoArchivedForNonReconfirmation,
 } from '../../services/enrollmentService';
+import { formatKz, parseKzToCents } from '../../utils/currency';
 import {
   downloadDocumentFile,
   getDocumentPreviewKind,
@@ -166,6 +174,12 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     markEnrollmentUnderReview,
     approveEnrollmentRequest,
     rejectEnrollmentRequest,
+    reopenRejectedEnrollmentRequest,
+    reactivateMemberFromEnrollment,
+    batchMarkEnrollmentsUnderReview,
+    batchApproveEnrollments,
+    batchRequestEnrollmentDocuments,
+    batchRejectEnrollments,
     updateMemberDocumentationStatus,
     updateEnrollmentReviewMessage,
     requestEnrollmentDocuments,
@@ -353,6 +367,20 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
   });
   const [rejectingEnrollment, setRejectingEnrollment] = useState<MemberEnrollmentRequest | null>(null);
   const [rejectEnrollmentReason, setRejectEnrollmentReason] = useState('');
+  const [reopeningEnrollment, setReopeningEnrollment] = useState<MemberEnrollmentRequest | null>(null);
+  const [reopenEnrollmentReason, setReopenEnrollmentReason] = useState('');
+  const [selectedEnrollmentIds, setSelectedEnrollmentIds] = useState<string[]>([]);
+  const [batchApproveModalOpen, setBatchApproveModalOpen] = useState(false);
+  const [batchApproveUnit, setBatchApproveUnit] = useState<string>('');
+  const [batchApproveDocMode, setBatchApproveDocMode] = useState<'auto' | 'regularizado' | 'falta_documento'>('auto');
+  const [batchApproveMissingNote, setBatchApproveMissingNote] = useState('');
+  const [batchApproveReason, setBatchApproveReason] = useState('');
+  const [batchDocModalOpen, setBatchDocModalOpen] = useState(false);
+  const [batchDocItems, setBatchDocItems] = useState<EnrollmentRequestedDocItem[]>(['bi', 'foto']);
+  const [batchDocMode, setBatchDocMode] = useState<EnrollmentDocumentRequestMode>('ambos');
+  const [batchDocNoteEnrollment, setBatchDocNoteEnrollment] = useState('');
+  const [batchRejectModalOpen, setBatchRejectModalOpen] = useState(false);
+  const [batchRejectReason, setBatchRejectReason] = useState('');
   const [isEnrollmentScheduleModalOpen, setIsEnrollmentScheduleModalOpen] = useState(false);
   const [enrollmentScheduleForm, setEnrollmentScheduleForm] = useState({
     openDate: '',
@@ -361,6 +389,16 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     closeTime: '',
     enableEnrollments: true,
     enableReconfirmation: false,
+    enrollmentFeeEnabled: false,
+    enrollmentFeeRequired: false,
+    enrollmentFeeDefinitionId: '',
+    enrollmentFeeTitle: 'Taxa de Inscrição',
+    enrollmentFeeAmountInKz: '',
+    enrollmentFeeAccountId: '',
+    enrollmentFeeAccountName: '',
+    enrollmentFeeAccountNumber: '',
+    enrollmentFeeInstructions: '',
+    allowRejectedResubmissionAfterClose: true,
   });
   const [enrollmentScheduleError, setEnrollmentScheduleError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
@@ -474,6 +512,19 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       closeTime: existing?.isOpen && existing.closeTime ? existing.closeTime : '',
       enableEnrollments: defaultEnableEnrollments,
       enableReconfirmation: defaultEnableReconfirmation,
+      enrollmentFeeEnabled: Boolean(existing?.enrollmentFeeEnabled),
+      enrollmentFeeRequired: Boolean(existing?.enrollmentFeeRequired),
+      enrollmentFeeDefinitionId: existing?.enrollmentFeeDefinitionId || '',
+      enrollmentFeeTitle: existing?.enrollmentFeeTitle || 'Taxa de Inscrição',
+      enrollmentFeeAmountInKz:
+        existing?.enrollmentFeeAmountInCents && existing.enrollmentFeeAmountInCents > 0
+          ? String(existing.enrollmentFeeAmountInCents / 100)
+          : '',
+      enrollmentFeeAccountId: existing?.enrollmentFeeAccountId || '',
+      enrollmentFeeAccountName: existing?.enrollmentFeeAccountName || '',
+      enrollmentFeeAccountNumber: existing?.enrollmentFeeAccountNumber || '',
+      enrollmentFeeInstructions: existing?.enrollmentFeeInstructions || '',
+      allowRejectedResubmissionAfterClose: existing?.allowRejectedResubmissionAfterClose !== false,
     });
     setEnrollmentScheduleError(null);
     setIsEnrollmentScheduleModalOpen(true);
@@ -482,7 +533,27 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
   const handleReopenEnrollmentsSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setEnrollmentScheduleError(null);
-    const res = reopenEnrollments(enrollmentScheduleForm);
+    const feeCents = enrollmentScheduleForm.enrollmentFeeEnabled
+      ? parseKzToCents(enrollmentScheduleForm.enrollmentFeeAmountInKz)
+      : 0;
+    const res = reopenEnrollments({
+      openDate: enrollmentScheduleForm.openDate,
+      openTime: enrollmentScheduleForm.openTime,
+      closeDate: enrollmentScheduleForm.closeDate,
+      closeTime: enrollmentScheduleForm.closeTime,
+      enableEnrollments: enrollmentScheduleForm.enableEnrollments,
+      enableReconfirmation: enrollmentScheduleForm.enableReconfirmation,
+      enrollmentFeeEnabled: enrollmentScheduleForm.enrollmentFeeEnabled,
+      enrollmentFeeRequired: enrollmentScheduleForm.enrollmentFeeRequired,
+      enrollmentFeeDefinitionId: enrollmentScheduleForm.enrollmentFeeDefinitionId || undefined,
+      enrollmentFeeTitle: enrollmentScheduleForm.enrollmentFeeTitle.trim() || 'Taxa de Inscrição',
+      enrollmentFeeAmountInCents: feeCents,
+      enrollmentFeeAccountId: enrollmentScheduleForm.enrollmentFeeAccountId || undefined,
+      enrollmentFeeAccountName: enrollmentScheduleForm.enrollmentFeeAccountName.trim() || undefined,
+      enrollmentFeeAccountNumber: enrollmentScheduleForm.enrollmentFeeAccountNumber.trim() || undefined,
+      enrollmentFeeInstructions: enrollmentScheduleForm.enrollmentFeeInstructions.trim() || undefined,
+      allowRejectedResubmissionAfterClose: enrollmentScheduleForm.allowRejectedResubmissionAfterClose,
+    });
     if (!res.success) {
       setEnrollmentScheduleError(res.error || 'Não foi possível abrir o período selecionado.');
       return;
@@ -811,6 +882,93 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     if (enrollmentFilter === 'todos') return activeEnrollmentQueue;
     return activeEnrollmentQueue.filter((r) => r.status === enrollmentFilter);
   }, [activeEnrollmentQueue, enrollmentFilter]);
+
+  const unitOccupancyStats = useMemo(() => {
+    const units = state.settings.units || [];
+    const activeMembers = (state.members || []).filter((m) => m && m.status === 'ativo');
+    const items = units.map((u) => {
+      const unitMembers = activeMembers.filter(
+        (m) => (m.unitOrTeam || '').trim().toLowerCase() === u.name.trim().toLowerCase()
+      );
+      return {
+        id: u.id,
+        name: u.name,
+        total: unitMembers.length,
+        male: unitMembers.filter((m) => m.gender === 'M').length,
+        female: unitMembers.filter((m) => m.gender === 'F').length,
+        aspirantes: unitMembers.filter((m) => m.category === 'aspirante').length,
+        embaixadores: unitMembers.filter((m) => m.category === 'embaixador').length,
+        lideres: unitMembers.filter((m) => m.category === 'lider').length,
+      };
+    });
+    const minCount = items.length > 0 ? Math.min(...items.map((i) => i.total)) : 0;
+    const lowestUnit = items.find((i) => i.total === minCount);
+    return {
+      items,
+      minCount,
+      lowestUnitName: lowestUnit?.name || '',
+      byName: new Map(items.map((i) => [i.name, i])),
+    };
+  }, [state.settings.units, state.members]);
+
+  const enrollmentProofMap = useMemo(() => {
+    const proofs = state.paymentProofs || [];
+    const map = new Map<string, PaymentProofReport>();
+    activeEnrollmentQueue.forEach((req) => {
+      const match =
+        (req.enrollmentFeeReported?.linkedProofId
+          ? proofs.find((p) => p.id === req.enrollmentFeeReported?.linkedProofId)
+          : undefined) ||
+        proofs.find(
+          (p) =>
+            p.memberId === `INS-${req.protocolNumber}` ||
+            p.enrollmentProtocol === req.protocolNumber
+        );
+      if (match) {
+        map.set(req.id, match);
+      }
+    });
+    return map;
+  }, [activeEnrollmentQueue, state.paymentProofs]);
+
+  const enrollmentDuplicateMap = useMemo(() => {
+    const map = new Map<string, EnrollmentDuplicateInspectionResult>();
+    const allReqs = state.enrollmentRequests || [];
+    activeEnrollmentQueue.forEach((req) => {
+      map.set(req.id, detectEnrollmentDuplicatesAndReentry(req, state.members, allReqs));
+    });
+    return map;
+  }, [activeEnrollmentQueue, state.members, state.enrollmentRequests]);
+
+  const validSelectedEnrollmentIds = useMemo(() => {
+    const existingIds = new Set(activeEnrollmentQueue.map((r) => r.id));
+    return selectedEnrollmentIds.filter((id) => existingIds.has(id));
+  }, [selectedEnrollmentIds, activeEnrollmentQueue]);
+
+  const selectedEnrollmentsList = useMemo(() => {
+    const idSet = new Set(validSelectedEnrollmentIds);
+    return activeEnrollmentQueue.filter((r) => idSet.has(r.id));
+  }, [validSelectedEnrollmentIds, activeEnrollmentQueue]);
+
+  const allFilteredEnrollmentsSelected =
+    filteredEnrollments.length > 0 &&
+    filteredEnrollments.every((r) => validSelectedEnrollmentIds.includes(r.id));
+
+  const toggleSelectEnrollment = (requestId: string) => {
+    setSelectedEnrollmentIds((prev) =>
+      prev.includes(requestId) ? prev.filter((id) => id !== requestId) : [...prev, requestId]
+    );
+  };
+
+  const toggleSelectAllEnrollments = () => {
+    const filteredIds = filteredEnrollments.map((r) => r.id);
+    if (allFilteredEnrollmentsSelected) {
+      const filteredSet = new Set(filteredIds);
+      setSelectedEnrollmentIds((prev) => prev.filter((id) => !filteredSet.has(id)));
+    } else {
+      setSelectedEnrollmentIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
 
   const sortedReconfReviewRequests = useMemo(() => {
     return [...(state.reconfirmationRequests || [])].sort((a, b) =>
@@ -2136,6 +2294,22 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                     <span>Reconfirmação Ativa</span>
                   </span>
                 )}
+                {state.settings.enrollmentConfig?.enrollmentFeeEnabled &&
+                  (state.settings.enrollmentConfig?.enrollmentFeeAmountInCents || 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-900/70 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700">
+                      <Banknote className="w-3 h-3" />
+                      <span>
+                        Taxa: {formatKz(state.settings.enrollmentConfig.enrollmentFeeAmountInCents)}
+                        {state.settings.enrollmentConfig.enrollmentFeeRequired ? ' (Obrigatória)' : ' (Opcional)'}
+                      </span>
+                    </span>
+                  )}
+                {state.settings.enrollmentConfig?.allowRejectedResubmissionAfterClose !== false && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Recusados podem regularizar após fecho</span>
+                  </span>
+                )}
               </div>
 
               <p className="text-xs text-slate-700 dark:text-slate-200">
@@ -2443,6 +2617,93 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
             </div>
           )}
 
+          {/* Barra Flutuante de Ações em Lote (Solicitações de Inscrição) */}
+          {canApproveEnrollments && validSelectedEnrollmentIds.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-blue-950 text-white shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-3 w-full max-w-full">
+              <div className="flex items-center gap-2.5 text-xs">
+                <span className="px-2.5 py-1 rounded-lg bg-blue-800 font-black">
+                  {validSelectedEnrollmentIds.length} selecionada(s)
+                </span>
+                <span className="text-blue-100">
+                  Ações em lote sobre as solicitações marcadas na fila:
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedEnrollmentsList.some((r) => r.status === 'pendente') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = batchMarkEnrollmentsUnderReview(validSelectedEnrollmentIds);
+                      if (res.success) {
+                        showFeedback(
+                          'success',
+                          `${res.processedCount} solicitação(ões) colocada(s) em análise em lote.`
+                        );
+                        setSelectedEnrollmentIds([]);
+                      } else {
+                        showFeedback('error', res.error || 'Erro ao colocar solicitações em análise.');
+                      }
+                    }}
+                    className="px-3 py-1.5 text-xs font-bold bg-blue-700 hover:bg-blue-600 text-white rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileSearch className="w-3.5 h-3.5" />
+                    <span>Colocar Em Análise</span>
+                  </button>
+                )}
+                {selectedEnrollmentsList.some((r) => r.status === 'pendente' || r.status === 'em_analise') && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBatchApproveUnit(unitOccupancyStats.lowestUnitName || '');
+                        setBatchApproveDocMode('auto');
+                        setBatchApproveMissingNote('');
+                        setBatchApproveReason('');
+                        setBatchApproveModalOpen(true);
+                      }}
+                      className="px-3 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      <span>Validar em Lote</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBatchDocItems(['bi', 'foto']);
+                        setBatchDocMode('ambos');
+                        setBatchDocNoteEnrollment('');
+                        setBatchDocModalOpen(true);
+                      }}
+                      className="px-3 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Paperclip className="w-3.5 h-3.5" />
+                      <span>Solicitar Documentos</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBatchRejectReason('');
+                        setBatchRejectModalOpen(true);
+                      }}
+                      className="px-3 py-1.5 text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Recusar em Lote</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedEnrollmentIds([])}
+                  className="px-3 py-1.5 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Limpar</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Tabela de Solicitações de Inscrição */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden w-full max-w-full min-w-0">
             {filteredEnrollments.length === 0 ? (
@@ -2457,26 +2718,76 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               />
             ) : (
               <div className="overflow-x-auto w-full max-w-full min-w-0">
-                <table className="w-full min-w-[850px] text-left text-xs border-collapse">
+                <table className="w-full min-w-[920px] text-left text-xs border-collapse">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[10px]">
+                      {canApproveEnrollments && (
+                        <th className="py-3 pl-4 pr-2 w-9">
+                          <input
+                            type="checkbox"
+                            checked={allFilteredEnrollmentsSelected}
+                            onChange={toggleSelectAllEnrollments}
+                            title="Selecionar todas as solicitações filtradas"
+                            className="rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer"
+                          />
+                        </th>
+                      )}
                       <th className="py-3 px-4">Protocolo / Submissão</th>
                       <th className="py-3 px-4">Candidato</th>
                       <th className="py-3 px-4">Categoria / Equipa</th>
                       <th className="py-3 px-4">B.I. & Nascimento</th>
-                      <th className="py-3 px-4">Fase / Decisão</th>
+                      <th className="py-3 px-4">Fase / Triagem</th>
                       <th className="py-3 px-4 text-right">Ações</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-slate-700">
-                    {filteredEnrollments.map((req) => (
-                      <tr key={req.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-3 px-4">
+                    {filteredEnrollments.map((req) => {
+                      const isSelectedRow = validSelectedEnrollmentIds.includes(req.id);
+                      const dupInfo = enrollmentDuplicateMap.get(req.id);
+                      const linkedProof = enrollmentProofMap.get(req.id);
+                      const proofStatus = linkedProof?.status;
+                      const feeReported = req.enrollmentFeeReported;
+                      return (
+                      <tr
+                        key={req.id}
+                        className={`hover:bg-slate-50/80 transition-colors ${
+                          isSelectedRow ? 'bg-blue-50/50' : ''
+                        }`}
+                      >
+                        {canApproveEnrollments && (
+                          <td className="py-3 pl-4 pr-2 align-top">
+                            <input
+                              type="checkbox"
+                              checked={isSelectedRow}
+                              onChange={() => toggleSelectEnrollment(req.id)}
+                              className="mt-1 rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer"
+                            />
+                          </td>
+                        )}
+                        <td className="py-3 px-4 align-top">
                           <div className="font-mono font-bold text-blue-900">{req.protocolNumber}</div>
                           <div className="text-[10px] text-slate-500">Matrícula: {req.manualNumber}</div>
                           <div className="text-[10px] text-slate-400 mt-0.5">{formatDateTimeAO(req.submittedAt)}</div>
+                          {req.resubmittedFromProtocol && (
+                            <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                              <RotateCcw className="w-2.5 h-2.5" />
+                              <span>Reenviada pós-recusa</span>
+                            </div>
+                          )}
+                          {req.resubmittedAfterClose && (
+                            <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                              <Clock className="w-2.5 h-2.5" />
+                              <span>Pós-encerramento</span>
+                            </div>
+                          )}
+                          {req.reopenedAt && (
+                            <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
+                              <RotateCcw className="w-2.5 h-2.5" />
+                              <span>Reaberta p/ Secretaria</span>
+                            </div>
+                          )}
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 align-top">
                           <div className="font-semibold text-slate-900">{req.fullName}</div>
                           <div className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
                             <Phone className="w-3 h-3 text-slate-400" />
@@ -2485,8 +2796,29 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                           {req.email && (
                             <div className="text-[10px] text-slate-400 truncate max-w-[200px]">{req.email}</div>
                           )}
+                          {dupInfo?.hasAnyMatch && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {dupInfo.hasReentryCandidate ? (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-300"
+                                  title="Membro antigo detetado. Pode reabilitar a ficha existente na visualização ou validação."
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5" />
+                                  <span>Reingresso Disponível</span>
+                                </span>
+                              ) : (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-900 border border-rose-300"
+                                  title="Detetado possível duplicado em membros ou inscrições."
+                                >
+                                  <Copy className="w-2.5 h-2.5" />
+                                  <span>Possível Duplicado</span>
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 align-top">
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                               req.category === 'embaixador'
@@ -2499,8 +2831,33 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                             {req.category}
                           </span>
                           <div className="text-[11px] text-slate-500 mt-1">{req.unitOrTeam || 'Definida na validação'}</div>
+                          {(feeReported || linkedProof || req.enrollmentFeePaymentMode === 'pagar_depois') && (
+                            <div className="mt-1.5">
+                              {proofStatus === 'confirmado' ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                  <Banknote className="w-2.5 h-2.5" />
+                                  <span>Taxa Confirmada</span>
+                                </span>
+                              ) : proofStatus === 'rejeitado' ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-900 border border-rose-300">
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  <span>Comprovativo Rejeitado</span>
+                                </span>
+                              ) : req.enrollmentFeePaymentMode === 'pagar_depois' && !linkedProof ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 text-slate-700 border border-slate-300">
+                                  <Banknote className="w-2.5 h-2.5" />
+                                  <span>Taxa: Pagar Depois</span>
+                                </span>
+                              ) : feeReported || proofStatus === 'submetido' ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                  <Banknote className="w-2.5 h-2.5" />
+                                  <span>Comprovativo Pendente</span>
+                                </span>
+                              ) : null}
+                            </div>
+                          )}
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 align-top">
                           <div className="font-mono text-[11px] text-slate-700">{req.identityCardNumber}</div>
                           {req.identityCardExpiryDate && (() => {
                             const reqBiVal = evaluateIdentityCardValidity(req.identityCardExpiryDate, nowTick);
@@ -2519,7 +2876,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                           })()}
                           <div className="text-[10px] text-slate-500 mt-0.5">Nasc.: {formatDateAO(req.birthDate)}</div>
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 align-top">
                           {req.status === 'pendente' && (
                             <div className="space-y-1">
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
@@ -2603,13 +2960,40 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                               )}
                             </div>
                           )}
+                          {req.allowCandidateEdit ? (
+                            <div className="mt-1">
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-300"
+                                title={
+                                  req.candidateEditAllowedScopes && req.candidateEditAllowedScopes.length > 0
+                                    ? `Secções liberadas: ${req.candidateEditAllowedScopes
+                                        .map((s) => ENROLLMENT_EDIT_SCOPE_LABELS[s] || s)
+                                        .join(', ')}`
+                                    : 'Aguardando o candidato atualizar os dados autorizados.'
+                                }
+                              >
+                                <Clock className="w-2.5 h-2.5 shrink-0" />
+                                <span>Esperando atualização de dados solicitados</span>
+                              </span>
+                            </div>
+                          ) : req.candidateEditedAt ? (
+                            <div className="mt-1">
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300"
+                                title={`Dados atualizados pelo candidato em ${formatDateTimeAO(req.candidateEditedAt)}.`}
+                              >
+                                <CheckCircle className="w-2.5 h-2.5 shrink-0" />
+                                <span>Dados Atualizados</span>
+                              </span>
+                            </div>
+                          ) : null}
                         </td>
-                        <td className="py-3 px-4 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
+                        <td className="py-3 px-4 text-right align-top">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
                             <button
                               type="button"
                               onClick={() => handleInspectEnrollment(req)}
-                              className="p-1.5 text-slate-600 hover:text-blue-900 hover:bg-slate-100 rounded transition-colors"
+                              className="p-1.5 text-slate-600 hover:text-blue-900 hover:bg-slate-100 rounded transition-colors cursor-pointer"
                               title={
                                 req.status === 'pendente' && canApproveEnrollments
                                   ? 'Visualizar Ficha e Colocar Em Análise'
@@ -2625,7 +3009,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                                   <button
                                     type="button"
                                     onClick={() => handleInspectEnrollment(req)}
-                                    className="px-2.5 py-1.5 text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded flex items-center gap-1 transition-colors"
+                                    className="px-2.5 py-1.5 text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded flex items-center gap-1 transition-colors cursor-pointer"
                                     title="Visualizar ficha e passar para a fase Em análise"
                                   >
                                     <FileSearch className="w-3 h-3" />
@@ -2635,7 +3019,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                                 <button
                                   type="button"
                                   onClick={() => handleOpenApproveEnrollment(req)}
-                                  className="px-2.5 py-1.5 text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded shadow-xs flex items-center gap-1 transition-colors"
+                                  className="px-2.5 py-1.5 text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded shadow-xs flex items-center gap-1 transition-colors cursor-pointer"
                                   title="Validar Inscrição e Criar Membro Oficial"
                                 >
                                   <UserCheck className="w-3 h-3" />
@@ -2647,13 +3031,28 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                                     setRejectingEnrollment(req);
                                     setRejectEnrollmentReason('');
                                   }}
-                                  className="px-2 py-1.5 text-[11px] font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded transition-colors"
+                                  className="px-2 py-1.5 text-[11px] font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded transition-colors flex items-center gap-1 cursor-pointer"
                                   title="Recusar Solicitação de Inscrição"
                                 >
                                   <XCircle className="w-3 h-3" />
                                   <span>Recusar</span>
                                 </button>
                               </>
+                            )}
+
+                            {req.status === 'rejeitado' && canApproveEnrollments && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReopeningEnrollment(req);
+                                  setReopenEnrollmentReason('');
+                                }}
+                                className="px-2.5 py-1.5 text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                title="Reabrir Solicitação Recusada para Nova Análise"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Reabrir</span>
+                              </button>
                             )}
 
                             {req.status === 'pendente' && !canApproveEnrollments && (
@@ -2682,7 +3081,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -3793,6 +4193,261 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
           maxWidth="2xl"
         >
           <div className="space-y-4 text-xs">
+            {(() => {
+              const dupInfo = enrollmentDuplicateMap.get(liveViewingEnrollment.id);
+              const linkedProof = enrollmentProofMap.get(liveViewingEnrollment.id);
+              const feeReported = liveViewingEnrollment.enrollmentFeeReported;
+              return (
+                <>
+                  {liveViewingEnrollment.allowCandidateEdit ? (
+                    <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 space-y-1">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <Clock className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                        <span>Esperando atualização de dados solicitados</span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        Foi autorizada ao candidato a alteração das secções:{' '}
+                        <strong>
+                          {(liveViewingEnrollment.candidateEditAllowedScopes &&
+                          liveViewingEnrollment.candidateEditAllowedScopes.length > 0
+                            ? liveViewingEnrollment.candidateEditAllowedScopes
+                            : ALL_ENROLLMENT_EDIT_SCOPES
+                          )
+                            .map((s) => ENROLLMENT_EDIT_SCOPE_LABELS[s] || s)
+                            .join(' · ')}
+                        </strong>
+                        . O candidato ainda não submeteu as alterações solicitadas.
+                      </p>
+                    </div>
+                  ) : liveViewingEnrollment.candidateEditedAt ? (
+                    <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-800 text-emerald-950 dark:text-emerald-200 space-y-1">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <CheckCircle className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                        <span>Dados Atualizados</span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        O candidato já atualizou os dados solicitados em{' '}
+                        <strong>{formatDateTimeAO(liveViewingEnrollment.candidateEditedAt)}</strong>. Reveja as informações da ficha abaixo antes da decisão final.
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {(liveViewingEnrollment.resubmittedFromProtocol ||
+                    liveViewingEnrollment.resubmittedAfterClose ||
+                    liveViewingEnrollment.reopenedAt) && (
+                    <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-950 space-y-1">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <RotateCcw className="w-3.5 h-3.5 text-sky-700" />
+                        <span>Histórico de Reabertura / Regularização</span>
+                      </div>
+                      {liveViewingEnrollment.resubmittedFromProtocol && (
+                        <p className="text-[11px]">
+                          Submissão corrigida a partir do protocolo recusado{' '}
+                          <strong className="font-mono">{liveViewingEnrollment.resubmittedFromProtocol}</strong>.
+                        </p>
+                      )}
+                      {liveViewingEnrollment.resubmittedAfterClose && (
+                        <p className="text-[11px] font-semibold text-amber-800">
+                          Regularização submetida após o encerramento oficial do período de inscrições.
+                        </p>
+                      )}
+                      {liveViewingEnrollment.reopenedAt && (
+                        <p className="text-[11px]">
+                          Reaberta pela Secretaria ({liveViewingEnrollment.reopenedByName}) em{' '}
+                          <strong>{formatDateTimeAO(liveViewingEnrollment.reopenedAt)}</strong>
+                          {liveViewingEnrollment.reopenReason ? ` — Motivo: "${liveViewingEnrollment.reopenReason}"` : ''}.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {dupInfo?.hasAnyMatch && (
+                    <div
+                      className={`p-3.5 rounded-xl border space-y-2.5 ${
+                        dupInfo.hasReentryCandidate
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-950'
+                          : 'bg-rose-50 border-rose-300 text-rose-950'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        {dupInfo.hasReentryCandidate ? (
+                          <RotateCcw className="w-4 h-4 text-indigo-700 shrink-0" />
+                        ) : (
+                          <Copy className="w-4 h-4 text-rose-700 shrink-0" />
+                        )}
+                        <span>
+                          {dupInfo.hasReentryCandidate
+                            ? 'Deteção de Reingresso / Membro Antigo no Clube'
+                            : 'Alerta de Possível Duplicado Cadastral'}
+                        </span>
+                      </div>
+
+                      {dupInfo.memberMatches.length > 0 && (
+                        <div className="space-y-2">
+                          {dupInfo.memberMatches.map((match) => (
+                            <div
+                              key={match.member.id}
+                              className="p-2.5 bg-white/90 rounded-lg border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                            >
+                              <div className="space-y-0.5">
+                                <div className="font-bold text-slate-900">
+                                  {match.member.fullName}{' '}
+                                  <span className="font-mono text-blue-900">({match.member.manualNumber})</span>
+                                </div>
+                                <div className="text-[11px] text-slate-600">
+                                  Estado atual:{' '}
+                                  <strong className="uppercase">
+                                    {match.member.status}
+                                    {isAutoArchivedForNonReconfirmation(match.member) ? ' (Não reconfirmou)' : ''}
+                                  </strong>
+                                  {' · '}
+                                  Coincidência: {match.matchReasons.join(', ')}
+                                </div>
+                              </div>
+                              {match.isReentryCandidate &&
+                                (liveViewingEnrollment.status === 'pendente' ||
+                                  liveViewingEnrollment.status === 'em_analise') &&
+                                canApproveEnrollments && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const res = reactivateMemberFromEnrollment(
+                                        liveViewingEnrollment.id,
+                                        match.member.id,
+                                        {
+                                          reason: `Reabilitação de ficha existente (${match.member.manualNumber}) a partir da inscrição ${liveViewingEnrollment.protocolNumber}`,
+                                        }
+                                      );
+                                      if (res.success && res.member) {
+                                        setViewingEnrollment(null);
+                                        showFeedback(
+                                          'success',
+                                          `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada e vinculada ao comprovativo.`
+                                        );
+                                      } else {
+                                        showFeedback('error', res.error || 'Não foi possível reabilitar a ficha.');
+                                      }
+                                    }}
+                                    className="px-3 py-1.5 text-[11px] font-bold bg-indigo-800 hover:bg-indigo-900 text-white rounded-lg shadow-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>Reabilitar Ficha Existente (Reingresso)</span>
+                                  </button>
+                                )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {dupInfo.requestMatches.length > 0 && (
+                        <div className="text-[11px] space-y-1 pt-1 border-t border-black/10">
+                          <div className="font-semibold">Outras solicitações de inscrição coincidentes:</div>
+                          {dupInfo.requestMatches.map((reqMatch) => (
+                            <div key={reqMatch.request.id} className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-bold">{reqMatch.request.protocolNumber}</span>
+                              <span>{reqMatch.request.fullName}</span>
+                              <span className="px-1.5 py-0.5 rounded bg-white/80 border border-slate-300 text-[10px] font-bold uppercase">
+                                {reqMatch.request.status}
+                              </span>
+                              <span className="opacity-80">({reqMatch.matchReasons.join(', ')})</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(feeReported || linkedProof || liveViewingEnrollment.enrollmentFeePaymentMode === 'pagar_depois') && (
+                    <div
+                      className={`p-3.5 rounded-xl border space-y-2 ${
+                        linkedProof?.status === 'confirmado'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                          : linkedProof?.status === 'rejeitado'
+                          ? 'bg-rose-50 border-rose-300 text-rose-950'
+                          : linkedProof?.status === 'submetido' || Boolean(feeReported)
+                          ? 'bg-amber-50 border-amber-300 text-amber-950'
+                          : 'bg-slate-50 border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-bold flex items-center gap-1.5">
+                          <Banknote className="w-4 h-4 shrink-0" />
+                          <span>
+                            Taxa de Inscrição:{' '}
+                            {feeReported?.feeTitle || linkedProof?.feeTitle || state.settings.enrollmentConfig?.enrollmentFeeTitle || 'Taxa de Inscrição'} —{' '}
+                            {formatKz(linkedProof?.amountInCents ?? feeReported?.amountInCents ?? state.settings.enrollmentConfig?.enrollmentFeeAmountInCents ?? 0)}
+                          </span>
+                        </div>
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-white/80 border border-current/20">
+                          {linkedProof?.status === 'confirmado'
+                            ? 'Confirmada pela Tesouraria'
+                            : linkedProof?.status === 'rejeitado'
+                            ? 'Comprovativo Rejeitado'
+                            : liveViewingEnrollment.enrollmentFeePaymentMode === 'pagar_depois' && !linkedProof
+                            ? 'Pagar Depois'
+                            : 'Comprovativo Pendente de Conferência'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          {linkedProof?.status === 'submetido' && (
+                            <span>A Tesouraria ainda não confirmou este comprovativo. Confirme antes ou depois de validar conforme procedimento do clube.</span>
+                          )}
+                          {linkedProof?.status === 'rejeitado' && (
+                            <span>
+                              A Tesouraria rejeitou o comprovativo
+                              {linkedProof.rejectionReason ? `: "${linkedProof.rejectionReason}"` : '.'}
+                            </span>
+                          )}
+                          {linkedProof?.status === 'confirmado' && (() => {
+                            const matchedReceipt = (state.receipts || []).find(
+                              (rc) =>
+                                !rc.isCancelled &&
+                                (rc.memberId === `INS-${liveViewingEnrollment.protocolNumber}` ||
+                                  (Boolean(linkedProof.referenceCode) &&
+                                    rc.referenceOrProof === linkedProof.referenceCode &&
+                                    rc.memberId === linkedProof.memberId))
+                            );
+                            return matchedReceipt?.receiptNumber ? (
+                              <span>
+                                Recibo gerado na Tesouraria:{' '}
+                                <strong className="font-mono">{matchedReceipt.receiptNumber}</strong>
+                              </span>
+                            ) : (
+                              <span>Pagamento confirmado pela Tesouraria.</span>
+                            );
+                          })()}
+                          {!linkedProof && liveViewingEnrollment.enrollmentFeePaymentMode === 'pagar_depois' && (
+                            <span>Candidato optou por efetuar o pagamento posteriormente na Tesouraria.</span>
+                          )}
+                        </div>
+                        {(linkedProof?.attachmentBase64 || feeReported?.attachmentBase64) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setViewingDocument({
+                                title: `Comprovativo de Taxa · ${liveViewingEnrollment.fullName}`,
+                                fileName:
+                                  linkedProof?.attachmentFileName ||
+                                  feeReported?.attachmentFileName ||
+                                  `Comprovativo-${liveViewingEnrollment.protocolNumber}`,
+                                base64: linkedProof?.attachmentBase64 || feeReported?.attachmentBase64 || '',
+                                subtitle: `Protocolo ${liveViewingEnrollment.protocolNumber}`,
+                              })
+                            }
+                            className="px-2.5 py-1 text-[11px] font-bold bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Ver Comprovativo</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <span className="text-[10px] uppercase font-bold text-slate-500 block">Nº de Matrícula</span>
@@ -4138,11 +4793,11 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                   </div>
                 </div>
 
-                {liveViewingEnrollment.candidateEditedAt && (
+                {!liveViewingEnrollment.allowCandidateEdit && liveViewingEnrollment.candidateEditedAt && (
                   <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[11px] text-emerald-950 dark:text-emerald-200 flex items-center gap-2">
                     <CheckCircle className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                     <span>
-                      <strong>Dados atualizados pelo candidato:</strong> O candidato submeteu alterações autorizadas em{' '}
+                      <strong>Dados Atualizados:</strong> O candidato submeteu as alterações autorizadas em{' '}
                       <strong>{formatDateTimeAO(liveViewingEnrollment.candidateEditedAt)}</strong>. Reveja os dados acima antes da decisão final.
                     </span>
                   </div>
@@ -4156,8 +4811,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                         <span>Autorizar Alteração de Dados pelo Candidato</span>
                       </div>
                       {liveViewingEnrollment.allowCandidateEdit && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-300">
-                          Autorização Ativa para o Candidato
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                          Esperando atualização de dados solicitados
                         </span>
                       )}
                     </div>
@@ -4461,7 +5116,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => setViewingEnrollment(null)}
@@ -4469,6 +5124,19 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               >
                 Fechar
               </button>
+              {liveViewingEnrollment.status === 'rejeitado' && canApproveEnrollments && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReopeningEnrollment(liveViewingEnrollment);
+                    setReopenEnrollmentReason('');
+                  }}
+                  className="px-4 py-2 text-xs font-bold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reabrir Solicitação para Análise</span>
+                </button>
+              )}
               {(liveViewingEnrollment.status === 'pendente' || liveViewingEnrollment.status === 'em_analise') && canApproveEnrollments && (
                 <>
                   <button
@@ -4510,6 +5178,139 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               Ao confirmar, a inscrição é validada, o candidato passa para <strong>Membros Registados</strong> e o pedido sai automaticamente da fila de Solicitações de Inscrição.
             </div>
 
+            {(() => {
+              const dupInfo = enrollmentDuplicateMap.get(approvingEnrollment.id);
+              const linkedProof = enrollmentProofMap.get(approvingEnrollment.id);
+              const feeReported = approvingEnrollment.enrollmentFeeReported;
+              const isProofPending =
+                linkedProof?.status === 'submetido' ||
+                (Boolean(feeReported) && linkedProof?.status !== 'confirmado' && linkedProof?.status !== 'rejeitado');
+              const isProofRejected = linkedProof?.status === 'rejeitado';
+              const isPayLater = !linkedProof && approvingEnrollment.enrollmentFeePaymentMode === 'pagar_depois';
+
+              return (
+                <>
+                  {(isProofPending || isProofRejected || isPayLater) && (
+                    <div
+                      className={`p-3 rounded-lg border space-y-2 ${
+                        isProofRejected
+                          ? 'bg-rose-50 border-rose-300 text-rose-950'
+                          : 'bg-amber-50 border-amber-300 text-amber-950'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center justify-between gap-2 flex-wrap">
+                        <span className="flex items-center gap-1.5">
+                          <Banknote className="w-4 h-4 shrink-0" />
+                          <span>
+                            {isProofRejected
+                              ? 'Atenção: Comprovativo da Taxa de Inscrição foi REJEITADO pela Tesouraria'
+                              : isProofPending
+                              ? 'Aviso Financeiro: Comprovativo da Taxa aguarda conferência da Tesouraria'
+                              : 'Aviso: Candidato optou por «Pagar Depois» na Taxa de Inscrição'}
+                          </span>
+                        </span>
+                        {(linkedProof?.attachmentBase64 || feeReported?.attachmentBase64) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setViewingDocument({
+                                title: `Comprovativo · ${approvingEnrollment.fullName}`,
+                                fileName:
+                                  linkedProof?.attachmentFileName ||
+                                  feeReported?.attachmentFileName ||
+                                  `Comprovativo-${approvingEnrollment.protocolNumber}`,
+                                base64: linkedProof?.attachmentBase64 || feeReported?.attachmentBase64 || '',
+                                subtitle: `Protocolo ${approvingEnrollment.protocolNumber}`,
+                              })
+                            }
+                            className="px-2 py-1 text-[10px] font-bold bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Ver Comprovativo</span>
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        {isProofRejected
+                          ? `Motivo registado: "${linkedProof?.rejectionReason || 'Não especificado'}". Confirme se o candidato já regularizou antes de aprovar.`
+                          : isProofPending
+                          ? 'O comprovativo enviado pelo candidato ainda está pendente de validação pelo Tesoureiro. Ao validar, o comprovativo permanecerá vinculado automaticamente ao novo membro.'
+                          : `Valor previsto: ${formatKz(feeReported?.amountInCents ?? state.settings.enrollmentConfig?.enrollmentFeeAmountInCents ?? 0)}. A cobrança ficará registada na ficha do membro para regularização posterior na Tesouraria.`}
+                      </p>
+                    </div>
+                  )}
+
+                  {dupInfo?.hasAnyMatch && (
+                    <div
+                      className={`p-3 rounded-lg border space-y-2 ${
+                        dupInfo.hasReentryCandidate
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-950'
+                          : 'bg-rose-50 border-rose-300 text-rose-950'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        {dupInfo.hasReentryCandidate ? (
+                          <RotateCcw className="w-4 h-4 text-indigo-700 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+                        )}
+                        <span>
+                          {dupInfo.hasReentryCandidate
+                            ? 'Membro antigo encontrado: considere concluir como Reingresso'
+                            : 'Atenção: Possível duplicado detetado no cadastro'}
+                        </span>
+                      </div>
+                      {dupInfo.memberMatches.map((match) => (
+                        <div
+                          key={match.member.id}
+                          className="p-2 bg-white/90 rounded border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        >
+                          <div className="text-[11px]">
+                            <strong>{match.member.fullName}</strong> ({match.member.manualNumber} · {match.member.status}) —{' '}
+                            {match.matchReasons.join(', ')}
+                          </div>
+                          {match.isReentryCandidate && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = reactivateMemberFromEnrollment(
+                                  approvingEnrollment.id,
+                                  match.member.id,
+                                  {
+                                    category: approveEnrollmentForm.category,
+                                    unitOrTeam: approveEnrollmentForm.unitOrTeam,
+                                    documentationStatus: approveEnrollmentForm.documentationStatus,
+                                    missingDocumentsNote: approveEnrollmentForm.missingDocumentsNote,
+                                    reason:
+                                      approveEnrollmentForm.reason ||
+                                      `Reingresso concluído na ficha existente ${match.member.manualNumber}`,
+                                  }
+                                );
+                                if (res.success && res.member) {
+                                  setApprovingEnrollment(null);
+                                  setViewingEnrollment(null);
+                                  showFeedback(
+                                    'success',
+                                    `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada.`
+                                  );
+                                } else {
+                                  showFeedback('error', res.error || 'Erro ao concluir reingresso.');
+                                }
+                              }}
+                              className="px-2.5 py-1 text-[10px] font-bold bg-indigo-800 hover:bg-indigo-900 text-white rounded inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Concluir como Reingresso</span>
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Nº de Matrícula Oficial</label>
@@ -4544,14 +5345,60 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                   className="w-full p-2 border border-slate-200 rounded bg-white"
                 >
                   <option value="">Sem Equipa</option>
-                  {state.settings.units.map((u) => (
-                    <option key={u.id} value={u.name}>
-                      {u.name}
-                    </option>
-                  ))}
+                  {state.settings.units.map((u) => {
+                    const stats = unitOccupancyStats.byName.get(u.name);
+                    return (
+                      <option key={u.id} value={u.name}>
+                        {u.name} ({stats?.total || 0} ativo(s))
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             </div>
+
+            {unitOccupancyStats.items.length > 0 && (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700 flex items-center gap-1.5">
+                    <Building className="w-3.5 h-3.5 text-blue-900" />
+                    <span>Lotação Atual das Equipas (Clique para selecionar)</span>
+                  </span>
+                  {unitOccupancyStats.lowestUnitName && (
+                    <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                      Sugerida: {unitOccupancyStats.lowestUnitName} ({unitOccupancyStats.minCount})
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {unitOccupancyStats.items.map((u) => {
+                    const isSelected = approveEnrollmentForm.unitOrTeam === u.name;
+                    const isLowest = u.total === unitOccupancyStats.minCount;
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => setApproveEnrollmentForm({ ...approveEnrollmentForm, unitOrTeam: u.name })}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] transition-colors cursor-pointer text-left ${
+                          isSelected
+                            ? 'bg-blue-900 text-white border-blue-900 font-bold'
+                            : isLowest
+                            ? 'bg-emerald-50 text-emerald-950 border-emerald-300 hover:bg-emerald-100 font-semibold'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <div>
+                          {u.name}: <strong>{u.total}</strong> ativo(s)
+                        </div>
+                        <div className={`text-[9px] ${isSelected ? 'text-blue-100' : 'text-slate-500'}`}>
+                          {u.male}M · {u.female}F {isLowest ? '· Menor lotação' : ''}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
               <label className="block font-semibold text-slate-800">
@@ -6446,6 +7293,221 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                   </p>
                 </div>
               </label>
+
+              {enrollmentScheduleForm.enableEnrollments && canManageEnrollmentPeriod && (
+                <div className="p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-3">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={enrollmentScheduleForm.enrollmentFeeEnabled}
+                      onChange={(e) =>
+                        setEnrollmentScheduleForm((prev) => ({
+                          ...prev,
+                          enrollmentFeeEnabled: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 w-4 h-4 rounded border-emerald-300 text-emerald-800 focus:ring-emerald-800 shrink-0"
+                    />
+                    <div>
+                      <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <Banknote className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                        <span>Taxa de Inscrição Integrada no Ato da Inscrição</span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                        Quando ativa, os candidatos visualizam os dados bancários e podem anexar o comprovativo diretamente no formulário de inscrição.
+                      </p>
+                    </div>
+                  </label>
+
+                  {enrollmentScheduleForm.enrollmentFeeEnabled && (
+                    <div className="space-y-3 pt-2 border-t border-emerald-200/70 dark:border-emerald-800/50">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEnrollmentScheduleForm((prev) => ({ ...prev, enrollmentFeeRequired: true }))
+                          }
+                          className={`p-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                            enrollmentScheduleForm.enrollmentFeeRequired
+                              ? 'bg-emerald-800 text-white border-emerald-800 font-bold'
+                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <div className="text-[11px]">Obrigatória no Ato</div>
+                          <div className="text-[10px] font-normal opacity-80">
+                            Candidato tem de anexar comprovativo para submeter
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEnrollmentScheduleForm((prev) => ({ ...prev, enrollmentFeeRequired: false }))
+                          }
+                          className={`p-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                            !enrollmentScheduleForm.enrollmentFeeRequired
+                              ? 'bg-blue-900 text-white border-blue-900 font-bold'
+                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <div className="text-[11px]">Opcional (Pagar Depois)</div>
+                          <div className="text-[10px] font-normal opacity-80">
+                            Candidato pode pagar na hora ou deixar para a Tesouraria
+                          </div>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                            Rubrica da Tesouraria (Opcional)
+                          </label>
+                          <select
+                            value={enrollmentScheduleForm.enrollmentFeeDefinitionId}
+                            onChange={(e) => {
+                              const feeId = e.target.value;
+                              const found = (state.fees || []).find((f) => f.id === feeId);
+                              setEnrollmentScheduleForm((prev) => ({
+                                ...prev,
+                                enrollmentFeeDefinitionId: feeId,
+                                ...(found
+                                  ? {
+                                      enrollmentFeeTitle: found.title,
+                                      enrollmentFeeAmountInKz: String(found.amountInCents / 100),
+                                    }
+                                  : {}),
+                              }));
+                            }}
+                            className="w-full p-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                          >
+                            <option value="">Personalizada / Manual</option>
+                            {(state.fees || [])
+                              .filter((f) => f.active)
+                              .map((fee) => (
+                                <option key={fee.id} value={fee.id}>
+                                  {fee.title} ({formatKz(fee.amountInCents)})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                            Conta Bancária / Caixa de Destino
+                          </label>
+                          <select
+                            value={enrollmentScheduleForm.enrollmentFeeAccountId}
+                            onChange={(e) => {
+                              const accId = e.target.value;
+                              const acc = (state.accounts || []).find((a) => a.id === accId);
+                              setEnrollmentScheduleForm((prev) => ({
+                                ...prev,
+                                enrollmentFeeAccountId: accId,
+                                enrollmentFeeAccountName: acc?.name || '',
+                                enrollmentFeeAccountNumber: acc?.accountNumber || '',
+                              }));
+                            }}
+                            className="w-full p-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                          >
+                            <option value="">Selecionar conta da Tesouraria...</option>
+                            {(state.accounts || [])
+                              .filter((a) => a.active)
+                              .map((acc) => (
+                                <option key={acc.id} value={acc.id}>
+                                  {acc.name}
+                                  {acc.accountNumber ? ` · ${acc.accountNumber}` : ''}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                            Designação da Taxa
+                          </label>
+                          <input
+                            type="text"
+                            value={enrollmentScheduleForm.enrollmentFeeTitle}
+                            onChange={(e) =>
+                              setEnrollmentScheduleForm((prev) => ({
+                                ...prev,
+                                enrollmentFeeTitle: e.target.value,
+                              }))
+                            }
+                            placeholder="Ex: Taxa de Inscrição Anual"
+                            className="w-full p-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                            Valor em Kz <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={enrollmentScheduleForm.enrollmentFeeAmountInKz}
+                            onChange={(e) =>
+                              setEnrollmentScheduleForm((prev) => ({
+                                ...prev,
+                                enrollmentFeeAmountInKz: e.target.value,
+                              }))
+                            }
+                            placeholder="Ex: 2500"
+                            className="w-full p-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      {enrollmentScheduleForm.enrollmentFeeAccountNumber && (
+                        <div className="text-[11px] text-emerald-900 dark:text-emerald-200 bg-white/80 dark:bg-slate-800/80 px-2.5 py-1.5 rounded border border-emerald-200 dark:border-emerald-800">
+                          <strong>Conta / IBAN exibido ao candidato:</strong> {enrollmentScheduleForm.enrollmentFeeAccountName} —{' '}
+                          <span className="font-mono">{enrollmentScheduleForm.enrollmentFeeAccountNumber}</span>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                          Instruções de Pagamento ao Candidato (Opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={enrollmentScheduleForm.enrollmentFeeInstructions}
+                          onChange={(e) =>
+                            setEnrollmentScheduleForm((prev) => ({
+                              ...prev,
+                              enrollmentFeeInstructions: e.target.value,
+                            }))
+                          }
+                          placeholder="Ex: Efetue transferência para o IBAN acima e anexe o comprovativo em PDF ou imagem."
+                          className="w-full p-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <label className="flex items-start gap-3 p-3.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/25 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enrollmentScheduleForm.allowRejectedResubmissionAfterClose}
+                  onChange={(e) =>
+                    setEnrollmentScheduleForm((prev) => ({
+                      ...prev,
+                      allowRejectedResubmissionAfterClose: e.target.checked,
+                    }))
+                  }
+                  className="mt-0.5 w-4 h-4 rounded border-amber-300 text-amber-800 focus:ring-amber-800 shrink-0"
+                />
+                <div className="space-y-1">
+                  <div className="font-bold text-amber-950 dark:text-amber-200 flex items-center gap-1.5">
+                    <RotateCcw className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                    <span>Permitir Regularização Pós-Encerramento Exclusiva para Recusados</span>
+                  </div>
+                  <p className="text-[11px] text-amber-900/90 dark:text-amber-300 leading-relaxed">
+                    Mesmo após o período de inscrições encerrar, candidatos com solicitação marcada como <strong>Inscrição Recusada</strong> continuam autorizados a consultar o estado e refazer/submeter a correção da inscrição (novas inscrições permanecem bloqueadas).
+                  </p>
+                </div>
+              </label>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-700">
@@ -7099,6 +8161,435 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                 }`}
               >
                 {viceDecisionModal.authorize ? 'Confirmar Autorização' : 'Confirmar Rejeição'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* MODAL: Reabrir Solicitação Recusada para Nova Análise */}
+      {reopeningEnrollment && (
+        <Modal
+          isOpen={Boolean(reopeningEnrollment)}
+          onClose={() => {
+            setReopeningEnrollment(null);
+            setReopenEnrollmentReason('');
+          }}
+          title={`Reabrir Inscrição Recusada: ${reopeningEnrollment.fullName}`}
+          description={`Protocolo ${reopeningEnrollment.protocolNumber} — A solicitação regressa à fase Em Análise preservando o protocolo original.`}
+          maxWidth="md"
+        >
+          <div className="space-y-4 text-xs">
+            <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-blue-950">
+              Ao confirmar, o estado passa de <strong>Inscrição Recusada</strong> para{' '}
+              <strong>2. Em análise</strong>, permitindo à Secretaria validar ou solicitar documentos novamente.
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Motivo / Observação da Reabertura (Opcional)
+              </label>
+              <textarea
+                rows={3}
+                value={reopenEnrollmentReason}
+                onChange={(e) => setReopenEnrollmentReason(e.target.value)}
+                placeholder="Ex: Candidato apresentou esclarecimento e documento complementar na Secretaria."
+                className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-900"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setReopeningEnrollment(null);
+                  setReopenEnrollmentReason('');
+                }}
+                className="px-3 py-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = reopenRejectedEnrollmentRequest(
+                    reopeningEnrollment.id,
+                    reopenEnrollmentReason
+                  );
+                  if (res.success && res.request) {
+                    if (viewingEnrollment?.id === reopeningEnrollment.id) {
+                      setViewingEnrollment(res.request);
+                    }
+                    showFeedback(
+                      'success',
+                      `Solicitação ${reopeningEnrollment.protocolNumber} reaberta e colocada em fase "Em análise".`
+                    );
+                    setReopeningEnrollment(null);
+                    setReopenEnrollmentReason('');
+                  } else {
+                    showFeedback('error', res.error || 'Erro ao reabrir solicitação recusada.');
+                  }
+                }}
+                className="px-4 py-2 font-bold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Confirmar Reabertura</span>
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* MODAL: Validar Inscrições em Lote */}
+      {batchApproveModalOpen && (
+        <Modal
+          isOpen={batchApproveModalOpen}
+          onClose={() => setBatchApproveModalOpen(false)}
+          title={`Validar Inscrições em Lote (${selectedEnrollmentsList.filter((r) => r.status === 'pendente' || r.status === 'em_analise').length})`}
+          description="Cria automaticamente as fichas oficiais de membros e vincula eventuais comprovativos já anexados."
+          maxWidth="lg"
+        >
+          <div className="space-y-4 text-xs">
+            {(() => {
+              const eligible = selectedEnrollmentsList.filter(
+                (r) => r.status === 'pendente' || r.status === 'em_analise'
+              );
+              const pendingProofs = eligible.filter((r) => {
+                const p = enrollmentProofMap.get(r.id);
+                return p?.status === 'submetido' || p?.status === 'rejeitado';
+              });
+              const dupMatches = eligible.filter((r) => enrollmentDuplicateMap.get(r.id)?.hasAnyMatch);
+              return (
+                <>
+                  {(pendingProofs.length > 0 || dupMatches.length > 0) && (
+                    <div className="p-3 bg-amber-50 border border-amber-300 rounded-lg text-amber-950 space-y-1">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                        <span>Alertas detetados nas solicitações selecionadas</span>
+                      </div>
+                      {pendingProofs.length > 0 && (
+                        <p className="text-[11px]">
+                          • <strong>{pendingProofs.length}</strong> candidato(s) têm comprovativo da taxa pendente/rejeitado pela Tesouraria.
+                        </p>
+                      )}
+                      {dupMatches.length > 0 && (
+                        <p className="text-[11px]">
+                          • <strong>{dupMatches.length}</strong> candidato(s) têm possível duplicado ou ficha antiga (conflitos serão ignorados automaticamente com relatório no fim).
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Atribuir Equipa aos Membros Validados
+                    </label>
+                    <select
+                      value={batchApproveUnit}
+                      onChange={(e) => setBatchApproveUnit(e.target.value)}
+                      className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      <option value="">Manter escolha do candidato / Sem equipa</option>
+                      {state.settings.units.map((u) => {
+                        const stats = unitOccupancyStats.byName.get(u.name);
+                        return (
+                          <option key={u.id} value={u.name}>
+                            {u.name} ({stats?.total || 0} ativo(s))
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {unitOccupancyStats.items.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {unitOccupancyStats.items.map((u) => {
+                          const isSelected = batchApproveUnit === u.name;
+                          return (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() => setBatchApproveUnit(u.name)}
+                              className={`px-2 py-1 rounded border text-[10px] cursor-pointer ${
+                                isSelected
+                                  ? 'bg-blue-900 text-white border-blue-900 font-bold'
+                                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              {u.name}: <strong>{u.total}</strong>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Situação Documental Inicial
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'auto', label: 'Automática (por anexo)' },
+                          { id: 'regularizado', label: 'Regularizado' },
+                          { id: 'falta_documento', label: 'Falta Documento' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setBatchApproveDocMode(opt.id)}
+                          className={`p-2 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                            batchApproveDocMode === opt.id
+                              ? 'bg-blue-900 text-white border-blue-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    {batchApproveDocMode === 'falta_documento' && (
+                      <input
+                        type="text"
+                        value={batchApproveMissingNote}
+                        onChange={(e) => setBatchApproveMissingNote(e.target.value)}
+                        placeholder="Indique o(s) documento(s) em falta (mínimo 3 caracteres)"
+                        className="w-full mt-2 p-2 border border-amber-300 rounded-lg"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Observação da Secretaria (Opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={batchApproveReason}
+                      onChange={(e) => setBatchApproveReason(e.target.value)}
+                      placeholder="Ex: Lote validado pela Secretaria após conferência"
+                      className="w-full p-2 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                </>
+              );
+            })()}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setBatchApproveModalOpen(false)}
+                className="px-3 py-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = batchApproveEnrollments(validSelectedEnrollmentIds, {
+                    ...(batchApproveUnit ? { unitOrTeam: batchApproveUnit } : {}),
+                    documentationMode: batchApproveDocMode,
+                    missingDocumentsNote: batchApproveMissingNote,
+                    reason: batchApproveReason,
+                  });
+                  if (res.success) {
+                    setBatchApproveModalOpen(false);
+                    setSelectedEnrollmentIds([]);
+                    const failNote =
+                      res.failedItems.length > 0
+                        ? ` (${res.failedItems.length} ignorada(s): ${res.failedItems[0].fullName} — ${res.failedItems[0].reason})`
+                        : '';
+                    showFeedback(
+                      'success',
+                      `${res.approvedCount} inscrição(ões) validada(s) em lote com sucesso!${failNote}`
+                    );
+                  } else {
+                    showFeedback('error', res.error || 'Não foi possível validar as inscrições selecionadas.');
+                  }
+                }}
+                className="px-4 py-2 font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Confirmar Validação em Lote</span>
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* MODAL: Solicitar Documentos em Lote */}
+      {batchDocModalOpen && (
+        <Modal
+          isOpen={batchDocModalOpen}
+          onClose={() => setBatchDocModalOpen(false)}
+          title={`Solicitar Documentos em Lote (${selectedEnrollmentsList.filter((r) => r.status === 'pendente' || r.status === 'em_analise').length})`}
+          description="Envia um pedido unificado de entrega de documentos para todos os candidatos selecionados."
+          maxWidth="md"
+        >
+          <div className="space-y-4 text-xs">
+            <div>
+              <span className="block font-semibold text-slate-700 mb-1.5">Documentos a Solicitar</span>
+              <div className="flex flex-wrap gap-2">
+                {(['bi', 'foto', 'outros'] as EnrollmentRequestedDocItem[]).map((docItem) => {
+                  const checked = batchDocItems.includes(docItem);
+                  return (
+                    <label
+                      key={docItem}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                        checked
+                          ? 'bg-amber-900 text-white border-amber-900'
+                          : 'bg-white text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setBatchDocItems((prev) => (prev.includes(docItem) ? prev : [...prev, docItem]));
+                          } else {
+                            setBatchDocItems((prev) => prev.filter((item) => item !== docItem));
+                          }
+                        }}
+                      />
+                      <span>{ENROLLMENT_DOC_ITEM_LABELS[docItem]}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <span className="block font-semibold text-slate-700 mb-1.5">Forma de Entrega</span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'digital', label: 'Sistema' },
+                    { id: 'presencial', label: 'Presencial' },
+                    { id: 'ambos', label: 'Ambos' },
+                  ] as Array<{ id: EnrollmentDocumentRequestMode; label: string }>
+                ).map((modeOpt) => (
+                  <button
+                    key={modeOpt.id}
+                    type="button"
+                    onClick={() => setBatchDocMode(modeOpt.id)}
+                    className={`p-2 rounded-lg border font-semibold cursor-pointer ${
+                      batchDocMode === modeOpt.id
+                        ? 'bg-blue-900 text-white border-blue-900'
+                        : 'bg-white text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    {modeOpt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Instruções para os Candidatos {batchDocItems.includes('outros') ? '(Obrigatório)' : '(Opcional)'}
+              </label>
+              <textarea
+                rows={2}
+                value={batchDocNoteEnrollment}
+                onChange={(e) => setBatchDocNoteEnrollment(e.target.value)}
+                placeholder="Ex: Envie cópia legível do B.I. e fotografia atualizada no portal de consulta."
+                className="w-full p-2.5 border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setBatchDocModalOpen(false)}
+                className="px-3 py-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = batchRequestEnrollmentDocuments(validSelectedEnrollmentIds, {
+                    requestedDocuments: batchDocItems,
+                    mode: batchDocMode,
+                    note: batchDocNoteEnrollment,
+                  });
+                  if (res.success) {
+                    setBatchDocModalOpen(false);
+                    setSelectedEnrollmentIds([]);
+                    showFeedback(
+                      'success',
+                      `Pedido de documentos enviado em lote para ${res.processedCount} candidato(s).`
+                    );
+                  } else {
+                    showFeedback('error', res.error || 'Erro ao solicitar documentos em lote.');
+                  }
+                }}
+                className="px-4 py-2 font-bold text-white bg-amber-700 hover:bg-amber-800 rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <Paperclip className="w-3.5 h-3.5" />
+                <span>Enviar Pedido em Lote</span>
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* MODAL: Recusar Inscrições em Lote */}
+      {batchRejectModalOpen && (
+        <Modal
+          isOpen={batchRejectModalOpen}
+          onClose={() => {
+            setBatchRejectModalOpen(false);
+            setBatchRejectReason('');
+          }}
+          title={`Recusar Inscrições em Lote (${selectedEnrollmentsList.filter((r) => r.status === 'pendente' || r.status === 'em_analise').length})`}
+          description="Indique a justificação oficial a registar em todas as solicitações selecionadas."
+          maxWidth="md"
+        >
+          <div className="space-y-4 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Motivo / Justificação <span className="text-rose-600">*</span>
+              </label>
+              <textarea
+                rows={3}
+                value={batchRejectReason}
+                onChange={(e) => setBatchRejectReason(e.target.value)}
+                placeholder="Ex: Documentação incompleta ou fora dos requisitos (mínimo 3 caracteres)."
+                className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-rose-500"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setBatchRejectModalOpen(false);
+                  setBatchRejectReason('');
+                }}
+                className="px-3 py-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={batchRejectReason.trim().length < 3}
+                onClick={() => {
+                  const res = batchRejectEnrollments(validSelectedEnrollmentIds, batchRejectReason);
+                  if (res.success) {
+                    setBatchRejectModalOpen(false);
+                    setBatchRejectReason('');
+                    setSelectedEnrollmentIds([]);
+                    showFeedback(
+                      'success',
+                      `${res.rejectedCount} inscrição(ões) marcada(s) como "Inscrição Recusada" em lote.`
+                    );
+                  } else {
+                    showFeedback('error', res.error || 'Erro ao recusar inscrições em lote.');
+                  }
+                }}
+                className="px-4 py-2 font-bold text-white bg-rose-700 hover:bg-rose-800 disabled:opacity-40 rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                <span>Confirmar Recusa em Lote</span>
               </button>
             </div>
           </div>

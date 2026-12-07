@@ -179,6 +179,8 @@ import {
   rejectReconfirmationReviewRequest as rejectReconfirmationReviewRequestService,
   buildEnrollmentFeeProofReport,
   relinkEnrollmentPaymentRecordsOnApproval,
+  buildReactivatedMemberFromEnrollment,
+  reopenRejectedEnrollment,
 } from '../services/enrollmentService';
 import { createAuditLog } from '../services/auditService';
 import { getAngolaCurrentYear, getNowISOString, formatDateAO, generateManualNumber } from '../utils/date';
@@ -324,6 +326,50 @@ interface ClubContextValue {
     requestId: string,
     reason: string
   ) => { success: boolean; error?: string };
+  reopenRejectedEnrollmentRequest: (
+    requestId: string,
+    reason?: string
+  ) => { success: boolean; request?: MemberEnrollmentRequest; error?: string };
+  reactivateMemberFromEnrollment: (
+    requestId: string,
+    existingMemberId: string,
+    options?: {
+      category?: MemberCategory;
+      unitOrTeam?: string;
+      reason?: string;
+      documentationStatus?: MemberDocumentationStatus;
+      missingDocumentsNote?: string;
+    }
+  ) => { success: boolean; member?: Member; error?: string };
+  batchMarkEnrollmentsUnderReview: (
+    requestIds: string[]
+  ) => { success: boolean; processedCount: number; skippedCount: number; error?: string };
+  batchApproveEnrollments: (
+    requestIds: string[],
+    options?: {
+      unitOrTeam?: string;
+      reason?: string;
+      documentationMode?: 'auto' | 'regularizado' | 'falta_documento';
+      missingDocumentsNote?: string;
+    }
+  ) => {
+    success: boolean;
+    approvedCount: number;
+    failedItems: Array<{ protocolNumber: string; fullName: string; reason: string }>;
+    error?: string;
+  };
+  batchRequestEnrollmentDocuments: (
+    requestIds: string[],
+    params: {
+      requestedDocuments: EnrollmentRequestedDocItem[];
+      mode: EnrollmentDocumentRequestMode;
+      note?: string;
+    }
+  ) => { success: boolean; processedCount: number; skippedCount: number; error?: string };
+  batchRejectEnrollments: (
+    requestIds: string[],
+    reason: string
+  ) => { success: boolean; rejectedCount: number; skippedCount: number; error?: string };
   updateMemberDocumentationStatus: (
     memberId: string,
     documentationStatus: MemberDocumentationStatus,
@@ -345,6 +391,7 @@ interface ClubContextValue {
     enrollmentFeeAccountName?: string;
     enrollmentFeeAccountNumber?: string;
     enrollmentFeeInstructions?: string;
+    allowRejectedResubmissionAfterClose?: boolean;
   }) => { success: boolean; config?: EnrollmentScheduleConfig; error?: string };
   closeEnrollmentsImmediately: (scope?: 'all' | 'enrollments' | 'reconfirmation') => {
     success: boolean;
@@ -2376,8 +2423,6 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       baseState.members,
       existingRequests,
       {
-        requireDigitalSignatures: true,
-        requireClubTerms: true,
         enrollmentConfig: baseState.settings.enrollmentConfig,
       }
     );
@@ -2494,23 +2539,25 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
-    const availability = evaluateEnrollmentAvailability(baseState.settings.enrollmentConfig);
-    if (!availability.isEnrollmentsOpen) {
-      return {
-        success: false,
-        error:
-          availability.status === 'abertas'
-            ? 'As inscrições de novos membros encontram-se encerradas neste momento (apenas a reconfirmação de dados está aberta).'
-            : availability.reasonLabel || 'As inscrições no clube encontram-se encerradas no momento.',
-      };
-    }
-
     const existingRequests = baseState.enrollmentRequests || [];
     const rejectedReq = existingRequests.find(
       (r) => r.protocolNumber === rejectedProtocolNumber || r.id === rejectedProtocolNumber
     );
     if (!rejectedReq || rejectedReq.status !== 'rejeitado') {
       return { success: false, error: 'Inscrição recusada não encontrada.' };
+    }
+
+    const availability = evaluateEnrollmentAvailability(baseState.settings.enrollmentConfig);
+    const allowRejectedAfterClose =
+      baseState.settings.enrollmentConfig?.allowRejectedResubmissionAfterClose !== false;
+    if (!availability.isEnrollmentsOpen && !allowRejectedAfterClose) {
+      return {
+        success: false,
+        error:
+          availability.status === 'abertas'
+            ? 'As inscrições encontram-se encerradas neste momento e a regularização pós-encerramento foi desativada pela Direção.'
+            : availability.reasonLabel || 'As inscrições no clube encontram-se encerradas no momento.',
+      };
     }
 
     const activeRequestsForValidation = existingRequests.filter(
@@ -2521,8 +2568,6 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       baseState.members,
       activeRequestsForValidation,
       {
-        requireDigitalSignatures: true,
-        requireClubTerms: true,
         enrollmentConfig: baseState.settings.enrollmentConfig,
       }
     );
@@ -2536,7 +2581,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       validation.resolvedManualNumber,
       baseState.settings.currentYear || getAngolaCurrentYear(),
       existingRequests,
-      currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.id : undefined
+      currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.id : undefined,
+      { resubmittedAfterClose: !availability.isEnrollmentsOpen }
     );
 
     const existingProofs = baseState.paymentProofs || [];
@@ -3237,6 +3283,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     const syncedUsers = syncMemberChangesToUsers(createdMember, state.users);
+    const relinkedPayments = relinkEnrollmentPaymentRecordsOnApproval({
+      protocolNumber: targetReq.protocolNumber,
+      linkedProofId: targetReq.enrollmentFeeReported?.linkedProofId,
+      createdMember,
+      paymentProofs: state.paymentProofs || [],
+      receipts: state.receipts || [],
+    });
     const auditEntry = createAuditLog(
       currentUser.id,
       currentUser.name,
@@ -3254,6 +3307,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ...state,
       members: [createdMember, ...state.members],
       users: syncedUsers,
+      paymentProofs: relinkedPayments.paymentProofs,
+      receipts: relinkedPayments.receipts,
       enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
       auditLogs: [auditEntry, ...state.auditLogs],
       updatedAt: now,
@@ -3325,6 +3380,528 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
+  const reopenRejectedEnrollmentRequest = (
+    requestId: string,
+    reason?: string
+  ): { success: boolean; request?: MemberEnrollmentRequest; error?: string } => {
+    if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
+      return {
+        success: false,
+        error: 'Sem permissão na Grelha de Permissões (APPROVE_ENROLLMENT) para reabrir inscrições recusadas.',
+      };
+    }
+
+    const existingRequests = state.enrollmentRequests || [];
+    const targetReq = existingRequests.find((r) => r.id === requestId);
+    if (!targetReq) {
+      return { success: false, error: 'Solicitação de inscrição não encontrada.' };
+    }
+
+    const now = getNowISOString();
+    const reopened = reopenRejectedEnrollment(targetReq, currentUser, reason, now);
+    if (!reopened.success || !reopened.request) {
+      return { success: false, error: reopened.error || 'Não foi possível reabrir a inscrição.' };
+    }
+
+    const updatedRequest = reopened.request;
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'REABERTURA_INSCRICAO_RECUSADA',
+      `Inscrição recusada ${targetReq.protocolNumber} de ${targetReq.fullName} reaberta pela Secretaria para nova análise.`,
+      targetReq.id,
+      targetReq.fullName,
+      reason?.trim() || undefined
+    );
+
+    const newState: ClubDatabaseState = {
+      ...state,
+      enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, request: updatedRequest };
+  };
+
+  const reactivateMemberFromEnrollment = (
+    requestId: string,
+    existingMemberId: string,
+    options?: {
+      category?: MemberCategory;
+      unitOrTeam?: string;
+      reason?: string;
+      documentationStatus?: MemberDocumentationStatus;
+      missingDocumentsNote?: string;
+    }
+  ): { success: boolean; member?: Member; error?: string } => {
+    if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
+      return {
+        success: false,
+        error: 'Sem permissão na Grelha de Permissões (APPROVE_ENROLLMENT) para reabilitar membros por inscrição.',
+      };
+    }
+
+    const existingRequests = state.enrollmentRequests || [];
+    const targetReq = existingRequests.find((r) => r.id === requestId);
+    if (!targetReq) {
+      return { success: false, error: 'Solicitação de inscrição não encontrada.' };
+    }
+    if (targetReq.status !== 'pendente' && targetReq.status !== 'em_analise') {
+      return { success: false, error: 'Esta solicitação de inscrição já foi finalizada.' };
+    }
+
+    const existingMember = state.members.find((m) => m.id === existingMemberId);
+    if (!existingMember) {
+      return { success: false, error: 'Ficha de membro existente não encontrada.' };
+    }
+
+    const activePeriodCfg = state.settings.enrollmentConfig;
+    const activePeriodId =
+      activePeriodCfg?.isOpen && activePeriodCfg.periodId ? activePeriodCfg.periodId : undefined;
+
+    const reactivated = buildReactivatedMemberFromEnrollment(
+      targetReq,
+      existingMember,
+      state.settings.currentYear || getAngolaCurrentYear(),
+      {
+        ...options,
+        updatedByName: currentUser.name,
+        updatedByRole: currentUser.role,
+        activePeriodId,
+      }
+    );
+    if (!reactivated.success || !reactivated.member) {
+      return { success: false, error: reactivated.error || 'Não foi possível reabilitar a ficha do membro.' };
+    }
+
+    const updatedMember = reactivated.member;
+    const updatedRequestBase = markEnrollmentReviewed(targetReq, 'aprovado', currentUser, {
+      reason: options?.reason?.trim() || `Reingresso aplicado na ficha existente ${updatedMember.manualNumber}`,
+      createdMemberId: updatedMember.id,
+      manualNumber: updatedMember.manualNumber,
+      category: updatedMember.category,
+      unitOrTeam: updatedMember.unitOrTeam,
+    });
+    const updatedRequest: MemberEnrollmentRequest = {
+      ...updatedRequestBase,
+      reactivatedFromMemberId: updatedMember.id,
+    };
+
+    const nextMembers = state.members.map((m) => (m.id === updatedMember.id ? updatedMember : m));
+    const reactivatedUsers = reactivateLinkedAccountsForMember(state.users, updatedMember).updatedUsers;
+    const syncedUsers = syncMemberChangesToUsers(updatedMember, reactivatedUsers);
+    const relinkedPayments = relinkEnrollmentPaymentRecordsOnApproval({
+      protocolNumber: targetReq.protocolNumber,
+      linkedProofId: targetReq.enrollmentFeeReported?.linkedProofId,
+      createdMember: updatedMember,
+      paymentProofs: state.paymentProofs || [],
+      receipts: state.receipts || [],
+    });
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'REINGRESSO_INSCRICAO_MEMBRO',
+      `Reingresso concluído para ${updatedMember.fullName} (Matrícula preservada: ${updatedMember.manualNumber}) a partir da solicitação ${targetReq.protocolNumber}.`,
+      updatedMember.id,
+      updatedMember.fullName,
+      options?.reason
+    );
+
+    const now = getNowISOString();
+    const newState: ClubDatabaseState = {
+      ...state,
+      members: nextMembers,
+      users: syncedUsers,
+      paymentProofs: relinkedPayments.paymentProofs,
+      receipts: relinkedPayments.receipts,
+      enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, member: updatedMember };
+  };
+
+  const batchMarkEnrollmentsUnderReview = (
+    requestIds: string[]
+  ): { success: boolean; processedCount: number; skippedCount: number; error?: string } => {
+    if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
+      return {
+        success: false,
+        processedCount: 0,
+        skippedCount: requestIds.length,
+        error: 'Sem permissão na Grelha de Permissões para colocar inscrições em análise.',
+      };
+    }
+
+    const idSet = new Set(requestIds);
+    const existingRequests = state.enrollmentRequests || [];
+    let processedCount = 0;
+    let skippedCount = 0;
+    const processedProtocols: string[] = [];
+
+    const nextRequests = existingRequests.map((r) => {
+      if (!idSet.has(r.id)) return r;
+      if (r.status !== 'pendente') {
+        skippedCount++;
+        return r;
+      }
+      processedCount++;
+      processedProtocols.push(r.protocolNumber);
+      return startEnrollmentReview(r, currentUser);
+    });
+
+    if (processedCount === 0) {
+      return {
+        success: false,
+        processedCount: 0,
+        skippedCount,
+        error: 'Nenhuma das solicitações selecionadas está na fase Pendente.',
+      };
+    }
+
+    const now = getNowISOString();
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'ANALISE_INSCRICAO_LOTE',
+      `${processedCount} solicitação(ões) de inscrição colocadas em análise em lote (${processedProtocols.join(', ')}).`
+    );
+
+    const newState: ClubDatabaseState = {
+      ...state,
+      enrollmentRequests: nextRequests,
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, processedCount, skippedCount };
+  };
+
+  const batchApproveEnrollments = (
+    requestIds: string[],
+    options?: {
+      unitOrTeam?: string;
+      reason?: string;
+      documentationMode?: 'auto' | 'regularizado' | 'falta_documento';
+      missingDocumentsNote?: string;
+    }
+  ): {
+    success: boolean;
+    approvedCount: number;
+    failedItems: Array<{ protocolNumber: string; fullName: string; reason: string }>;
+    error?: string;
+  } => {
+    if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
+      return {
+        success: false,
+        approvedCount: 0,
+        failedItems: [],
+        error: 'Sem permissão na Grelha de Permissões (APPROVE_ENROLLMENT) para validar inscrições.',
+      };
+    }
+
+    if (
+      options?.documentationMode === 'falta_documento' &&
+      (!options.missingDocumentsNote || options.missingDocumentsNote.trim().length < 3)
+    ) {
+      return {
+        success: false,
+        approvedCount: 0,
+        failedItems: [],
+        error: 'Indique qual documento está em falta para aplicar em lote.',
+      };
+    }
+
+    const idSet = new Set(requestIds);
+    const existingRequests = state.enrollmentRequests || [];
+    let accMembers = [...state.members];
+    let accUsers = [...state.users];
+    let accProofs = [...(state.paymentProofs || [])];
+    let accReceipts = [...(state.receipts || [])];
+    const currentYear = state.settings.currentYear || getAngolaCurrentYear();
+    const activePeriodCfg = state.settings.enrollmentConfig;
+    const activePeriodId =
+      activePeriodCfg?.isOpen && activePeriodCfg.periodId ? activePeriodCfg.periodId : undefined;
+
+    let approvedCount = 0;
+    const failedItems: Array<{ protocolNumber: string; fullName: string; reason: string }> = [];
+    const newMembersCreated: Member[] = [];
+
+    const nextRequests = existingRequests.map((req) => {
+      if (!idSet.has(req.id)) return req;
+      if (req.status !== 'pendente' && req.status !== 'em_analise') {
+        failedItems.push({
+          protocolNumber: req.protocolNumber,
+          fullName: req.fullName,
+          reason: 'Solicitação já finalizada anteriormente.',
+        });
+        return req;
+      }
+
+      const docStatusOverride: MemberDocumentationStatus | undefined =
+        options?.documentationMode === 'regularizado'
+          ? 'regularizado'
+          : options?.documentationMode === 'falta_documento'
+          ? 'falta_documento'
+          : undefined;
+
+      const built = buildApprovedMemberFromEnrollment(req, accMembers, currentYear, {
+        ...(options?.unitOrTeam !== undefined ? { unitOrTeam: options.unitOrTeam } : {}),
+        ...(docStatusOverride ? { documentationStatus: docStatusOverride } : {}),
+        ...(docStatusOverride === 'falta_documento'
+          ? { missingDocumentsNote: options?.missingDocumentsNote }
+          : {}),
+        updatedByName: currentUser.name,
+        updatedByRole: currentUser.role,
+      });
+
+      if (!built.success || !built.member) {
+        failedItems.push({
+          protocolNumber: req.protocolNumber,
+          fullName: req.fullName,
+          reason: built.error || 'Conflito cadastral ou dados duplicados.',
+        });
+        return req;
+      }
+
+      const createdMember: Member = {
+        ...built.member,
+        ...(activePeriodId ? { enrolledPeriodId: activePeriodId } : {}),
+      };
+
+      accMembers = [createdMember, ...accMembers];
+      newMembersCreated.push(createdMember);
+      accUsers = syncMemberChangesToUsers(createdMember, accUsers);
+
+      const relinked = relinkEnrollmentPaymentRecordsOnApproval({
+        protocolNumber: req.protocolNumber,
+        linkedProofId: req.enrollmentFeeReported?.linkedProofId,
+        createdMember,
+        paymentProofs: accProofs,
+        receipts: accReceipts,
+      });
+      accProofs = relinked.paymentProofs;
+      accReceipts = relinked.receipts;
+
+      approvedCount++;
+      return markEnrollmentReviewed(req, 'aprovado', currentUser, {
+        reason: options?.reason?.trim() || 'Inscrição validada em lote pela Secretaria',
+        createdMemberId: createdMember.id,
+        manualNumber: createdMember.manualNumber,
+        category: createdMember.category,
+        unitOrTeam: createdMember.unitOrTeam,
+      });
+    });
+
+    if (approvedCount === 0) {
+      return {
+        success: false,
+        approvedCount: 0,
+        failedItems,
+        error:
+          failedItems[0]?.reason ||
+          'Nenhuma das solicitações selecionadas pôde ser validada.',
+      };
+    }
+
+    const now = getNowISOString();
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'VALIDACAO_INSCRICAO_LOTE',
+      `${approvedCount} inscrição(ões) validada(s) em lote pela Secretaria (${newMembersCreated.map((m) => m.manualNumber).join(', ')}).`,
+      undefined,
+      undefined,
+      options?.reason
+    );
+
+    const newState: ClubDatabaseState = {
+      ...state,
+      members: accMembers,
+      users: accUsers,
+      paymentProofs: accProofs,
+      receipts: accReceipts,
+      enrollmentRequests: nextRequests,
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, approvedCount, failedItems };
+  };
+
+  const batchRequestEnrollmentDocuments = (
+    requestIds: string[],
+    params: {
+      requestedDocuments: EnrollmentRequestedDocItem[];
+      mode: EnrollmentDocumentRequestMode;
+      note?: string;
+    }
+  ): { success: boolean; processedCount: number; skippedCount: number; error?: string } => {
+    if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
+      return {
+        success: false,
+        processedCount: 0,
+        skippedCount: requestIds.length,
+        error: 'Sem permissão na Grelha de Permissões para solicitar documentos.',
+      };
+    }
+
+    const idSet = new Set(requestIds);
+    const existingRequests = state.enrollmentRequests || [];
+    let processedCount = 0;
+    let skippedCount = 0;
+    let lastError: string | undefined;
+
+    const nextRequests = existingRequests.map((req) => {
+      if (!idSet.has(req.id)) return req;
+      const applied = applyEnrollmentDocumentRequest(req, params, currentUser);
+      if (!applied.success || !applied.request) {
+        skippedCount++;
+        lastError = applied.error;
+        return req;
+      }
+      processedCount++;
+      return applied.request;
+    });
+
+    if (processedCount === 0) {
+      return {
+        success: false,
+        processedCount: 0,
+        skippedCount,
+        error: lastError || 'Nenhuma solicitação elegível para pedido de documentos.',
+      };
+    }
+
+    const now = getNowISOString();
+    const docsSummary = formatRequestedDocumentsSummary(params.requestedDocuments);
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'SOLICITAR_DOCUMENTOS_LOTE',
+      `Entrega de documentos solicitada em lote para ${processedCount} inscrição(ões): ${docsSummary}.`,
+      undefined,
+      undefined,
+      params.note
+    );
+
+    const newState: ClubDatabaseState = {
+      ...state,
+      enrollmentRequests: nextRequests,
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, processedCount, skippedCount };
+  };
+
+  const batchRejectEnrollments = (
+    requestIds: string[],
+    reason: string
+  ): { success: boolean; rejectedCount: number; skippedCount: number; error?: string } => {
+    if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
+      return {
+        success: false,
+        rejectedCount: 0,
+        skippedCount: requestIds.length,
+        error: 'Sem permissão na Grelha de Permissões (APPROVE_ENROLLMENT) para recusar inscrições.',
+      };
+    }
+
+    const cleanReason = (reason || '').trim();
+    if (cleanReason.length < 3) {
+      return {
+        success: false,
+        rejectedCount: 0,
+        skippedCount: requestIds.length,
+        error: 'Indique uma justificação (mínimo 3 caracteres) para recusar as inscrições.',
+      };
+    }
+
+    const idSet = new Set(requestIds);
+    const existingRequests = state.enrollmentRequests || [];
+    let rejectedCount = 0;
+    let skippedCount = 0;
+
+    const nextRequests = existingRequests.map((req) => {
+      if (!idSet.has(req.id)) return req;
+      if (req.status !== 'pendente' && req.status !== 'em_analise') {
+        skippedCount++;
+        return req;
+      }
+      rejectedCount++;
+      return markEnrollmentReviewed(req, 'rejeitado', currentUser, { reason: cleanReason });
+    });
+
+    if (rejectedCount === 0) {
+      return {
+        success: false,
+        rejectedCount: 0,
+        skippedCount,
+        error: 'Nenhuma das solicitações selecionadas está pendente ou em análise.',
+      };
+    }
+
+    const now = getNowISOString();
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'REJEICAO_INSCRICAO_LOTE',
+      `${rejectedCount} solicitação(ões) de inscrição recusada(s) em lote pela Secretaria.`,
+      undefined,
+      undefined,
+      cleanReason
+    );
+
+    const newState: ClubDatabaseState = {
+      ...state,
+      enrollmentRequests: nextRequests,
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, rejectedCount, skippedCount };
+  };
+
   const reopenEnrollments = (schedule: {
     openDate?: string;
     openTime?: string;
@@ -3332,6 +3909,16 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     closeTime?: string;
     enableEnrollments?: boolean;
     enableReconfirmation?: boolean;
+    enrollmentFeeEnabled?: boolean;
+    enrollmentFeeRequired?: boolean;
+    enrollmentFeeDefinitionId?: string;
+    enrollmentFeeTitle?: string;
+    enrollmentFeeAmountInCents?: number;
+    enrollmentFeeAccountId?: string;
+    enrollmentFeeAccountName?: string;
+    enrollmentFeeAccountNumber?: string;
+    enrollmentFeeInstructions?: string;
+    allowRejectedResubmissionAfterClose?: boolean;
   }): { success: boolean; config?: EnrollmentScheduleConfig; error?: string } => {
     const canManageEnrollments = hasManageEnrollmentPeriodPermission(
       currentUser.role,
@@ -3386,6 +3973,22 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? existingCfg.periodId
         : `PER-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
+    const resolvedFeeEnabled =
+      schedule.enrollmentFeeEnabled !== undefined
+        ? Boolean(schedule.enrollmentFeeEnabled)
+        : existingCfg?.enrollmentFeeEnabled;
+    const resolvedFeeAmount =
+      schedule.enrollmentFeeAmountInCents !== undefined
+        ? Math.max(0, Math.round(schedule.enrollmentFeeAmountInCents))
+        : existingCfg?.enrollmentFeeAmountInCents;
+
+    if (resolvedFeeEnabled && (!resolvedFeeAmount || resolvedFeeAmount <= 0)) {
+      return {
+        success: false,
+        error: 'Defina um valor válido (superior a 0 Kz) para a Taxa de Inscrição Integrada.',
+      };
+    }
+
     const nextConfig: EnrollmentScheduleConfig = {
       isOpen: true,
       periodId,
@@ -3399,6 +4002,40 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       openTime: validation.normalized.openTime,
       closeDate: validation.normalized.closeDate,
       closeTime: validation.normalized.closeTime,
+      enrollmentFeeEnabled: resolvedFeeEnabled,
+      enrollmentFeeRequired:
+        schedule.enrollmentFeeRequired !== undefined
+          ? Boolean(schedule.enrollmentFeeRequired)
+          : existingCfg?.enrollmentFeeRequired,
+      enrollmentFeeDefinitionId:
+        schedule.enrollmentFeeDefinitionId !== undefined
+          ? schedule.enrollmentFeeDefinitionId || undefined
+          : existingCfg?.enrollmentFeeDefinitionId,
+      enrollmentFeeTitle:
+        schedule.enrollmentFeeTitle !== undefined
+          ? schedule.enrollmentFeeTitle.trim() || 'Taxa de Inscrição'
+          : existingCfg?.enrollmentFeeTitle,
+      enrollmentFeeAmountInCents: resolvedFeeAmount,
+      enrollmentFeeAccountId:
+        schedule.enrollmentFeeAccountId !== undefined
+          ? schedule.enrollmentFeeAccountId || undefined
+          : existingCfg?.enrollmentFeeAccountId,
+      enrollmentFeeAccountName:
+        schedule.enrollmentFeeAccountName !== undefined
+          ? schedule.enrollmentFeeAccountName.trim() || undefined
+          : existingCfg?.enrollmentFeeAccountName,
+      enrollmentFeeAccountNumber:
+        schedule.enrollmentFeeAccountNumber !== undefined
+          ? schedule.enrollmentFeeAccountNumber.trim() || undefined
+          : existingCfg?.enrollmentFeeAccountNumber,
+      enrollmentFeeInstructions:
+        schedule.enrollmentFeeInstructions !== undefined
+          ? schedule.enrollmentFeeInstructions.trim() || undefined
+          : existingCfg?.enrollmentFeeInstructions,
+      allowRejectedResubmissionAfterClose:
+        schedule.allowRejectedResubmissionAfterClose !== undefined
+          ? Boolean(schedule.allowRejectedResubmissionAfterClose)
+          : existingCfg?.allowRejectedResubmissionAfterClose ?? true,
       updatedAt: now,
       updatedByUserId: currentUser.id,
       updatedByName: currentUser.name,
@@ -12734,6 +13371,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateCandidateEnrollmentData,
         approveEnrollmentRequest,
         rejectEnrollmentRequest,
+        reopenRejectedEnrollmentRequest,
+        reactivateMemberFromEnrollment,
+        batchMarkEnrollmentsUnderReview,
+        batchApproveEnrollments,
+        batchRequestEnrollmentDocuments,
+        batchRejectEnrollments,
         updateMemberDocumentationStatus,
         reopenEnrollments,
         closeEnrollmentsImmediately,
