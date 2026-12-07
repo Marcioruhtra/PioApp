@@ -51,6 +51,8 @@ import {
   SuggestionStatus,
   MemberTrainingProgress,
   MemberPortalRequest,
+  MemberPortalRequestSubtype,
+  MemberPortalAttachmentTargetType,
 } from '../../types';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { ProofDocumentViewerModal } from '../common/ProofDocumentViewerModal';
@@ -73,12 +75,21 @@ import { MemberReconfirmationForm } from '../members/MemberReconfirmationForm';
 import { evaluateEnrollmentAvailability } from '../../services/enrollmentService';
 import {
   DEFAULT_QUOTA_FEE_ID,
+  buildQuickProofItemsForMember,
   calculateMemberQuotaSummary,
+  findMatchingReceiptForProof,
   getSelectableInstitutionalFees,
   getTodayISODate,
+  getUnresolvedRejectedProofs,
   resolveQuotaConfig,
 } from '../../services/quotaService';
 import { getStrictLinkedMember, getMemberTeamLabel } from '../../services/accountSyncService';
+import {
+  ATTACHMENT_TARGET_LABELS,
+  REQUEST_SUBTYPE_LABELS,
+  getReplacedPortalRequestIds,
+  getUnresolvedRejectedPortalRequests,
+} from '../../services/memberRequestService';
 import { ROLE_LABELS } from '../../services/permissionService';
 import {
   ACTIVITY_TYPE_COLORS,
@@ -109,7 +120,11 @@ const SUGGESTION_CATEGORY_MAP: Record<SuggestionCategory, { label: string; badge
   outro: { label: 'Outro Assunto', badgeBg: 'bg-slate-100 border-slate-300 text-slate-800', text: 'text-slate-800' },
 };
 
-export const MemberPortalModule: React.FC = () => {
+interface MemberPortalModuleProps {
+  requestedTab?: { tab: string; ts: number } | null;
+}
+
+export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requestedTab }) => {
   const {
     state,
     currentUser,
@@ -149,7 +164,27 @@ export const MemberPortalModule: React.FC = () => {
     fileName: string;
     base64: string;
   } | null>(null);
-  const [updateRequestForm, setUpdateRequestForm] = useState({
+  const [updateRequestForm, setUpdateRequestForm] = useState<{
+    requestSubtype: MemberPortalRequestSubtype;
+    subject: string;
+    details: string;
+    phone: string;
+    address: string;
+    email: string;
+    identityCardNumber: string;
+    identityCardExpiryDate: string;
+    guardianName: string;
+    guardianPhone: string;
+    emergencyContactName: string;
+    emergencyContactPhone: string;
+    attachmentFileName: string;
+    attachmentBase64: string;
+    attachmentTargetType: MemberPortalAttachmentTargetType;
+    attachmentDocumentTitle: string;
+    markDocumentationRegularized: boolean;
+    resubmittedFromRequestId: string;
+  }>({
+    requestSubtype: 'atualizacao_cadastral',
     subject: 'Atualização de Contactos / Morada',
     details: '',
     phone: '',
@@ -163,7 +198,12 @@ export const MemberPortalModule: React.FC = () => {
     emergencyContactPhone: '',
     attachmentFileName: '',
     attachmentBase64: '',
+    attachmentTargetType: 'outro_documento',
+    attachmentDocumentTitle: '',
+    markDocumentationRegularized: false,
+    resubmittedFromRequestId: '',
   });
+  const [resubmitSourceRequest, setResubmitSourceRequest] = useState<MemberPortalRequest | null>(null);
 
   // Membro estritamente vinculado ao utilizador autenticado (sem fallback para outros membros)
   const member = getStrictLinkedMember(currentUser, state.members);
@@ -232,17 +272,175 @@ export const MemberPortalModule: React.FC = () => {
 
 
   const selectableInstitutionalFees = getSelectableInstitutionalFees(state.fees, state.settings);
+  const unresolvedRejectedProofs = getUnresolvedRejectedProofs(myProofs, member?.id);
+  const unresolvedRejectedPortalRequests = getUnresolvedRejectedPortalRequests(
+    state.requests || [],
+    member?.id
+  );
+  const replacedPortalRequestIds = getReplacedPortalRequestIds(state.requests || [], member?.id);
+  const memberBiValidity = member
+    ? evaluateIdentityCardValidity(member.identityCardExpiryDate)
+    : null;
+  const quickProofOptions = buildQuickProofItemsForMember({
+    memberQuotaSummary: myQuotaSummary,
+    selectableFees: selectableInstitutionalFees,
+    defaultQuotaFeeId: activeQuotaConfig.activeQuotaFeeId,
+  });
+
+  const openSecretariatRequestModal = (opts?: {
+    subtype?: MemberPortalRequestSubtype;
+    resubmitRequest?: MemberPortalRequest;
+  }) => {
+    setUpdateRequestError(null);
+    if (opts?.resubmitRequest) {
+      const src = opts.resubmitRequest;
+      setResubmitSourceRequest(src);
+      setUpdateRequestForm({
+        requestSubtype: src.requestSubtype || 'atualizacao_cadastral',
+        subject: src.subject || 'Correção de Pedido à Secretaria',
+        details: src.details || '',
+        phone: src.proposedChanges?.phone || '',
+        address: src.proposedChanges?.address || '',
+        email: src.proposedChanges?.email || '',
+        identityCardNumber: src.proposedChanges?.identityCardNumber || '',
+        identityCardExpiryDate: src.proposedChanges?.identityCardExpiryDate || '',
+        guardianName: src.proposedChanges?.guardianName || '',
+        guardianPhone: src.proposedChanges?.guardianPhone || '',
+        emergencyContactName: src.proposedChanges?.emergencyContactName || '',
+        emergencyContactPhone: src.proposedChanges?.emergencyContactPhone || '',
+        attachmentFileName: '',
+        attachmentBase64: '',
+        attachmentTargetType:
+          src.attachmentTargetType ||
+          (src.requestSubtype === 'renovacao_bi' ? 'bi' : 'outro_documento'),
+        attachmentDocumentTitle: src.attachmentDocumentTitle || '',
+        markDocumentationRegularized:
+          src.markDocumentationRegularized ??
+          Boolean(member?.documentationStatus === 'falta_documento' && src.requestSubtype === 'regularizacao_documental'),
+        resubmittedFromRequestId: src.id,
+      });
+      setIsUpdateRequestModalOpen(true);
+      return;
+    }
+
+    setResubmitSourceRequest(null);
+    const subtype: MemberPortalRequestSubtype =
+      opts?.subtype ||
+      (member?.documentationStatus === 'falta_documento'
+        ? 'regularizacao_documental'
+        : memberBiValidity?.isExpired || memberBiValidity?.isExpiringSoon
+        ? 'renovacao_bi'
+        : 'atualizacao_cadastral');
+
+    const defaultSubject =
+      subtype === 'regularizacao_documental'
+        ? 'Regularização Documental — Envio de Documento em Falta'
+        : subtype === 'renovacao_bi'
+        ? 'Renovação / Atualização de B.I.'
+        : 'Atualização de Contactos / Morada';
+
+    setUpdateRequestForm({
+      requestSubtype: subtype,
+      subject: defaultSubject,
+      details:
+        subtype === 'regularizacao_documental' && member?.missingDocumentsNote
+          ? `Entrega referente à pendência indicada pela Secretaria: ${member.missingDocumentsNote}`
+          : '',
+      phone: '',
+      address: '',
+      email: '',
+      identityCardNumber: subtype === 'renovacao_bi' ? member?.identityCardNumber || '' : '',
+      identityCardExpiryDate: '',
+      guardianName: '',
+      guardianPhone: '',
+      emergencyContactName: '',
+      emergencyContactPhone: '',
+      attachmentFileName: '',
+      attachmentBase64: '',
+      attachmentTargetType: subtype === 'renovacao_bi' ? 'bi' : 'outro_documento',
+      attachmentDocumentTitle:
+        subtype === 'regularizacao_documental' && member?.missingDocumentsNote
+          ? member.missingDocumentsNote
+          : '',
+      markDocumentationRegularized:
+        subtype === 'regularizacao_documental' ||
+        member?.documentationStatus === 'falta_documento',
+      resubmittedFromRequestId: '',
+    });
+    setIsUpdateRequestModalOpen(true);
+  };
 
   // Formulário Comprovativo
   const [proofForm, setProofForm] = useState({
     feeDefinitionId: selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID,
     amountStr: '2500',
     paymentMethod: 'multicaixa_express' as PaymentMethod,
+    referenceCode: '',
     paymentDate: getTodayISODate(),
     fileName: '',
     base64: '',
     accountId: state.accounts[0]?.id || '',
+    resubmittedFromProofId: '',
+    notes: '',
   });
+  const [resubmitSourceProof, setResubmitSourceProof] = useState<PaymentProofReport | null>(null);
+
+  const openProofModal = (opts?: {
+    feeDefinitionId?: string;
+    amountInCents?: number;
+    resubmitProof?: PaymentProofReport;
+  }) => {
+    setProofSubmitError(null);
+    setFileUploadError(null);
+
+    if (opts?.resubmitProof) {
+      const src = opts.resubmitProof;
+      setResubmitSourceProof(src);
+      setProofForm({
+        feeDefinitionId: src.feeDefinitionId || selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID,
+        amountStr: String(Math.max(1, Math.round(src.amountInCents / 100))),
+        paymentMethod: src.paymentMethod || 'multicaixa_express',
+        referenceCode: src.referenceCode || '',
+        paymentDate: getTodayISODate(),
+        fileName: '',
+        base64: '',
+        accountId: src.accountId || state.accounts[0]?.id || '',
+        resubmittedFromProofId: src.id,
+        notes: src.notes || '',
+      });
+      setIsProofModalOpen(true);
+      return;
+    }
+
+    setResubmitSourceProof(null);
+    const defaultQuick = quickProofOptions[0];
+    const targetFeeId =
+      opts?.feeDefinitionId ||
+      defaultQuick?.feeDefinitionId ||
+      selectableInstitutionalFees[0]?.id ||
+      DEFAULT_QUOTA_FEE_ID;
+    const targetFee = selectableInstitutionalFees.find((f) => f.id === targetFeeId);
+    const defaultAmountCents =
+      typeof opts?.amountInCents === 'number' && opts.amountInCents > 0
+        ? opts.amountInCents
+        : defaultQuick && defaultQuick.feeDefinitionId === targetFeeId
+        ? defaultQuick.amountInCents
+        : targetFee?.amountInCents || activeQuotaConfig.amountInCents || 50000;
+
+    setProofForm({
+      feeDefinitionId: targetFeeId,
+      amountStr: String(Math.max(1, Math.round(defaultAmountCents / 100))),
+      paymentMethod: 'multicaixa_express',
+      referenceCode: '',
+      paymentDate: getTodayISODate(),
+      fileName: '',
+      base64: '',
+      accountId: state.accounts[0]?.id || '',
+      resubmittedFromProofId: '',
+      notes: '',
+    });
+    setIsProofModalOpen(true);
+  };
 
   // Estados para Redefinição de Senha (1 vez a cada 2 meses)
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
@@ -335,26 +533,36 @@ export const MemberPortalModule: React.FC = () => {
       feeTitle: fee?.title || 'Quota Regular (Cada Domingo)',
       amountInCents: parseKzToCents(proofForm.amountStr),
       paymentMethod: proofForm.paymentMethod,
-      referenceCode: '',
+      referenceCode: proofForm.referenceCode.trim(),
       paymentDate: proofForm.paymentDate,
       attachmentFileName: proofForm.fileName,
       attachmentBase64: proofForm.base64,
       accountId: proofForm.accountId,
+      resubmittedFromProofId: proofForm.resubmittedFromProofId || undefined,
+      notes: proofForm.notes.trim() || undefined,
     });
     
     if (res.success) {
       setIsProofModalOpen(false);
+      setResubmitSourceProof(null);
       setProofSubmitError(null);
-      setPortalActionSuccess('Comprovativo submetido com sucesso! Aguarda conferência da Tesouraria.');
+      setPortalActionSuccess(
+        proofForm.resubmittedFromProofId
+          ? 'Comprovativo corrigido reenviado com sucesso! A Tesouraria foi notificada para nova conferência.'
+          : 'Comprovativo submetido com sucesso! Aguarda conferência da Tesouraria.'
+      );
       setTimeout(() => setPortalActionSuccess(null), 4000);
       setProofForm({
         feeDefinitionId: selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID,
-        amountStr: '2500',
+        amountStr: String(Math.max(1, Math.round((selectableInstitutionalFees[0]?.amountInCents || 50000) / 100))),
         paymentMethod: 'multicaixa_express',
+        referenceCode: '',
         paymentDate: getTodayISODate(),
         fileName: '',
         base64: '',
         accountId: state.accounts[0]?.id || '',
+        resubmittedFromProofId: '',
+        notes: '',
       });
     } else {
       setProofSubmitError(res.error || 'Erro ao submeter comprovativo.');
@@ -366,6 +574,18 @@ export const MemberPortalModule: React.FC = () => {
   // Estados das Abas do Portal
   const [activePortalTab, setActivePortalTab] = useState<'geral' | 'agenda' | 'sugestoes' | 'mensagens'>('geral');
   const [agendaScopeFilter, setAgendaScopeFilter] = useState<'proximas' | 'anteriores'>('proximas');
+
+  React.useEffect(() => {
+    if (!requestedTab?.tab) return;
+    if (
+      requestedTab.tab === 'geral' ||
+      requestedTab.tab === 'agenda' ||
+      requestedTab.tab === 'sugestoes' ||
+      requestedTab.tab === 'mensagens'
+    ) {
+      setActivePortalTab(requestedTab.tab);
+    }
+  }, [requestedTab]);
 
   React.useEffect(() => {
     if (activePortalTab === 'mensagens' && member) {
@@ -576,8 +796,8 @@ export const MemberPortalModule: React.FC = () => {
               <span>Redefinir Senha</span>
             </button>
             <button
-              onClick={() => setIsProofModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg shadow-xs transition-colors"
+              onClick={() => openProofModal()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg shadow-xs transition-colors cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Reportar Pagamento</span>
@@ -808,29 +1028,11 @@ export const MemberPortalModule: React.FC = () => {
                 {member.status !== 'arquivado' && member.status !== 'transferido' && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setUpdateRequestError(null);
-                      setUpdateRequestForm({
-                        subject: 'Atualização de Contactos / Morada',
-                        details: '',
-                        phone: '',
-                        address: '',
-                        email: '',
-                        identityCardNumber: '',
-                        identityCardExpiryDate: '',
-                        guardianName: '',
-                        guardianPhone: '',
-                        emergencyContactName: '',
-                        emergencyContactPhone: '',
-                        attachmentFileName: '',
-                        attachmentBase64: '',
-                      });
-                      setIsUpdateRequestModalOpen(true);
-                    }}
+                    onClick={() => openSecretariatRequestModal({ subtype: 'atualizacao_cadastral' })}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
-                    <span>Pedir Atualização Cadastral</span>
+                    <span>Pedir Atualização / Enviar Documento</span>
                   </button>
                 )}
                 {enrollmentAvailability.isReconfirmationOpen &&
@@ -866,6 +1068,122 @@ export const MemberPortalModule: React.FC = () => {
               </div>
             )}
 
+            {/* Alerta Direto: Documentação em Falta Assinalada pela Secretaria */}
+            {member.documentationStatus === 'falta_documento' && (
+              <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-black text-amber-950">
+                      Documentação em Falta na Secretaria
+                    </div>
+                    <p className="text-[11px] text-amber-900">
+                      {member.missingDocumentsNote?.trim()
+                        ? `Solicitado pela Secretaria: ${member.missingDocumentsNote}`
+                        : 'A Secretaria assinalou que faltam documentos na sua ficha oficial.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openSecretariatRequestModal({ subtype: 'regularizacao_documental' })}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded-lg transition-colors shrink-0 self-start sm:self-auto cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Enviar Documento(s) em Falta</span>
+                </button>
+              </div>
+            )}
+
+            {/* Alerta Direto: B.I. Expirado ou a Expirar em 30 dias */}
+            {memberBiValidity && (memberBiValidity.isExpired || memberBiValidity.isExpiringSoon) && (
+              <div
+                className={`p-3.5 border rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  memberBiValidity.isExpired
+                    ? 'bg-rose-50 border-rose-300 text-rose-950'
+                    : 'bg-amber-50 border-amber-300 text-amber-950'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      memberBiValidity.isExpired ? 'text-rose-700' : 'text-amber-700'
+                    }`}
+                  />
+                  <div className="space-y-0.5">
+                    <div className="font-black">
+                      {memberBiValidity.isExpired
+                        ? 'Bilhete de Identidade Expirado'
+                        : `Bilhete de Identidade a Expirar (${memberBiValidity.label})`}
+                    </div>
+                    <p className="text-[11px] opacity-90">
+                      Validade registada na ficha:{' '}
+                      <strong>{formatDateAO(member.identityCardExpiryDate) || '—'}</strong>.
+                      Atualize a nova data de validade e anexe a cópia do B.I. renovado para a Secretaria.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openSecretariatRequestModal({ subtype: 'renovacao_bi' })}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-white font-bold rounded-lg transition-colors shrink-0 self-start sm:self-auto cursor-pointer ${
+                    memberBiValidity.isExpired
+                      ? 'bg-rose-700 hover:bg-rose-800'
+                      : 'bg-amber-700 hover:bg-amber-800'
+                  }`}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Atualizar B.I. Agora</span>
+                </button>
+              </div>
+            )}
+
+            {/* Alerta Direto: Pedidos à Secretaria Rejeitados Sem Reenvio */}
+            {unresolvedRejectedPortalRequests.length > 0 && (
+              <div className="p-3.5 bg-rose-50 border border-rose-300 rounded-xl text-xs text-rose-950 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <XCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-black">
+                      {unresolvedRejectedPortalRequests.length === 1
+                        ? 'Pedido à Secretaria Devolvido / Rejeitado'
+                        : `${unresolvedRejectedPortalRequests.length} Pedidos à Secretaria Devolvidos / Rejeitados`}
+                    </div>
+                    <p className="text-[11px] text-rose-900">
+                      Consulte o motivo indicado pela Secretaria e reenvie o pedido corrigido em 1 clique.
+                    </p>
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  {unresolvedRejectedPortalRequests.map((rejReq) => (
+                    <div
+                      key={rejReq.id}
+                      className="p-2.5 bg-white border border-rose-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-bold text-slate-900">
+                          <span className="font-mono text-[10px] text-slate-500 mr-1.5">{rejReq.id}</span>
+                          {rejReq.subject}
+                        </div>
+                        <p className="text-[11px] text-rose-800">
+                          <strong>Motivo da Secretaria:</strong>{' '}
+                          {rejReq.responseNotes || 'Dados ou documento precisam de correção.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openSecretariatRequestModal({ resubmitRequest: rejReq })}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white font-bold rounded-lg transition-colors shrink-0 self-start sm:self-auto cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Corrigir e Reenviar</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <EnrollmentStatusCard
               registeredMember={member}
               reconfirmationInfo={{
@@ -895,20 +1213,38 @@ export const MemberPortalModule: React.FC = () => {
               return (
                 <div className="pt-3 border-t border-slate-100 space-y-2">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    Os Meus Pedidos de Atualização Cadastral ({myRequests.length})
+                    Os Meus Pedidos de Atualização e Documentos à Secretaria ({myRequests.length})
                   </div>
                   <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                    {myRequests.slice(0, 5).map((req) => {
+                    {myRequests.slice(0, 8).map((req) => {
                       const st = statusMap[req.status] || statusMap.pendente;
                       const changedFields = req.proposedChanges
                         ? Object.keys(req.proposedChanges).filter((k) => Boolean((req.proposedChanges as Record<string, unknown>)[k]))
                         : [];
+                      const isReplaced = replacedPortalRequestIds.has(req.id);
+                      const isUnresolvedRejected = req.status === 'rejeitado' && !isReplaced;
+
                       return (
-                        <div key={req.id} className="p-3 bg-slate-50/40 text-xs space-y-1">
+                        <div key={req.id} className="p-3 bg-slate-50/40 text-xs space-y-1.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="font-bold text-slate-900">
-                              <span className="font-mono text-[11px] text-slate-500 mr-1.5">{req.id}</span>
-                              {req.subject}
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
+                              <span className="font-mono text-[11px] text-slate-500">{req.id}</span>
+                              <span>{req.subject}</span>
+                              {req.requestSubtype && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-900 border border-blue-200">
+                                  {REQUEST_SUBTYPE_LABELS[req.requestSubtype]}
+                                </span>
+                              )}
+                              {req.resubmittedFromRequestId && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                  Reenvio Corrigido
+                                </span>
+                              )}
+                              {isReplaced && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                  Substituído por novo envio
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center gap-2 text-[11px]">
                               <span className="text-slate-500">{formatDateAO(req.createdAt)}</span>
@@ -924,7 +1260,7 @@ export const MemberPortalModule: React.FC = () => {
                             </div>
                           )}
                           {req.attachmentBase64 && (
-                            <div>
+                            <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() =>
@@ -939,14 +1275,62 @@ export const MemberPortalModule: React.FC = () => {
                                 <Paperclip className="w-3 h-3" />
                                 <span>Ver Anexo ({req.attachmentFileName || 'Documento'})</span>
                               </button>
+                              {req.attachmentTargetType && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                                  Destino: {ATTACHMENT_TARGET_LABELS[req.attachmentTargetType]}
+                                </span>
+                              )}
                             </div>
                           )}
                           {req.responseNotes && (
-                            <div className="p-2 bg-white border border-slate-200 rounded-lg text-[11px] text-slate-700 mt-1">
+                            <div
+                              className={`p-2 border rounded-lg text-[11px] mt-1 ${
+                                req.status === 'rejeitado'
+                                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                                  : 'bg-white border-slate-200 text-slate-700'
+                              }`}
+                            >
                               <strong>Resposta da Secretaria:</strong> {req.responseNotes}
                               {req.assignedUserName && (
                                 <span className="text-slate-500"> · por {req.assignedUserName}</span>
                               )}
+                            </div>
+                          )}
+                          {Array.isArray(req.history) && req.history.length > 0 && (
+                            <div className="pt-1 space-y-1 border-t border-slate-100">
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Histórico de Tramitação
+                              </div>
+                              <div className="space-y-0.5">
+                                {req.history.map((h, idx) => (
+                                  <div
+                                    key={`${req.id}-h-${idx}`}
+                                    className="text-[10px] text-slate-600 flex flex-wrap items-center gap-1.5"
+                                  >
+                                    <span className="font-mono text-slate-400">
+                                      {formatDateTimeAO(h.updatedAt)}
+                                    </span>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-bold text-slate-800">
+                                      {statusMap[h.status]?.label || h.status}
+                                    </span>
+                                    <span className="text-slate-500">({h.updatedBy})</span>
+                                    {h.note && <span className="text-slate-700">— {h.note}</span>}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {isUnresolvedRejected && (
+                            <div className="pt-1">
+                              <button
+                                type="button"
+                                onClick={() => openSecretariatRequestModal({ resubmitRequest: req })}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                <span>Corrigir e Reenviar à Secretaria</span>
+                              </button>
                             </div>
                           )}
                         </div>
@@ -967,6 +1351,55 @@ export const MemberPortalModule: React.FC = () => {
               da quota só é oficial após conferência bancária pelo Tesoureiro e emissão do respetivo recibo.
             </div>
           </div>
+
+          {/* Alerta Direto: Comprovativos Rejeitados que Aguardam Reenvio Corrigido */}
+          {unresolvedRejectedProofs.length > 0 && (
+            <div className="bg-rose-50 border border-rose-300 p-4 rounded-xl text-xs text-rose-950 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <XCircle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="font-black text-rose-950">
+                    {unresolvedRejectedProofs.length === 1
+                      ? 'Comprovativo Rejeitado pela Tesouraria'
+                      : `${unresolvedRejectedProofs.length} Comprovativos Rejeitados pela Tesouraria`}
+                  </h3>
+                  <p className="text-[11px] text-rose-900 mt-0.5">
+                    Consulte o motivo indicado pela Tesouraria e reenvie o comprovativo corrigido em 1 clique.
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-2">
+                {unresolvedRejectedProofs.map((rej) => (
+                  <div
+                    key={rej.id}
+                    className="p-3 rounded-lg bg-white border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-slate-900">{rej.feeTitle}</span>
+                        <span className="font-black text-rose-800">{formatKz(rej.amountInCents)}</span>
+                        <span className="text-[10px] font-mono text-slate-500">
+                          {formatDateAO(rej.paymentDate)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-rose-800">
+                        <strong>Motivo da Tesouraria:</strong>{' '}
+                        {rej.rejectionReason || 'Comprovativo ilegível ou divergente.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openProofModal({ resubmitProof: rej })}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white font-bold rounded-lg transition-colors shrink-0 self-start sm:self-auto cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Reenviar Comprovativo Corrigido</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Situação Pessoal das Quotas (Recalculada Automaticamente) */}
           {myQuotaSummary && (
@@ -1011,7 +1444,7 @@ export const MemberPortalModule: React.FC = () => {
                       ? 'Pagamento Parcial'
                       : 'Em Atraso'}
                   </span>
-                  {myQuotaSummary.balanceDueInCents > 0 && (
+                  {myQuotaSummary.balanceDueInCents > 0 ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -1020,16 +1453,22 @@ export const MemberPortalModule: React.FC = () => {
                           state.fees.find((f) => f.category === 'quota_diaria' || f.category === 'quota_mensal')?.id ||
                           state.fees[0]?.id ||
                           '';
-                        setProofForm((prev) => ({
-                          ...prev,
+                        openProofModal({
                           feeDefinitionId: targetFeeId,
-                          amountStr: String(Math.round(myQuotaSummary.balanceDueInCents / 100)),
-                        }));
-                        setIsProofModalOpen(true);
+                          amountInCents: myQuotaSummary.balanceDueInCents,
+                        });
                       }}
-                      className="px-3 py-1.5 text-[11px] font-bold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs transition-colors"
+                      className="px-3 py-1.5 text-[11px] font-bold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs transition-colors cursor-pointer"
                     >
                       Enviar Comprovativo de Regularização
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openProofModal()}
+                      className="px-3 py-1.5 text-[11px] font-bold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
+                    >
+                      Reportar Outra Taxa / Antecipado
                     </button>
                   )}
                 </div>
@@ -1446,48 +1885,132 @@ export const MemberPortalModule: React.FC = () => {
 
       {/* Comprovativos Submetidos Pendentes de Validação */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="px-5 py-3 border-b border-slate-100 bg-slate-50">
+        <div className="px-5 py-3 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
           <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700">
             Comprovativos de Pagamento Enviados à Tesouraria ({myProofs.length})
           </h2>
+          <button
+            type="button"
+            onClick={() => openProofModal()}
+            className="text-[11px] font-bold text-blue-900 hover:underline inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Novo Envio</span>
+          </button>
         </div>
 
         <div className="divide-y divide-slate-100">
           {myProofs.length === 0 ? (
             <p className="p-4 text-xs text-slate-500">Nenhum comprovativo reportado.</p>
           ) : (
-            myProofs.map((prf) => (
-              <div key={prf.id} className="p-4 flex items-center justify-between hover:bg-slate-50 text-xs">
-                <div>
-                  <span className="font-semibold text-slate-900">{prf.feeTitle}</span>
-                  <p className="text-slate-500 text-[11px]">
-                    Ref: {prf.referenceCode} · Data: {formatDateAO(prf.paymentDate)}
-                  </p>
-                </div>
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={() => setSelectedProofToView(prf)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition-colors cursor-pointer"
-                    title="Visualizar documento anexado"
+            myProofs
+              .slice()
+              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+              .map((prf) => {
+                const alreadyResubmitted = myProofs.some((p) => p.resubmittedFromProofId === prf.id);
+                const matchingReceipt =
+                  prf.status === 'confirmado' ? findMatchingReceiptForProof(prf, myReceipts) : undefined;
+                return (
+                  <div
+                    key={prf.id}
+                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 text-xs"
                   >
-                    <Eye className="w-3 h-3" />
-                    <span>Ver Anexo</span>
-                  </button>
-                  <div className="text-right">
-                    <span className="font-bold text-slate-900 block">{formatKz(prf.amountInCents)}</span>
-                    <span className={`text-[10px] font-bold uppercase ${
-                      prf.status === 'confirmado'
-                        ? 'text-emerald-700'
-                        : prf.status === 'rejeitado'
-                        ? 'text-rose-700'
-                        : 'text-amber-700'
-                    }`}>
-                      {prf.status === 'submetido' ? 'Pendente de Conferência' : prf.status}
-                    </span>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-slate-900">{prf.feeTitle}</span>
+                        {prf.resubmittedFromProofId && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                            Reenvio Corrigido
+                          </span>
+                        )}
+                        {alreadyResubmitted && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                            Substituído por novo envio
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-slate-500 text-[11px]">
+                        Ref: <strong className="font-mono">{prf.referenceCode || prf.id}</strong> · Data:{' '}
+                        {formatDateAO(prf.paymentDate)}
+                        {prf.accountName ? ` · Conta: ${prf.accountName}` : ''}
+                      </p>
+                      {prf.status === 'rejeitado' && prf.rejectionReason && (
+                        <p className="text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded px-2.5 py-1.5">
+                          <strong>Motivo da rejeição:</strong> {prf.rejectionReason}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 sm:gap-3 flex-wrap shrink-0">
+                      {prf.status === 'rejeitado' && !alreadyResubmitted && (
+                        <button
+                          type="button"
+                          onClick={() => openProofModal({ resubmitProof: prf })}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-white bg-rose-700 hover:bg-rose-800 rounded transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Reenviar Corrigido</span>
+                        </button>
+                      )}
+                      {matchingReceipt && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPrintedReceipt({
+                              id: matchingReceipt.id,
+                              documentNumber: matchingReceipt.receiptNumber,
+                              documentType: 'recibo',
+                              title: `Recibo Oficial - ${matchingReceipt.memberName}`,
+                              year: state.settings.currentYear,
+                              issuedToName: matchingReceipt.memberName,
+                              issuedToMemberId: member?.manualNumber || matchingReceipt.memberId,
+                              issuedByUserId: matchingReceipt.treasurerUserId,
+                              issuedByName: matchingReceipt.treasurerName,
+                              issuedByRole: matchingReceipt.treasurerRole,
+                              issuedAt: matchingReceipt.paidAt,
+                              contentData: {
+                                valor: formatKz(matchingReceipt.amountPaidInCents),
+                                mes: matchingReceipt.periodLabel,
+                                metodo: matchingReceipt.paymentMethod,
+                                memberId: member?.manualNumber || matchingReceipt.memberId,
+                                rubrica: matchingReceipt.feeTitle,
+                              },
+                              isCancelled: matchingReceipt.isCancelled || false,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded transition-colors cursor-pointer"
+                          title={`Imprimir Recibo ${matchingReceipt.receiptNumber}`}
+                        >
+                          <Printer className="w-3 h-3" />
+                          <span>Recibo {matchingReceipt.receiptNumber}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedProofToView(prf)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition-colors cursor-pointer"
+                        title="Visualizar documento anexado"
+                      >
+                        <Eye className="w-3 h-3" />
+                        <span>Ver Anexo</span>
+                      </button>
+                      <div className="text-right">
+                        <span className="font-bold text-slate-900 block">{formatKz(prf.amountInCents)}</span>
+                        <span
+                          className={`text-[10px] font-bold uppercase ${
+                            prf.status === 'confirmado'
+                              ? 'text-emerald-700'
+                              : prf.status === 'rejeitado'
+                              ? 'text-rose-700'
+                              : 'text-amber-700'
+                          }`}
+                        >
+                          {prf.status === 'submetido' ? 'Pendente de Conferência' : prf.status}
+                        </span>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </div>
-            ))
+                );
+              })
           )}
         </div>
       </div>
@@ -1657,14 +2180,12 @@ export const MemberPortalModule: React.FC = () => {
                           {linkedFee && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setProofForm((prev) => ({
-                                  ...prev,
+                              onClick={() =>
+                                openProofModal({
                                   feeDefinitionId: linkedFee.id,
-                                  amountStr: String(Math.round(linkedFee.amountInCents / 100)),
-                                }));
-                                setIsProofModalOpen(true);
-                              }}
+                                  amountInCents: linkedFee.amountInCents,
+                                })
+                              }
                               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
                             >
                               <Upload className="w-3.5 h-3.5" />
@@ -2320,8 +2841,11 @@ export const MemberPortalModule: React.FC = () => {
       {/* MODAL 1: Reportar Comprovativo de Pagamento */}
       <Modal
         isOpen={isProofModalOpen}
-        onClose={() => setIsProofModalOpen(false)}
-        title="Reportar Pagamento de Quota / Taxa"
+        onClose={() => {
+          setIsProofModalOpen(false);
+          setResubmitSourceProof(null);
+        }}
+        title={resubmitSourceProof ? 'Reenviar Comprovativo Corrigido' : 'Reportar Pagamento de Quota / Taxa'}
         description="Envie os dados do comprovativo bancário ou Multicaixa para verificação pela Tesouraria."
         maxWidth="md"
       >
@@ -2338,6 +2862,62 @@ export const MemberPortalModule: React.FC = () => {
               </button>
             </div>
           )}
+
+          {resubmitSourceProof && (
+            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-900 rounded-lg text-[11px] space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <RefreshCw className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                <span>Reenvio de comprovativo rejeitado ({resubmitSourceProof.id})</span>
+              </div>
+              <p>
+                <strong>Motivo indicado pela Tesouraria:</strong>{' '}
+                {resubmitSourceProof.rejectionReason || 'Comprovativo ilegível ou montante divergente.'}
+              </p>
+              <p className="text-rose-800">Carregue abaixo o novo ficheiro corrigido para nova conferência.</p>
+            </div>
+          )}
+
+          {!resubmitSourceProof && quickProofOptions.length > 0 && (
+            <div className="space-y-1.5">
+              <label className="block text-slate-700 font-semibold">
+                Seleção Rápida (Quotas em Aberto e Taxas Ativas)
+              </label>
+              <div className="grid grid-cols-1 gap-1.5 max-h-36 overflow-y-auto pr-1">
+                {quickProofOptions.map((opt) => {
+                  const isSelected =
+                    proofForm.feeDefinitionId === opt.feeDefinitionId &&
+                    parseKzToCents(proofForm.amountStr) === opt.amountInCents;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        setProofForm((prev) => ({
+                          ...prev,
+                          feeDefinitionId: opt.feeDefinitionId,
+                          amountStr: String(Math.max(1, Math.round(opt.amountInCents / 100))),
+                        }))
+                      }
+                      className={`p-2.5 rounded-lg border text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                        isSelected
+                          ? 'bg-blue-50 border-blue-900 text-blue-950'
+                          : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold truncate">{opt.label}</div>
+                        <div className="text-[10px] text-slate-500 truncate">{opt.subtitle}</div>
+                      </div>
+                      <span className="font-black text-blue-900 shrink-0 tabular-nums">
+                        {formatKz(opt.amountInCents)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div>
             <label className="block text-slate-700 font-semibold mb-1">Taxa / Quota a Liquidar</label>
             <select
@@ -2346,7 +2926,19 @@ export const MemberPortalModule: React.FC = () => {
                   ? proofForm.feeDefinitionId
                   : selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID
               }
-              onChange={(e) => setProofForm({ ...proofForm, feeDefinitionId: e.target.value })}
+              onChange={(e) => {
+                const nextFeeId = e.target.value;
+                const chosenFee = selectableInstitutionalFees.find((f) => f.id === nextFeeId);
+                const matchingQuick = quickProofOptions.find((q) => q.feeDefinitionId === nextFeeId);
+                const nextAmountCents = matchingQuick?.amountInCents || chosenFee?.amountInCents;
+                setProofForm((prev) => ({
+                  ...prev,
+                  feeDefinitionId: nextFeeId,
+                  ...(nextAmountCents && nextAmountCents > 0
+                    ? { amountStr: String(Math.round(nextAmountCents / 100)) }
+                    : {}),
+                }));
+              }}
               className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900"
             >
               {selectableInstitutionalFees.map((f) => (
@@ -2418,6 +3010,31 @@ export const MemberPortalModule: React.FC = () => {
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-slate-700 font-semibold mb-1">
+                Referência / Nº Transação (Opcional)
+              </label>
+              <input
+                type="text"
+                value={proofForm.referenceCode}
+                onChange={(e) => setProofForm({ ...proofForm, referenceCode: e.target.value })}
+                placeholder="Ex: MCX-884120"
+                className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-700 font-semibold mb-1">Data do Pagamento</label>
+              <input
+                type="date"
+                value={proofForm.paymentDate}
+                onChange={(e) => setProofForm({ ...proofForm, paymentDate: e.target.value })}
+                className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900"
+                required
+              />
+            </div>
+          </div>
+
           <div>
             <label className="block text-slate-700 font-semibold mb-1">Conta Institucional de Destino</label>
             <select
@@ -2433,19 +3050,35 @@ export const MemberPortalModule: React.FC = () => {
             </select>
           </div>
 
+          <div>
+            <label className="block text-slate-700 font-semibold mb-1">
+              Nota para a Tesouraria (Opcional)
+            </label>
+            <input
+              type="text"
+              value={proofForm.notes}
+              onChange={(e) => setProofForm({ ...proofForm, notes: e.target.value })}
+              placeholder="Ex: Referente aos últimos 3 domingos ou taxa de acampamento..."
+              className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900"
+            />
+          </div>
+
           <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-3">
             <button
               type="button"
-              onClick={() => setIsProofModalOpen(false)}
-              className="px-3 py-1.5 text-slate-600 hover:text-slate-900"
+              onClick={() => {
+                setIsProofModalOpen(false);
+                setResubmitSourceProof(null);
+              }}
+              className="px-3 py-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
             >
               Cancelar
             </button>
             <button
               type="submit"
-              className="px-4 py-1.5 font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded shadow-xs"
+              className="px-4 py-1.5 font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded shadow-xs cursor-pointer"
             >
-              Submeter Comprovativo
+              {resubmitSourceProof ? 'Reenviar Comprovativo' : 'Submeter Comprovativo'}
             </button>
           </div>
         </form>
@@ -3252,15 +3885,20 @@ export const MemberPortalModule: React.FC = () => {
         );
       })()}
 
-      {/* MODAL: Pedido de Atualização Cadastral à Secretaria */}
+      {/* MODAL: Pedido de Atualização Cadastral / Regularização Documental à Secretaria */}
       <Modal
         isOpen={isUpdateRequestModalOpen}
         onClose={() => {
           setIsUpdateRequestModalOpen(false);
           setUpdateRequestError(null);
+          setResubmitSourceRequest(null);
         }}
-        title="Pedir Atualização Cadastral à Secretaria"
-        description="Preencha apenas os dados que deseja atualizar ou anexe um documento justificativo (ex: B.I. renovado)."
+        title={
+          resubmitSourceRequest
+            ? `Corrigir e Reenviar Pedido ${resubmitSourceRequest.id}`
+            : 'Atualização Cadastral & Documentos à Secretaria'
+        }
+        description="Preencha os campos a alterar ou anexe o documento solicitado (ex: B.I., Foto Tipo Passe ou documento em falta) para aplicação direta na ficha após conferência."
         maxWidth="2xl"
       >
         <form
@@ -3269,6 +3907,7 @@ export const MemberPortalModule: React.FC = () => {
             setUpdateRequestError(null);
             const res = submitPortalRequest({
               category: 'atualizacao_dados',
+              requestSubtype: updateRequestForm.requestSubtype,
               subject: updateRequestForm.subject,
               details: updateRequestForm.details,
               proposedChanges: {
@@ -3284,11 +3923,24 @@ export const MemberPortalModule: React.FC = () => {
               },
               attachmentFileName: updateRequestForm.attachmentFileName || undefined,
               attachmentBase64: updateRequestForm.attachmentBase64 || undefined,
+              attachmentTargetType: updateRequestForm.attachmentBase64
+                ? updateRequestForm.attachmentTargetType
+                : undefined,
+              attachmentDocumentTitle:
+                updateRequestForm.attachmentBase64 &&
+                updateRequestForm.attachmentTargetType === 'outro_documento'
+                  ? updateRequestForm.attachmentDocumentTitle
+                  : undefined,
+              markDocumentationRegularized: updateRequestForm.markDocumentationRegularized,
+              resubmittedFromRequestId: updateRequestForm.resubmittedFromRequestId || undefined,
             });
             if (res.success) {
               setIsUpdateRequestModalOpen(false);
+              setResubmitSourceRequest(null);
               setUpdateRequestFeedback(
-                `Pedido ${res.request?.id || ''} enviado à Secretaria com sucesso. Acompanhe o estado abaixo.`
+                resubmitSourceRequest
+                  ? `Pedido corrigido ${res.request?.id || ''} reenviado à Secretaria com sucesso.`
+                  : `Pedido ${res.request?.id || ''} enviado à Secretaria com sucesso. Acompanhe o estado abaixo.`
               );
             } else {
               setUpdateRequestError(res.error || 'Erro ao enviar pedido à Secretaria.');
@@ -3302,21 +3954,102 @@ export const MemberPortalModule: React.FC = () => {
             </div>
           )}
 
-          <div>
-            <label className="block text-slate-700 font-semibold mb-1">Assunto do Pedido</label>
-            <select
-              value={updateRequestForm.subject}
-              onChange={(e) => setUpdateRequestForm((prev) => ({ ...prev, subject: e.target.value }))}
-              className="w-full p-2 border border-slate-200 rounded-lg bg-white"
-            >
-              <option value="Atualização de Contactos / Morada">Atualização de Contactos / Morada</option>
-              <option value="Renovação / Atualização de B.I.">Renovação / Atualização de B.I.</option>
-              <option value="Atualização de Encarregado / Emergência">Atualização de Encarregado / Emergência</option>
-              <option value="Correção de Dados na Ficha">Correção de Dados na Ficha</option>
-            </select>
+          {resubmitSourceRequest && (
+            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-900 rounded-xl space-y-1">
+              <div className="font-bold">
+                Reenvio em substituição de {resubmitSourceRequest.id}
+              </div>
+              <p className="text-[11px]">
+                <strong>Motivo da Secretaria:</strong>{' '}
+                {resubmitSourceRequest.responseNotes || 'Corrija os dados ou anexe um documento nítido.'}
+              </p>
+            </div>
+          )}
+
+          {member.documentationStatus === 'falta_documento' && (
+            <div className="p-3 bg-amber-50 border border-amber-200 text-amber-950 rounded-xl space-y-1">
+              <div className="font-bold">Pendência documental assinalada na sua ficha:</div>
+              <p className="text-[11px]">
+                {member.missingDocumentsNote?.trim() || 'Documentos em falta indicados pela Secretaria.'}
+              </p>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-slate-700 font-semibold mb-1">Finalidade do Pedido</label>
+              <select
+                value={updateRequestForm.requestSubtype}
+                onChange={(e) => {
+                  const nextSub = e.target.value as MemberPortalRequestSubtype;
+                  setUpdateRequestForm((prev) => ({
+                    ...prev,
+                    requestSubtype: nextSub,
+                    subject:
+                      nextSub === 'regularizacao_documental'
+                        ? 'Regularização Documental — Envio de Documento em Falta'
+                        : nextSub === 'renovacao_bi'
+                        ? 'Renovação / Atualização de B.I.'
+                        : 'Atualização de Contactos / Morada',
+                    attachmentTargetType:
+                      nextSub === 'renovacao_bi' ? 'bi' : prev.attachmentTargetType,
+                    markDocumentationRegularized:
+                      nextSub === 'regularizacao_documental'
+                        ? true
+                        : prev.markDocumentationRegularized,
+                  }));
+                }}
+                className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="atualizacao_cadastral">Atualização de Dados Cadastrais</option>
+                <option value="regularizacao_documental">Regularização de Documentos em Falta</option>
+                <option value="renovacao_bi">Renovação / Atualização de B.I.</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-slate-700 font-semibold mb-1">Assunto do Pedido</label>
+              <input
+                type="text"
+                value={updateRequestForm.subject}
+                onChange={(e) => setUpdateRequestForm((prev) => ({ ...prev, subject: e.target.value }))}
+                placeholder="Resumo do assunto"
+                className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl">
+            <div className={updateRequestForm.requestSubtype === 'renovacao_bi' ? 'sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 p-2.5 bg-blue-50/70 border border-blue-200 rounded-lg' : 'contents'}>
+              <div>
+                <label className="block text-slate-600 font-semibold mb-1">
+                  Novo Nº do B.I. (Atual: {member.identityCardNumber || '—'})
+                </label>
+                <input
+                  type="text"
+                  value={updateRequestForm.identityCardNumber}
+                  onChange={(e) =>
+                    setUpdateRequestForm((prev) => ({ ...prev, identityCardNumber: e.target.value }))
+                  }
+                  placeholder="Deixe em branco para manter"
+                  className="w-full p-2 border border-slate-200 rounded bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-600 font-semibold mb-1">
+                  Nova Validade do B.I. (Atual: {formatDateAO(member.identityCardExpiryDate) || '—'})
+                </label>
+                <input
+                  type="date"
+                  value={updateRequestForm.identityCardExpiryDate}
+                  onChange={(e) =>
+                    setUpdateRequestForm((prev) => ({ ...prev, identityCardExpiryDate: e.target.value }))
+                  }
+                  className="w-full p-2 border border-slate-200 rounded bg-white"
+                />
+              </div>
+            </div>
+
             <div>
               <label className="block text-slate-600 font-semibold mb-1">
                 Novo Telefone (Atual: {member.phone || '—'})
@@ -3350,33 +4083,6 @@ export const MemberPortalModule: React.FC = () => {
                 value={updateRequestForm.address}
                 onChange={(e) => setUpdateRequestForm((prev) => ({ ...prev, address: e.target.value }))}
                 placeholder="Deixe em branco para manter"
-                className="w-full p-2 border border-slate-200 rounded bg-white"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-600 font-semibold mb-1">
-                Novo Nº do B.I. (Atual: {member.identityCardNumber || '—'})
-              </label>
-              <input
-                type="text"
-                value={updateRequestForm.identityCardNumber}
-                onChange={(e) =>
-                  setUpdateRequestForm((prev) => ({ ...prev, identityCardNumber: e.target.value }))
-                }
-                placeholder="Deixe em branco para manter"
-                className="w-full p-2 border border-slate-200 rounded bg-white"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-600 font-semibold mb-1">
-                Nova Validade do B.I. (Atual: {formatDateAO(member.identityCardExpiryDate) || '—'})
-              </label>
-              <input
-                type="date"
-                value={updateRequestForm.identityCardExpiryDate}
-                onChange={(e) =>
-                  setUpdateRequestForm((prev) => ({ ...prev, identityCardExpiryDate: e.target.value }))
-                }
                 className="w-full p-2 border border-slate-200 rounded bg-white"
               />
             </div>
@@ -3442,64 +4148,126 @@ export const MemberPortalModule: React.FC = () => {
               rows={3}
               value={updateRequestForm.details}
               onChange={(e) => setUpdateRequestForm((prev) => ({ ...prev, details: e.target.value }))}
-              placeholder="Ex: Renovei o meu Bilhete de Identidade e mudei de número telefónico..."
+              placeholder="Ex: Renovei o meu Bilhete de Identidade ou envio em anexo o documento solicitado..."
               className="w-full p-2 border border-slate-200 rounded-lg"
             />
           </div>
 
-          <div>
-            <label className="block text-slate-700 font-semibold mb-1">
-              Anexar Documento Comprovativo (Opcional · Imagem ou PDF até 2 MB)
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg text-slate-700 font-semibold cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                <span>{isProcessingUpdateFile ? 'A processar...' : 'Escolher Documento'}</span>
-                <input
-                  type="file"
-                  accept="image/*,application/pdf"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    setIsProcessingUpdateFile(true);
-                    setUpdateRequestError(null);
-                    try {
-                      const processed = await processProofFile(file);
-                      setUpdateRequestForm((prev) => ({
-                        ...prev,
-                        attachmentFileName: processed.fileName,
-                        attachmentBase64: processed.base64,
-                      }));
-                    } catch (err: any) {
-                      setUpdateRequestError(err?.message || 'Erro ao carregar anexo.');
-                    } finally {
-                      setIsProcessingUpdateFile(false);
-                      e.target.value = '';
-                    }
-                  }}
-                />
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+            <div>
+              <label className="block text-slate-700 font-semibold mb-1">
+                Anexar Documento para a Ficha (Imagem ou PDF até 2 MB)
               </label>
-              {updateRequestForm.attachmentFileName && (
-                <div className="flex items-center gap-2 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
-                  <Paperclip className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate max-w-[200px]">{updateRequestForm.attachmentFileName}</span>
-                  <button
-                    type="button"
-                    onClick={() =>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg text-slate-700 font-semibold cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{isProcessingUpdateFile ? 'A processar...' : 'Escolher Documento'}</span>
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setIsProcessingUpdateFile(true);
+                      setUpdateRequestError(null);
+                      try {
+                        const processed = await processProofFile(file);
+                        setUpdateRequestForm((prev) => ({
+                          ...prev,
+                          attachmentFileName: processed.fileName,
+                          attachmentBase64: processed.base64,
+                        }));
+                      } catch (err: any) {
+                        setUpdateRequestError(err?.message || 'Erro ao carregar anexo.');
+                      } finally {
+                        setIsProcessingUpdateFile(false);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                </label>
+                {updateRequestForm.attachmentFileName && (
+                  <div className="flex items-center gap-2 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                    <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate max-w-[200px]">{updateRequestForm.attachmentFileName}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setUpdateRequestForm((prev) => ({
+                          ...prev,
+                          attachmentFileName: '',
+                          attachmentBase64: '',
+                        }))
+                      }
+                      className="text-rose-700 font-bold hover:underline cursor-pointer"
+                    >
+                      Remover
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {updateRequestForm.attachmentBase64 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200">
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">
+                    Destino do Anexo na Ficha Oficial
+                  </label>
+                  <select
+                    value={updateRequestForm.attachmentTargetType}
+                    onChange={(e) =>
                       setUpdateRequestForm((prev) => ({
                         ...prev,
-                        attachmentFileName: '',
-                        attachmentBase64: '',
+                        attachmentTargetType: e.target.value as MemberPortalAttachmentTargetType,
                       }))
                     }
-                    className="text-rose-700 font-bold hover:underline cursor-pointer"
+                    className="w-full p-2 border border-slate-200 rounded-lg bg-white"
                   >
-                    Remover
-                  </button>
+                    <option value="bi">Cópia do Bilhete de Identidade (B.I.)</option>
+                    <option value="foto">Fotografia Oficial / Cartão Digital</option>
+                    <option value="outro_documento">Outro Documento Anexo na Ficha</option>
+                  </select>
                 </div>
-              )}
-            </div>
+                {updateRequestForm.attachmentTargetType === 'outro_documento' && (
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">
+                      Título do Documento na Ficha
+                    </label>
+                    <input
+                      type="text"
+                      value={updateRequestForm.attachmentDocumentTitle}
+                      onChange={(e) =>
+                        setUpdateRequestForm((prev) => ({
+                          ...prev,
+                          attachmentDocumentTitle: e.target.value,
+                        }))
+                      }
+                      placeholder="Ex: Autorização Parental / Declaração"
+                      className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {member.documentationStatus === 'falta_documento' && (
+              <label className="flex items-center gap-2 pt-2 border-t border-slate-200 cursor-pointer text-slate-700 font-medium">
+                <input
+                  type="checkbox"
+                  checked={updateRequestForm.markDocumentationRegularized}
+                  onChange={(e) =>
+                    setUpdateRequestForm((prev) => ({
+                      ...prev,
+                      markDocumentationRegularized: e.target.checked,
+                    }))
+                  }
+                  className="rounded border-slate-300"
+                />
+                <span>Solicitar regularização da pendência documental após aprovação da Secretaria</span>
+              </label>
+            )}
           </div>
 
           <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
@@ -3508,6 +4276,7 @@ export const MemberPortalModule: React.FC = () => {
               onClick={() => {
                 setIsUpdateRequestModalOpen(false);
                 setUpdateRequestError(null);
+                setResubmitSourceRequest(null);
               }}
               className="px-3.5 py-2 text-slate-600 hover:text-slate-900 font-semibold"
             >
@@ -3518,7 +4287,7 @@ export const MemberPortalModule: React.FC = () => {
               disabled={isProcessingUpdateFile}
               className="px-4 py-2 bg-blue-900 hover:bg-blue-800 disabled:opacity-50 text-white font-bold rounded-lg shadow-xs cursor-pointer"
             >
-              Enviar Pedido à Secretaria
+              {resubmitSourceRequest ? 'Reenviar Pedido Corrigido' : 'Enviar Pedido à Secretaria'}
             </button>
           </div>
         </form>

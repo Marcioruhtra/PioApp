@@ -165,6 +165,9 @@ export interface Member {
   lastReconfirmedPeriodId?: string; // Último período de inscrições em que o membro reconfirmou os dados
   lastReconfirmedAt?: string; // Data/hora da última reconfirmação de dados e documentos
   reconfirmationCount?: number; // Quantidade de reconfirmações realizadas
+  candidateSignatureBase64?: string; // Assinatura digital capturada no ecrã no ato da inscrição
+  guardianSignatureBase64?: string; // Assinatura digital do Encarregado de Educação capturada no ecrã
+  enrollmentSignaturesRecordedAt?: string; // Data/hora das assinaturas digitais da inscrição
   createdAt: string;
   updatedAt: string;
 }
@@ -187,6 +190,7 @@ export interface FeeDefinition {
 export type PaymentMethod = 
   | 'multicaixa_express' 
   | 'transferencia_bancaria' 
+  | 'transferencia'
   | 'deposito_bancario' 
   | 'numerario';
 
@@ -474,16 +478,31 @@ export type RequestStatus =
   | 'rejeitado' 
   | 'concluido';
 
+export type MemberPortalRequestSubtype =
+  | 'atualizacao_cadastral'
+  | 'regularizacao_documental'
+  | 'renovacao_bi';
+
+export type MemberPortalAttachmentTargetType =
+  | 'bi'
+  | 'foto'
+  | 'outro_documento';
+
 export interface MemberPortalRequest {
   id: string;
   memberId: string;
   memberName: string;
   category: RequestCategory;
+  requestSubtype?: MemberPortalRequestSubtype;
   subject: string;
   details: string;
   proofAttachmentName?: string;
   attachmentFileName?: string;
   attachmentBase64?: string;
+  attachmentTargetType?: MemberPortalAttachmentTargetType;
+  attachmentDocumentTitle?: string;
+  markDocumentationRegularized?: boolean;
+  resubmittedFromRequestId?: string;
   proposedChanges?: {
     phone?: string;
     address?: string;
@@ -528,7 +547,10 @@ export interface PaymentProofReport {
   verifiedAt?: string;
   status: 'submetido' | 'confirmado' | 'rejeitado';
   rejectionReason?: string;
+  resubmittedFromProofId?: string;
+  notes?: string;
   attachmentBase64?: string;
+  enrollmentProtocol?: string; // Protocolo de inscrição quando o comprovativo foi submetido no ato da inscrição
   expiresAt?: string;
   createdAt: string;
 }
@@ -656,6 +678,15 @@ export interface EnrollmentScheduleConfig {
     keptActiveCount: number;
     exemptedCount: number;
   };
+  enrollmentFeeEnabled?: boolean; // Ativa a cobrança/reporte da taxa de inscrição integrada no formulário
+  enrollmentFeeRequired?: boolean; // Se true, obriga anexar comprovativo/referência no ato da inscrição; se false, permite pagar depois na Tesouraria
+  enrollmentFeeDefinitionId?: string; // Rubrica de taxa vinculada na Tesouraria
+  enrollmentFeeTitle?: string; // Designação exibida aos candidatos
+  enrollmentFeeAmountInCents?: number; // Valor oficial da taxa de inscrição em cêntimos de Kz
+  enrollmentFeeAccountId?: string; // Conta destino na Tesouraria
+  enrollmentFeeAccountName?: string; // Nome da conta destino exibida na inscrição pública
+  enrollmentFeeAccountNumber?: string; // IBAN / Nº de conta exibido ao candidato
+  enrollmentFeeInstructions?: string; // Instruções de pagamento (ex: descrição da transferência)
   updatedAt?: string;
   updatedByUserId?: string;
   updatedByName?: string;
@@ -906,12 +937,32 @@ export type EnrollmentDocumentRequestStatus = 'solicitado' | 'enviado_digital' |
 
 export type EnrollmentRequestedDocItem = 'bi' | 'foto' | 'outros';
 
+export type AttachmentQualityStatus = 'aprovado' | 'aviso' | 'rejeitado';
+
+export interface EnrollmentFeeReport {
+  feeDefinitionId: string;
+  feeTitle: string;
+  amountInCents: number;
+  paymentMethod: PaymentMethod;
+  referenceCode: string;
+  paymentDate: string;
+  accountId?: string;
+  accountName?: string;
+  attachmentFileName?: string;
+  attachmentBase64?: string;
+  attachmentQualityStatus?: AttachmentQualityStatus;
+  attachmentQualityNote?: string;
+  notes?: string;
+  linkedProofId?: string;
+}
+
 export type EnrollmentEditScope =
   | 'identificacao'
   | 'contactos'
   | 'encarregado_emergencia'
   | 'categoria_saude'
-  | 'documentos';
+  | 'documentos'
+  | 'assinaturas';
 
 export interface MemberEnrollmentRequest {
   id: string; // ex: INS-2026-0001
@@ -938,8 +989,19 @@ export interface MemberEnrollmentRequest {
   documentDeliveryMethod?: EnrollmentDocumentDeliveryMethod;
   biDocumentFileName?: string;
   biDocumentBase64?: string;
+  biQualityStatus?: AttachmentQualityStatus;
+  biQualityNote?: string;
   photoDocumentFileName?: string;
   photoDocumentBase64?: string;
+  photoQualityStatus?: AttachmentQualityStatus;
+  photoQualityNote?: string;
+  candidateSignatureBase64?: string;
+  candidateSignedAt?: string;
+  guardianSignatureBase64?: string;
+  guardianSignedAt?: string;
+  acceptedClubTermsAt?: string;
+  enrollmentFeePaymentMode?: 'pagar_agora' | 'pagar_depois';
+  enrollmentFeeReported?: EnrollmentFeeReport;
   documentRequestStatus?: EnrollmentDocumentRequestStatus;
   documentRequestMode?: EnrollmentDocumentRequestMode;
   requestedDocuments?: EnrollmentRequestedDocItem[];

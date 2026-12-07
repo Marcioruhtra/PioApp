@@ -55,6 +55,7 @@ import {
   calculateClubQuotaTotals,
   calculateMemberQuotaSummary,
   calculateMonthlyReconciliationPreview,
+  findMatchingReceiptForProof,
   getRubricsCatalogFees,
   getSelectableInstitutionalFees,
   getTodayISODate,
@@ -82,7 +83,11 @@ import {
   canViewMonthlyClosingTab,
 } from '../../services/permissionService';
 
-export const TreasuryModule: React.FC = () => {
+interface TreasuryModuleProps {
+  requestedTab?: { tab: string; ts: number } | null;
+}
+
+export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) => {
   const {
     state,
     can,
@@ -142,6 +147,11 @@ export const TreasuryModule: React.FC = () => {
     'overview' | 'quotas' | 'receipts' | 'expenses' | 'closings' | 'proofs' | 'rubrics' | 'vice_treasury'
   >(hasFullTreasuryView ? 'overview' : 'quotas');
 
+  const [proofStatusFilter, setProofStatusFilter] = useState<
+    'todos' | 'submetido' | 'confirmado' | 'rejeitado'
+  >('todos');
+  const [proofSearch, setProofSearch] = useState('');
+
   useEffect(() => {
     if (!canSeeClosingsTab && activeTab === 'closings') {
       setActiveTab(hasFullTreasuryView ? 'overview' : 'quotas');
@@ -150,6 +160,20 @@ export const TreasuryModule: React.FC = () => {
       setActiveTab(hasFullTreasuryView ? 'overview' : 'quotas');
     }
   }, [canSeeClosingsTab, canSeeViceTreasuryTab, activeTab, hasFullTreasuryView]);
+
+  useEffect(() => {
+    if (!requestedTab?.tab) return;
+    const t = requestedTab.tab;
+    if (t === 'quotas') {
+      setActiveTab('quotas');
+    } else if ((t === 'overview' || t === 'receipts' || t === 'expenses' || t === 'proofs' || t === 'rubrics') && hasFullTreasuryView) {
+      setActiveTab(t);
+    } else if (t === 'closings' && hasFullTreasuryView && canSeeClosingsTab) {
+      setActiveTab('closings');
+    } else if (t === 'vice_treasury' && hasFullTreasuryView && canSeeViceTreasuryTab) {
+      setActiveTab('vice_treasury');
+    }
+  }, [requestedTab, hasFullTreasuryView, canSeeClosingsTab, canSeeViceTreasuryTab]);
 
   // Estados dos Modais
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
@@ -673,18 +697,50 @@ export const TreasuryModule: React.FC = () => {
       setIsReceiptModalOpen(false);
       setReceiptFormError(null);
       setReceiptForm({
-        memberId: state.members[0]?.id || '',
+        memberId: state.members.find((m) => m.status === 'ativo')?.id || state.members[0]?.id || 'CUSTOM',
         feeDefinitionId: selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID,
-        periodLabel: 'Março 2026',
-        amountStr: '2500',
+        periodLabel: `${getMonthNamePT(getAngolaCurrentMonth())} ${state.settings.currentYear || getAngolaCurrentYear()}`,
+        amountStr: String(Math.max(1, Math.round((selectableInstitutionalFees[0]?.amountInCents || activeQuotaConfig.amountInCents || 50000) / 100))),
         paymentMethod: 'multicaixa_express',
         notes: '',
         customDonorName: '',
-        accountId: state.accounts[0]?.id || '',
+        accountId: state.accounts.find((a) => a.active)?.id || state.accounts[0]?.id || '',
       });
     } else {
       setReceiptFormError(res.error || 'Erro ao emitir recibo.');
     }
+  };
+
+  const openReceiptModal = () => {
+    const defaultFee = selectableInstitutionalFees[0];
+    const defaultAmountCents =
+      defaultFee?.amountInCents || activeQuotaConfig.amountInCents || 50000;
+    setReceiptForm({
+      memberId: state.members.find((m) => m.status === 'ativo')?.id || state.members[0]?.id || 'CUSTOM',
+      feeDefinitionId: defaultFee?.id || DEFAULT_QUOTA_FEE_ID,
+      periodLabel: `${getMonthNamePT(getAngolaCurrentMonth())} ${state.settings.currentYear || getAngolaCurrentYear()}`,
+      amountStr: String(Math.max(1, Math.round(defaultAmountCents / 100))),
+      paymentMethod: 'multicaixa_express',
+      notes: '',
+      customDonorName: '',
+      accountId: state.accounts.find((a) => a.active)?.id || state.accounts[0]?.id || '',
+    });
+    setReceiptFormError(null);
+    setIsReceiptModalOpen(true);
+  };
+
+  const openExpenseModal = () => {
+    setExpenseForm({
+      title: '',
+      description: '',
+      category: 'Material de Instrução',
+      amountStr: '',
+      accountId: state.accounts.find((a) => a.active)?.id || state.accounts[0]?.id || '',
+      invoiceFileName: undefined,
+      invoiceBase64: undefined,
+    });
+    setExpenseFormError(null);
+    setIsExpenseModalOpen(true);
   };
 
   // Solicitação de Despesa
@@ -701,12 +757,18 @@ export const TreasuryModule: React.FC = () => {
       return;
     }
 
+    const resolvedAccountId =
+      expenseForm.accountId ||
+      state.accounts.find((a) => a.active)?.id ||
+      state.accounts[0]?.id ||
+      '';
+
     const res = createExpense({
       title: expenseForm.title.trim(),
       description: expenseForm.description.trim(),
       category: expenseForm.category,
       amountInCents: cents,
-      accountId: expenseForm.accountId,
+      accountId: resolvedAccountId,
       invoiceFileName: expenseForm.invoiceFileName,
       invoiceBase64: expenseForm.invoiceBase64,
     });
@@ -779,8 +841,8 @@ export const TreasuryModule: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           {hasFullTreasuryView && can('treasury', 'CREATE') && (
             <button
-              onClick={() => setIsReceiptModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs transition-colors"
+              onClick={openReceiptModal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs transition-colors cursor-pointer"
             >
               <Receipt className="w-3.5 h-3.5" />
               <span>Emitir Recibo Manual</span>
@@ -789,8 +851,8 @@ export const TreasuryModule: React.FC = () => {
 
           {hasFullTreasuryView && (
             <button
-              onClick={() => setIsExpenseModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+              onClick={openExpenseModal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Pedir Despesa</span>
@@ -1775,95 +1837,246 @@ export const TreasuryModule: React.FC = () => {
                 title="Nenhum comprovativo reportado"
                 description="Os membros ainda não submeteram comprovativos de pagamento online."
               />
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {state.paymentProofs.map((p) => {
-                  const isPending = p.status === 'submetido';
-                  const isConfirmed = p.status === 'confirmado';
-                  return (
-                    <div key={p.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/80 transition-colors">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-slate-900 text-xs">{p.memberName}</span>
-                          <span className="text-[10px] font-mono px-2 py-0.5 bg-slate-100 text-slate-700 rounded">
-                            {p.id}
-                          </span>
-                          <span className={`text-[10px] px-2 py-0.5 rounded font-semibold ${
-                            isConfirmed ? 'bg-emerald-100 text-emerald-800' : p.status === 'rejeitado' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
-                          }`}>
-                            {isConfirmed ? 'Confirmado' : p.status === 'rejeitado' ? 'Rejeitado' : 'Pendente de Verificação'}
-                          </span>
-                        </div>
+            ) : (() => {
+              const pendingProofCount = state.paymentProofs.filter((p) => p.status === 'submetido').length;
+              const confirmedProofCount = state.paymentProofs.filter((p) => p.status === 'confirmado').length;
+              const rejectedProofCount = state.paymentProofs.filter((p) => p.status === 'rejeitado').length;
+              const cleanSearch = proofSearch.trim().toLowerCase();
 
-                        <div className="text-xs text-slate-700 font-semibold flex items-center gap-2 flex-wrap">
-                          <span>Taxa: {p.feeTitle}</span>
-                          <span>·</span>
-                          <span className="text-blue-900">Montante: {formatKz(p.amountInCents)}</span>
-                        </div>
+              const filteredProofs = state.paymentProofs
+                .filter((p) => (proofStatusFilter === 'todos' ? true : p.status === proofStatusFilter))
+                .filter((p) => {
+                  if (!cleanSearch) return true;
+                  const hay = `${p.id} ${p.memberName} ${p.feeTitle} ${p.referenceCode || ''}`.toLowerCase();
+                  return hay.includes(cleanSearch);
+                })
+                .slice()
+                .sort((a, b) => {
+                  if (a.status === 'submetido' && b.status !== 'submetido') return -1;
+                  if (b.status === 'submetido' && a.status !== 'submetido') return 1;
+                  return (b.createdAt || '').localeCompare(a.createdAt || '');
+                });
 
-                        <div className="text-[11px] text-slate-500 flex items-center gap-3 flex-wrap">
-                          <span>Ref: <strong className="font-mono text-slate-700">{p.referenceCode}</strong></span>
-                          <span>·</span>
-                          <span>Método: {p.paymentMethod.replace('_', ' ')}</span>
-                          <span>·</span>
-                          <span>Data: {formatDateAO(p.paymentDate)}</span>
-                          <span>·</span>
-                          <span className="text-blue-800 font-semibold">Conta de Destino: {p.accountName || 'Conta Geral'}</span>
-                        </div>
-
-                        {p.rejectionReason && (
-                          <div className="text-[11px] text-rose-700 bg-rose-50 p-2 rounded border border-rose-200 mt-1">
-                            Motivo da Rejeição: {p.rejectionReason}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                        {/* Botão Oficial: Tesoureiro Visualizar Documento Anexado */}
+              return (
+                <>
+                  <div className="px-4 sm:px-6 pt-4 pb-3 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      {(
+                        [
+                          { key: 'todos', label: 'Todos', count: state.paymentProofs.length },
+                          { key: 'submetido', label: 'Pendentes', count: pendingProofCount },
+                          { key: 'confirmado', label: 'Confirmados', count: confirmedProofCount },
+                          { key: 'rejeitado', label: 'Rejeitados', count: rejectedProofCount },
+                        ] as const
+                      ).map((tab) => (
                         <button
-                          onClick={() => setSelectedProofToView(p)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg shadow-xs transition-colors cursor-pointer"
-                          title="Visualizar documento / comprovativo anexado pelo membro"
+                          key={tab.key}
+                          type="button"
+                          onClick={() => setProofStatusFilter(tab.key)}
+                          className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors cursor-pointer ${
+                            proofStatusFilter === tab.key
+                              ? 'bg-blue-900 text-white border-blue-900'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
                         >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Ver Comprovativo</span>
+                          {tab.label} ({tab.count})
                         </button>
-
-                        {isPending && canAnalyzeProofs && (
-                          <>
-                            <button
-                              onClick={() => {
-                                const res = verifyPaymentProof(p.id, true);
-                                if (!res.success) {
-                                  showFeedback('error', res.error || 'Erro ao aprovar comprovativo.');
-                                } else {
-                                  showFeedback('success', 'Comprovativo aprovado e recibo emitido com sucesso.');
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Aprovar e Gerar Recibo</span>
-                            </button>
-                            <button
-                              onClick={() => {
-                                setSelectedProofToReject(p);
-                                setProofRejectReason('');
-                                setProofRejectError(null);
-                              }}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer"
-                            >
-                              <XCircle className="w-3.5 h-3.5" />
-                              <span>Rejeitar</span>
-                            </button>
-                          </>
-                        )}
-                      </div>
+                      ))}
                     </div>
-                  );
-                })}
-              </div>
-            )}
+                    <div className="relative w-full md:w-64">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={proofSearch}
+                        onChange={(e) => setProofSearch(e.target.value)}
+                        placeholder="Pesquisar membro, ref ou taxa..."
+                        className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900"
+                      />
+                    </div>
+                  </div>
+
+                  {filteredProofs.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-slate-500">
+                      Nenhum comprovativo corresponde aos filtros aplicados.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {filteredProofs.map((p) => {
+                        const isPending = p.status === 'submetido';
+                        const isConfirmed = p.status === 'confirmado';
+                        const memberSummary = memberQuotaSummaries.find((s) => s.member.id === p.memberId);
+                        const matchingReceipt = isConfirmed
+                          ? findMatchingReceiptForProof(p, state.receipts)
+                          : undefined;
+
+                        return (
+                          <div
+                            key={p.id}
+                            className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/80 transition-colors"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-slate-900 text-xs">{p.memberName}</span>
+                                <span className="text-[10px] font-mono px-2 py-0.5 bg-slate-100 text-slate-700 rounded">
+                                  {p.id}
+                                </span>
+                                <span
+                                  className={`text-[10px] px-2 py-0.5 rounded font-semibold ${
+                                    isConfirmed
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : p.status === 'rejeitado'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {isConfirmed
+                                    ? 'Confirmado'
+                                    : p.status === 'rejeitado'
+                                    ? 'Rejeitado'
+                                    : 'Pendente de Verificação'}
+                                </span>
+                                {p.resubmittedFromProofId && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded font-semibold bg-indigo-100 text-indigo-800">
+                                    Reenvio Corrigido ({p.resubmittedFromProofId})
+                                  </span>
+                                )}
+                                {isPending && memberSummary && (
+                                  <span
+                                    className={`text-[10px] px-2 py-0.5 rounded font-semibold ${
+                                      memberSummary.balanceDueInCents > 0
+                                        ? 'bg-amber-50 text-amber-900 border border-amber-200'
+                                        : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    }`}
+                                  >
+                                    {memberSummary.balanceDueInCents > 0
+                                      ? `Dívida Quotas: ${formatKz(memberSummary.balanceDueInCents)}`
+                                      : 'Quotas em Dia'}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="text-xs text-slate-700 font-semibold flex items-center gap-2 flex-wrap">
+                                <span>Taxa: {p.feeTitle}</span>
+                                <span>·</span>
+                                <span className="text-blue-900">Montante: {formatKz(p.amountInCents)}</span>
+                              </div>
+
+                              <div className="text-[11px] text-slate-500 flex items-center gap-3 flex-wrap">
+                                <span>
+                                  Ref: <strong className="font-mono text-slate-700">{p.referenceCode || p.id}</strong>
+                                </span>
+                                <span>·</span>
+                                <span>Método: {p.paymentMethod.replace('_', ' ')}</span>
+                                <span>·</span>
+                                <span>Data: {formatDateAO(p.paymentDate)}</span>
+                                <span>·</span>
+                                <span className="text-blue-800 font-semibold">
+                                  Conta de Destino: {p.accountName || 'Conta Geral'}
+                                </span>
+                              </div>
+
+                              {p.notes && (
+                                <div className="text-[11px] text-slate-600 bg-slate-50 px-2.5 py-1.5 rounded border border-slate-200 mt-1">
+                                  <strong>Nota do membro:</strong> {p.notes}
+                                </div>
+                              )}
+
+                              {p.rejectionReason && (
+                                <div className="text-[11px] text-rose-700 bg-rose-50 p-2 rounded border border-rose-200 mt-1">
+                                  Motivo da Rejeição: {p.rejectionReason}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                              <button
+                                onClick={() => setSelectedProofToView(p)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg shadow-xs transition-colors cursor-pointer"
+                                title="Visualizar documento / comprovativo anexado pelo membro"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Ver Comprovativo</span>
+                              </button>
+
+                              {matchingReceipt && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const member = state.members.find(
+                                      (m) =>
+                                        m.id === matchingReceipt.memberId ||
+                                        m.manualNumber === matchingReceipt.memberId ||
+                                        m.fullName === matchingReceipt.memberName
+                                    );
+                                    setPrintedDocument({
+                                      id: matchingReceipt.id,
+                                      documentNumber: matchingReceipt.receiptNumber,
+                                      documentType: 'recibo',
+                                      title: `Recibo Oficial - ${matchingReceipt.memberName}`,
+                                      year: state.settings.currentYear,
+                                      issuedToName: matchingReceipt.memberName,
+                                      issuedToMemberId: member?.manualNumber || matchingReceipt.memberId,
+                                      issuedByUserId: matchingReceipt.treasurerUserId,
+                                      issuedByName: matchingReceipt.treasurerName,
+                                      issuedByRole: matchingReceipt.treasurerRole,
+                                      issuedAt: matchingReceipt.paidAt,
+                                      contentData: {
+                                        valor: formatKz(matchingReceipt.amountPaidInCents),
+                                        mes: matchingReceipt.periodLabel,
+                                        metodo: matchingReceipt.paymentMethod,
+                                        memberId: member?.manualNumber || matchingReceipt.memberId,
+                                        rubrica: matchingReceipt.feeTitle,
+                                      },
+                                      isCancelled: matchingReceipt.isCancelled || false,
+                                      cancellationReason: matchingReceipt.cancellationReason,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors cursor-pointer"
+                                  title={`Imprimir recibo ${matchingReceipt.receiptNumber}`}
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  <span>Recibo {matchingReceipt.receiptNumber}</span>
+                                </button>
+                              )}
+
+                              {isPending && canAnalyzeProofs && (
+                                <>
+                                  <button
+                                    onClick={() => {
+                                      const res = verifyPaymentProof(p.id, true);
+                                      if (!res.success) {
+                                        showFeedback('error', res.error || 'Erro ao aprovar comprovativo.');
+                                      } else {
+                                        showFeedback('success', 'Comprovativo aprovado e recibo emitido com sucesso.');
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>Aprovar e Gerar Recibo</span>
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      setSelectedProofToReject(p);
+                                      setProofRejectReason('');
+                                      setProofRejectError(null);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer"
+                                  >
+                                    <XCircle className="w-3.5 h-3.5" />
+                                    <span>Rejeitar</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </div>
       )}

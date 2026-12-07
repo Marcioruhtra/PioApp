@@ -44,6 +44,7 @@ import {
   MemberDocumentationStatus,
   EnrollmentScheduleConfig,
   EnrollmentEditScope,
+  AttachmentQualityStatus,
   MemberReconfirmationReviewRequest,
   ActivityRsvpStatus,
   ActivityTask,
@@ -107,6 +108,10 @@ import {
   buildViceRequestReviewAuthorization,
   VICE_SECRETARY_OPERATION_LABELS,
 } from '../services/viceRoleService';
+import {
+  applyPortalRequestToMember,
+  hasApplicablePortalRequestChanges,
+} from '../services/memberRequestService';
 import { resolveMinuteOfficers } from '../utils/documentSigner';
 import { applyBatchTrainingRequirementUpdate } from '../utils/associateTrainingUtils';
 import {
@@ -172,6 +177,8 @@ import {
   buildReconfirmationReviewRequest,
   approveReconfirmationReviewRequest as approveReconfirmationReviewRequestService,
   rejectReconfirmationReviewRequest as rejectReconfirmationReviewRequestService,
+  buildEnrollmentFeeProofReport,
+  relinkEnrollmentPaymentRecordsOnApproval,
 } from '../services/enrollmentService';
 import { createAuditLog } from '../services/auditService';
 import { getAngolaCurrentYear, getNowISOString, formatDateAO, generateManualNumber } from '../utils/date';
@@ -279,8 +286,12 @@ interface ClubContextValue {
     submission: {
       biDocumentFileName?: string;
       biDocumentBase64?: string;
+      biQualityStatus?: AttachmentQualityStatus;
+      biQualityNote?: string;
       photoDocumentFileName?: string;
       photoDocumentBase64?: string;
+      photoQualityStatus?: AttachmentQualityStatus;
+      photoQualityNote?: string;
       extraRequestedDocumentTitle?: string;
       extraRequestedDocumentFileName?: string;
       extraRequestedDocumentBase64?: string;
@@ -325,6 +336,15 @@ interface ClubContextValue {
     closeTime?: string;
     enableEnrollments?: boolean;
     enableReconfirmation?: boolean;
+    enrollmentFeeEnabled?: boolean;
+    enrollmentFeeRequired?: boolean;
+    enrollmentFeeDefinitionId?: string;
+    enrollmentFeeTitle?: string;
+    enrollmentFeeAmountInCents?: number;
+    enrollmentFeeAccountId?: string;
+    enrollmentFeeAccountName?: string;
+    enrollmentFeeAccountNumber?: string;
+    enrollmentFeeInstructions?: string;
   }) => { success: boolean; config?: EnrollmentScheduleConfig; error?: string };
   closeEnrollmentsImmediately: (scope?: 'all' | 'enrollments' | 'reconfirmation') => {
     success: boolean;
@@ -530,17 +550,22 @@ interface ClubContextValue {
   // Portal do Membro & Pedidos
   submitPortalRequest: (data: {
     category: MemberPortalRequest['category'];
+    requestSubtype?: MemberPortalRequest['requestSubtype'];
     subject: string;
     details: string;
     proposedChanges?: MemberPortalRequest['proposedChanges'];
     attachmentFileName?: string;
     attachmentBase64?: string;
+    attachmentTargetType?: MemberPortalRequest['attachmentTargetType'];
+    attachmentDocumentTitle?: string;
+    markDocumentationRegularized?: boolean;
+    resubmittedFromRequestId?: string;
   }) => { success: boolean; request?: MemberPortalRequest; error?: string };
   respondToRequest: (
     requestId: string,
     status: MemberPortalRequest['status'],
     responseNotes: string,
-    options?: { applyChanges?: boolean }
+    options?: { applyChanges?: boolean; markDocumentationRegularized?: boolean }
   ) => { success: boolean; pendingAuthorization?: boolean; error?: string };
   submitPaymentProof: (data: {
     feeDefinitionId: string;
@@ -552,6 +577,8 @@ interface ClubContextValue {
     attachmentFileName: string;
     attachmentBase64?: string;
     accountId?: string;
+    resubmittedFromProofId?: string;
+    notes?: string;
   }) => { success: boolean; error?: string };
   verifyPaymentProof: (proofId: string, approve: boolean, rejectionReason?: string) => { success: boolean; error?: string };
   submitChaplaincyRequest: (data: { category: ChaplaincyCategory; subject: string; message: string; confidential: boolean }) => { success: boolean; error?: string };
@@ -2347,19 +2374,34 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const validation = validateEnrollmentSubmission(
       data,
       baseState.members,
-      existingRequests
+      existingRequests,
+      {
+        requireDigitalSignatures: true,
+        requireClubTerms: true,
+        enrollmentConfig: baseState.settings.enrollmentConfig,
+      }
     );
     if (!validation.valid || !validation.resolvedManualNumber) {
       return { success: false, error: validation.error || 'Dados de inscrição inválidos.' };
     }
 
-    const newRequest = buildEnrollmentRequest(
+    const builtRequest = buildEnrollmentRequest(
       data,
       validation.resolvedManualNumber,
       baseState.settings.currentYear || getAngolaCurrentYear(),
       existingRequests,
       currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.id : undefined
     );
+
+    const feeProofResult = buildEnrollmentFeeProofReport({
+      request: builtRequest,
+      accounts: baseState.accounts || [],
+      nowISO: builtRequest.submittedAt,
+    });
+    const newRequest = feeProofResult ? feeProofResult.updatedRequest : builtRequest;
+    const nextPaymentProofs = feeProofResult
+      ? [feeProofResult.proof, ...(baseState.paymentProofs || [])]
+      : baseState.paymentProofs || [];
 
     const activeMatrix = baseState.settings.permissionsMatrix || ROLE_PERMISSIONS_MATRIX;
     const targetRoles = (Object.keys(ROLE_LABELS) as RoleType[]).filter((r) =>
@@ -2369,7 +2411,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const newNotification: ClubNotification = {
       id: `NOTIF-ENR-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: 'Nova Solicitação de Inscrição',
-      message: `${newRequest.fullName} (${newRequest.category.toUpperCase()}) preencheu a ficha de inscrição (${newRequest.protocolNumber}) e aguarda autorização.`,
+      message: `${newRequest.fullName} (${newRequest.category.toUpperCase()}) preencheu a ficha de inscrição (${newRequest.protocolNumber}) e aguarda autorização.${
+        feeProofResult ? ` Inclui comprovativo de ${feeProofResult.proof.feeTitle}.` : ''
+      }`,
       timestamp: newRequest.submittedAt,
       read: false,
       category: 'member',
@@ -2379,13 +2423,32 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       priority: 'alta',
     };
 
+    const extraNotifications: ClubNotification[] = [newNotification];
+    if (feeProofResult) {
+      extraNotifications.push({
+        id: `NOTIF-ENR-FEE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: 'Taxa de Inscrição Submetida para Validação',
+        message: `${newRequest.fullName} (Protocolo ${newRequest.protocolNumber}) submeteu o comprovativo de ${feeProofResult.proof.feeTitle} (${formatKz(feeProofResult.proof.amountInCents)}). Ref: ${feeProofResult.proof.referenceCode}.`,
+        timestamp: newRequest.submittedAt,
+        read: false,
+        category: 'financial',
+        targetModule: 'treasury',
+        targetId: feeProofResult.proof.id,
+        recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
+        isConfidential: true,
+        priority: 'alta',
+      });
+    }
+
     const auditEntry = createAuditLog(
       currentUser?.id || 'AUTO-INSCRICAO',
       currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.name : newRequest.fullName,
       currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.role : 'membro',
       'members',
       'SOLICITACAO_INSCRICAO',
-      `Submissão direta da ficha de inscrição de ${newRequest.fullName} (Protocolo: ${newRequest.protocolNumber}, Matrícula prevista: ${newRequest.manualNumber})`,
+      `Submissão direta da ficha de inscrição de ${newRequest.fullName} (Protocolo: ${newRequest.protocolNumber}, Matrícula prevista: ${newRequest.manualNumber})${
+        feeProofResult ? ` · Comprovativo da Taxa de Inscrição (${feeProofResult.proof.id}) enviado à Tesouraria` : ''
+      }`,
       newRequest.id,
       newRequest.fullName
     );
@@ -2394,7 +2457,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const newState: ClubDatabaseState = {
       ...baseState,
       enrollmentRequests: [newRequest, ...existingRequests],
-      notifications: [newNotification, ...(baseState.notifications || [])],
+      paymentProofs: nextPaymentProofs,
+      notifications: [...extraNotifications, ...(baseState.notifications || [])],
       auditLogs: [auditEntry, ...(baseState.auditLogs || [])],
       updatedAt: now,
     };
@@ -2455,13 +2519,18 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const validation = validateEnrollmentSubmission(
       data,
       baseState.members,
-      activeRequestsForValidation
+      activeRequestsForValidation,
+      {
+        requireDigitalSignatures: true,
+        requireClubTerms: true,
+        enrollmentConfig: baseState.settings.enrollmentConfig,
+      }
     );
     if (!validation.valid || !validation.resolvedManualNumber) {
       return { success: false, error: validation.error || 'Dados de inscrição inválidos.' };
     }
 
-    const newRequest = buildResubmittedEnrollmentRequest(
+    const builtResubmitted = buildResubmittedEnrollmentRequest(
       rejectedReq,
       data,
       validation.resolvedManualNumber,
@@ -2469,6 +2538,61 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       existingRequests,
       currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.id : undefined
     );
+
+    const existingProofs = baseState.paymentProofs || [];
+    const prevLinkedProofId = rejectedReq.enrollmentFeeReported?.linkedProofId;
+    const prevProof = existingProofs.find(
+      (p) =>
+        (prevLinkedProofId && p.id === prevLinkedProofId) ||
+        p.enrollmentProtocol === rejectedReq.protocolNumber ||
+        p.memberId === rejectedReq.protocolNumber
+    );
+
+    let newRequest = builtResubmitted;
+    let nextPaymentProofs = existingProofs;
+    let createdNewProof: PaymentProofReport | undefined;
+
+    if (builtResubmitted.enrollmentFeePaymentMode === 'pagar_agora' && builtResubmitted.enrollmentFeeReported) {
+      const sameAttachment =
+        prevProof &&
+        prevProof.status !== 'rejeitado' &&
+        prevProof.referenceCode === builtResubmitted.enrollmentFeeReported.referenceCode &&
+        (!builtResubmitted.enrollmentFeeReported.attachmentBase64 ||
+          builtResubmitted.enrollmentFeeReported.attachmentBase64 === prevProof.attachmentBase64);
+
+      if (sameAttachment && prevProof) {
+        nextPaymentProofs = existingProofs.map((p) =>
+          p.id === prevProof.id
+            ? {
+                ...p,
+                memberId: builtResubmitted.protocolNumber,
+                memberName: builtResubmitted.fullName,
+                enrollmentProtocol: builtResubmitted.protocolNumber,
+                notes: `${(p.notes || '').trim()} (Inscrição refeita: ${builtResubmitted.protocolNumber})`.trim(),
+              }
+            : p
+        );
+        newRequest = {
+          ...builtResubmitted,
+          enrollmentFeeReported: {
+            ...builtResubmitted.enrollmentFeeReported,
+            linkedProofId: prevProof.id,
+          },
+        };
+      } else {
+        const rebuiltFee = buildEnrollmentFeeProofReport({
+          request: builtResubmitted,
+          accounts: baseState.accounts || [],
+          nowISO: builtResubmitted.submittedAt,
+          resubmittedFromProofId: prevProof?.id,
+        });
+        if (rebuiltFee) {
+          createdNewProof = rebuiltFee.proof;
+          newRequest = rebuiltFee.updatedRequest;
+          nextPaymentProofs = [rebuiltFee.proof, ...existingProofs];
+        }
+      }
+    }
 
     const updatedRequests = [
       newRequest,
@@ -2493,6 +2617,23 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       priority: 'alta',
     };
 
+    const notificationsToAdd: ClubNotification[] = [newNotification];
+    if (createdNewProof) {
+      notificationsToAdd.push({
+        id: `NOTIF-RESUB-FEE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: 'Comprovativo da Taxa de Inscrição Submetido',
+        message: `${newRequest.fullName} (Protocolo ${newRequest.protocolNumber}) submeteu comprovativo de ${createdNewProof.feeTitle} (${formatKz(createdNewProof.amountInCents)}).`,
+        timestamp: newRequest.submittedAt,
+        read: false,
+        category: 'financial',
+        targetModule: 'treasury',
+        targetId: createdNewProof.id,
+        recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
+        isConfidential: true,
+        priority: 'alta',
+      });
+    }
+
     const auditEntry = createAuditLog(
       currentUser?.id || 'AUTO-INSCRICAO',
       currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.name : newRequest.fullName,
@@ -2508,7 +2649,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const newState: ClubDatabaseState = {
       ...baseState,
       enrollmentRequests: updatedRequests,
-      notifications: [newNotification, ...(baseState.notifications || [])],
+      paymentProofs: nextPaymentProofs,
+      notifications: [...notificationsToAdd, ...(baseState.notifications || [])],
       auditLogs: [auditEntry, ...(baseState.auditLogs || [])],
       updatedAt: now,
     };
@@ -2787,8 +2929,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     submission: {
       biDocumentFileName?: string;
       biDocumentBase64?: string;
+      biQualityStatus?: AttachmentQualityStatus;
+      biQualityNote?: string;
       photoDocumentFileName?: string;
       photoDocumentBase64?: string;
+      photoQualityStatus?: AttachmentQualityStatus;
+      photoQualityNote?: string;
       extraRequestedDocumentTitle?: string;
       extraRequestedDocumentFileName?: string;
       extraRequestedDocumentBase64?: string;
@@ -9531,11 +9677,16 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const submitPortalRequest = (data: {
     category: MemberPortalRequest['category'];
+    requestSubtype?: MemberPortalRequest['requestSubtype'];
     subject: string;
     details: string;
     proposedChanges?: MemberPortalRequest['proposedChanges'];
     attachmentFileName?: string;
     attachmentBase64?: string;
+    attachmentTargetType?: MemberPortalRequest['attachmentTargetType'];
+    attachmentDocumentTitle?: string;
+    markDocumentationRegularized?: boolean;
+    resubmittedFromRequestId?: string;
   }) => {
     if (!can('member_portal', 'VIEW')) {
       return { success: false, error: 'Sem permissão para submeter pedidos no Portal do Membro.' };
@@ -9555,9 +9706,6 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!subject) {
       return { success: false, error: 'Indique o assunto do pedido de atualização.' };
     }
-    if (!details && !data.proposedChanges) {
-      return { success: false, error: 'Descreva os dados a atualizar ou preencha pelo menos um campo.' };
-    }
 
     const cleanedChanges: MemberPortalRequest['proposedChanges'] | undefined = data.proposedChanges
       ? Object.entries(data.proposedChanges).reduce<NonNullable<MemberPortalRequest['proposedChanges']>>(
@@ -9572,9 +9720,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       : undefined;
 
     const hasCleanedChanges = Boolean(cleanedChanges && Object.keys(cleanedChanges).length > 0);
-    if (!details && !hasCleanedChanges) {
-      return { success: false, error: 'Indique os novos valores ou detalhes para o pedido.' };
+    const hasAttachment = Boolean(data.attachmentBase64 && data.attachmentBase64.trim());
+    if (!details && !hasCleanedChanges && !hasAttachment) {
+      return { success: false, error: 'Indique os novos valores, detalhes ou anexe o documento solicitado.' };
     }
+
+    const cleanFileName = (data.attachmentFileName || '').trim();
+    const cleanDocTitle = (data.attachmentDocumentTitle || '').trim();
+    const cleanResubmitId = (data.resubmittedFromRequestId || '').trim();
 
     const now = getNowISOString();
     const existingIds = (curState.requests || []).map((r) => r.id);
@@ -9586,12 +9739,22 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       memberId: linkedMember.id,
       memberName: linkedMember.fullName,
       category: data.category,
+      ...(data.requestSubtype ? { requestSubtype: data.requestSubtype } : {}),
       subject,
-      details: details || 'Solicitação de atualização cadastral conforme campos preenchidos.',
-      proofAttachmentName: data.attachmentFileName,
-      attachmentFileName: data.attachmentFileName,
-      attachmentBase64: data.attachmentBase64,
-      proposedChanges: hasCleanedChanges ? cleanedChanges : undefined,
+      details:
+        details ||
+        (hasAttachment
+          ? `Envio de documento para a Secretaria (${cleanFileName || 'Anexo'}).`
+          : 'Solicitação de atualização cadastral conforme campos preenchidos.'),
+      ...(cleanFileName ? { proofAttachmentName: cleanFileName, attachmentFileName: cleanFileName } : {}),
+      ...(hasAttachment ? { attachmentBase64: data.attachmentBase64 } : {}),
+      ...(hasAttachment && data.attachmentTargetType ? { attachmentTargetType: data.attachmentTargetType } : {}),
+      ...(hasAttachment && cleanDocTitle ? { attachmentDocumentTitle: cleanDocTitle } : {}),
+      ...(data.markDocumentationRegularized !== undefined
+        ? { markDocumentationRegularized: Boolean(data.markDocumentationRegularized) }
+        : {}),
+      ...(cleanResubmitId ? { resubmittedFromRequestId: cleanResubmitId } : {}),
+      ...(hasCleanedChanges && cleanedChanges ? { proposedChanges: cleanedChanges } : {}),
       status: 'pendente',
       assignedRole,
       history: [
@@ -9599,7 +9762,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           status: 'pendente',
           updatedBy: linkedMember.fullName,
           updatedAt: now,
-          note: 'Pedido submetido pelo membro no Portal do Membro.',
+          note: cleanResubmitId
+            ? `Pedido corrigido e reenviado em substituição de ${cleanResubmitId}.`
+            : 'Pedido submetido pelo membro no Portal do Membro.',
         },
       ],
       createdAt: now,
@@ -9615,18 +9780,30 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       { saveLocal: true, pushCloud: true }
     );
 
+    const notifTitle = cleanResubmitId
+      ? 'Pedido Cadastral Corrigido e Reenviado'
+      : data.requestSubtype === 'regularizacao_documental'
+      ? 'Documento de Regularização Enviado'
+      : data.requestSubtype === 'renovacao_bi'
+      ? 'Atualização de B.I. Submetida'
+      : 'Novo Pedido de Atualização Cadastral';
+
     addNotification({
-      title: 'Novo Pedido de Atualização Cadastral',
-      message: `${linkedMember.fullName} enviou um pedido (${subject}) para análise da Secretaria.`,
+      title: notifTitle,
+      message: `${linkedMember.fullName} enviou (${subject}) para análise da Secretaria.`,
       category: data.category === 'tesouraria' ? 'financial' : 'request',
       targetModule: data.category === 'tesouraria' ? 'treasury' : 'members',
-      priority: 'normal',
+      priority: data.requestSubtype === 'regularizacao_documental' ? 'alta' : 'normal',
     });
 
     logAction(
       'member_portal',
-      'PEDIDO_ATUALIZACAO_CADASTRAL',
-      `Pedido ${reqId} submetido por ${linkedMember.fullName}: ${subject}`,
+      cleanResubmitId
+        ? 'REENVIO_PEDIDO_CADASTRAL'
+        : data.requestSubtype === 'regularizacao_documental'
+        ? 'ENVIO_REGULARIZACAO_DOCUMENTAL'
+        : 'PEDIDO_ATUALIZACAO_CADASTRAL',
+      `Pedido ${reqId} submetido por ${linkedMember.fullName}: ${subject}${cleanResubmitId ? ` (reenvio de ${cleanResubmitId})` : ''}`,
       reqId,
       linkedMember.fullName
     );
@@ -9638,7 +9815,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     requestId: string,
     status: MemberPortalRequest['status'],
     responseNotes: string,
-    options?: { applyChanges?: boolean }
+    options?: { applyChanges?: boolean; markDocumentationRegularized?: boolean }
   ) => {
     const curState = stateRef.current;
     const req = (curState.requests || []).find((r) => r.id === requestId);
@@ -9669,7 +9846,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const shouldApplyChanges =
       Boolean(options?.applyChanges) &&
       (status === 'aprovado' || status === 'concluido') &&
-      Boolean(req.proposedChanges && Object.keys(req.proposedChanges).length > 0);
+      hasApplicablePortalRequestChanges(req);
+    const shouldRegularizeDocs =
+      Boolean(options?.markDocumentationRegularized) &&
+      (status === 'aprovado' || status === 'concluido');
 
     if (currentUser.role === 'vice_secretario') {
       const authReq = buildViceRequestReviewAuthorization({
@@ -9678,6 +9858,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         proposedStatus: status,
         responseNotes: cleanNotes,
         applyChanges: shouldApplyChanges,
+        markDocumentationRegularized: shouldRegularizeDocs,
         existing: curState.viceSecretaryAuthorizations || [],
         nowISO: now,
       });
@@ -9734,6 +9915,40 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     commitState(
       (prev) => {
+        let nextMembers = prev.members;
+        let nextUsers = prev.users;
+        let appliedSummary: string[] = [];
+
+        if (shouldApplyChanges || shouldRegularizeDocs) {
+          const previousMember = prev.members.find((m) => m.id === req.memberId);
+          nextMembers = prev.members.map((m) => {
+            if (m.id !== req.memberId) return m;
+            const res = applyPortalRequestToMember({
+              member: m,
+              request: req,
+              applyChanges: shouldApplyChanges,
+              markDocumentationRegularized: shouldRegularizeDocs,
+              reviewer: {
+                id: currentUser.id,
+                name: currentUser.name,
+                role: currentUser.role,
+              },
+              nowISO: now,
+            });
+            appliedSummary = res.appliedChanges;
+            return res.updatedMember;
+          });
+          const updatedMember = nextMembers.find((m) => m.id === req.memberId);
+          if (updatedMember) {
+            nextUsers = syncMemberChangesToUsers(updatedMember, prev.users, previousMember);
+          }
+        }
+
+        const historyNote =
+          appliedSummary.length > 0
+            ? `${cleanNotes ? `${cleanNotes} · ` : ''}Aplicado na ficha: ${appliedSummary.join(', ')}.`
+            : cleanNotes || undefined;
+
         const nextRequests = (prev.requests || []).map((item) =>
           item.id === requestId
             ? {
@@ -9741,56 +9956,20 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 status,
                 assignedUserId: currentUser.id,
                 assignedUserName: currentUser.name,
-                responseNotes: cleanNotes || item.responseNotes,
+                ...(cleanNotes ? { responseNotes: cleanNotes } : {}),
                 history: [
                   ...(item.history || []),
                   {
                     status,
                     updatedBy: currentUser.name,
                     updatedAt: now,
-                    note: shouldApplyChanges
-                      ? `${cleanNotes || 'Dados aplicados à ficha.'} (Ficha do membro atualizada)`
-                      : cleanNotes || undefined,
+                    ...(historyNote ? { note: historyNote } : {}),
                   },
                 ],
                 updatedAt: now,
               }
             : item
         );
-
-        let nextMembers = prev.members;
-        let nextUsers = prev.users;
-
-        if (shouldApplyChanges && req.proposedChanges) {
-          const changes = req.proposedChanges;
-          nextMembers = prev.members.map((m) => {
-            if (m.id !== req.memberId) return m;
-            return {
-              ...m,
-              phone: changes.phone || m.phone,
-              address: changes.address || m.address,
-              email: changes.email !== undefined ? changes.email : m.email,
-              guardianName: changes.guardianName !== undefined ? changes.guardianName : m.guardianName,
-              guardianPhone: changes.guardianPhone !== undefined ? changes.guardianPhone : m.guardianPhone,
-              identityCardNumber: changes.identityCardNumber || m.identityCardNumber,
-              identityCardExpiryDate:
-                changes.identityCardExpiryDate !== undefined
-                  ? changes.identityCardExpiryDate
-                  : m.identityCardExpiryDate,
-              emergencyContact: {
-                ...m.emergencyContact,
-                name: changes.emergencyContactName || m.emergencyContact?.name || '',
-                phone: changes.emergencyContactPhone || m.emergencyContact?.phone || '',
-              },
-              updatedAt: now,
-            };
-          });
-          const previousMember = prev.members.find((m) => m.id === req.memberId);
-          const updatedMember = nextMembers.find((m) => m.id === req.memberId);
-          if (updatedMember) {
-            nextUsers = syncMemberChangesToUsers(updatedMember, prev.users, previousMember);
-          }
-        }
 
         return {
           ...prev,
@@ -9828,14 +10007,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         recipientUserId: linkedUser.id,
         targetMemberId: req.memberId,
         isConfidential: true,
-        priority: 'normal',
+        priority: status === 'rejeitado' ? 'alta' : 'normal',
       });
     }
 
     logAction(
       'members',
       'RESPOSTA_PEDIDO_CADASTRAL',
-      `Pedido ${req.id} (${req.memberName}) marcado como ${status}${shouldApplyChanges ? ' com aplicação automática na ficha' : ''}`,
+      `Pedido ${req.id} (${req.memberName}) marcado como ${status}${shouldApplyChanges ? ' com aplicação automática na ficha' : ''}${shouldRegularizeDocs ? ' e documentação marcada como Regularizado' : ''}`,
       req.id,
       req.memberName
     );
@@ -9853,9 +10032,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     attachmentFileName: string;
     attachmentBase64?: string;
     accountId?: string;
+    resubmittedFromProofId?: string;
+    notes?: string;
   }) => {
     if (!can('member_portal', 'VIEW')) {
       return { success: false, error: 'Sem permissão para submeter comprovativos pelo Portal do Membro.' };
+    }
+    if (!Number.isFinite(data.amountInCents) || data.amountInCents <= 0) {
+      return { success: false, error: 'Indique um valor pago válido superior a 0 Kz.' };
     }
     const liveState = stateRef.current;
     const linkedMember = getStrictLinkedMember(currentUser, liveState.members);
@@ -9871,6 +10055,11 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 8);
     const now = getNowISOString();
+    const cleanRef =
+      String(data.referenceCode || '').trim() ||
+      `POR-${nextId.slice(4)}`;
+    const cleanResubmittedFrom = String(data.resubmittedFromProofId || '').trim();
+    const cleanNotes = String(data.notes || '').trim();
 
     const newProof: PaymentProofReport = {
       id: nextId,
@@ -9878,12 +10067,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       memberName,
       feeDefinitionId: data.feeDefinitionId,
       feeTitle: data.feeTitle,
-      amountInCents: data.amountInCents,
+      amountInCents: Math.round(data.amountInCents),
       paymentMethod: data.paymentMethod,
-      referenceCode: data.referenceCode,
+      referenceCode: cleanRef,
       paymentDate: data.paymentDate,
       attachmentFileName: data.attachmentFileName,
-      attachmentBase64: data.attachmentBase64,
+      ...(data.attachmentBase64 ? { attachmentBase64: data.attachmentBase64 } : {}),
       expiresAt: expiresAt.toISOString(),
       accountId: selectedAccount
         ? selectedAccount.id
@@ -9891,6 +10080,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       accountName: selectedAccount ? selectedAccount.name : (liveState.accounts[0]?.name || 'Conta Geral'),
       isVerifiedByTreasurer: false,
       status: 'submetido',
+      ...(cleanResubmittedFrom ? { resubmittedFromProofId: cleanResubmittedFrom } : {}),
+      ...(cleanNotes ? { notes: cleanNotes } : {}),
       createdAt: now,
     };
 
@@ -9904,8 +10095,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     addNotification({
-      title: 'Comprovativo de Pagamento Enviado',
-      message: `${memberName} enviou comprovativo de ${data.feeTitle} (${formatKz(data.amountInCents)}). Ref: ${data.referenceCode}`,
+      title: cleanResubmittedFrom
+        ? 'Comprovativo Corrigido Reenviado'
+        : 'Comprovativo de Pagamento Enviado',
+      message: `${memberName} ${cleanResubmittedFrom ? 'reenviou comprovativo corrigido de' : 'enviou comprovativo de'} ${data.feeTitle} (${formatKz(data.amountInCents)}). Ref: ${cleanRef}`,
       category: 'financial',
       targetModule: 'treasury',
       recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
@@ -9913,7 +10106,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       priority: 'alta',
     });
 
-    logAction('member_portal', 'SUBMISSAO_COMPROVATIVO', `Comprovativo enviado por ${memberName} (Ref: ${data.referenceCode}) para conta ${selectedAccount?.name || 'Geral'}`, nextId);
+    logAction(
+      'member_portal',
+      cleanResubmittedFrom ? 'REENVIO_COMPROVATIVO' : 'SUBMISSAO_COMPROVATIVO',
+      `Comprovativo ${cleanResubmittedFrom ? 'reenviado' : 'enviado'} por ${memberName} (Ref: ${cleanRef}) para conta ${selectedAccount?.name || 'Geral'}`,
+      nextId
+    );
     return { success: true };
   };
 
@@ -12174,7 +12372,36 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const applyChanges =
         Boolean(authReq.payload.applyChanges) &&
         (finalStatus === 'aprovado' || finalStatus === 'concluido') &&
-        Boolean(targetReq.proposedChanges && Object.keys(targetReq.proposedChanges).length > 0);
+        hasApplicablePortalRequestChanges(targetReq);
+      const regularizeDocs =
+        Boolean(authReq.payload.markDocumentationRegularized) &&
+        (finalStatus === 'aprovado' || finalStatus === 'concluido');
+
+      let appliedSummary: string[] = [];
+      if (applyChanges || regularizeDocs) {
+        const previousMember = updatedMembers.find((m) => m.id === targetReq.memberId);
+        updatedMembers = updatedMembers.map((m) => {
+          if (m.id !== targetReq.memberId) return m;
+          const res = applyPortalRequestToMember({
+            member: m,
+            request: targetReq,
+            applyChanges,
+            markDocumentationRegularized: regularizeDocs,
+            reviewer: {
+              id: authReq.requestedByUserId,
+              name: `${authReq.requestedByName} (Autorizado por ${currentUser.name})`,
+              role: currentUser.role,
+            },
+            nowISO: now,
+          });
+          appliedSummary = res.appliedChanges;
+          return res.updatedMember;
+        });
+        const updatedMember = updatedMembers.find((m) => m.id === targetReq.memberId);
+        if (updatedMember) {
+          updatedUsers = syncMemberChangesToUsers(updatedMember, updatedUsers, previousMember);
+        }
+      }
 
       updatedRequests = updatedRequests.map((item) =>
         item.id === reqId
@@ -12183,53 +12410,23 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
               status: finalStatus,
               assignedUserId: authReq.requestedByUserId,
               assignedUserName: authReq.requestedByName,
-              responseNotes: finalNotes || item.responseNotes,
+              ...(finalNotes ? { responseNotes: finalNotes } : {}),
               history: [
                 ...(item.history || []),
                 {
                   status: finalStatus,
                   updatedBy: `${authReq.requestedByName} (Autorizado por ${currentUser.name})`,
                   updatedAt: now,
-                  note: applyChanges
-                    ? `${finalNotes || 'Dados aplicados à ficha.'} (Ficha atualizada após autorização do Secretário)`
-                    : finalNotes || 'Decisão autorizada pelo Secretário.',
+                  note:
+                    appliedSummary.length > 0
+                      ? `${finalNotes ? `${finalNotes} · ` : ''}Aplicado na ficha: ${appliedSummary.join(', ')} (Autorizado pelo Secretário)`
+                      : finalNotes || 'Decisão autorizada pelo Secretário.',
                 },
               ],
               updatedAt: now,
             }
           : item
       );
-
-      if (applyChanges && targetReq.proposedChanges) {
-        const changes = targetReq.proposedChanges;
-        const previousMember = updatedMembers.find((m) => m.id === targetReq.memberId);
-        updatedMembers = updatedMembers.map((m) => {
-          if (m.id !== targetReq.memberId) return m;
-          return {
-            ...m,
-            phone: changes.phone || m.phone,
-            address: changes.address || m.address,
-            email: changes.email !== undefined ? changes.email : m.email,
-            guardianName: changes.guardianName !== undefined ? changes.guardianName : m.guardianName,
-            guardianPhone: changes.guardianPhone !== undefined ? changes.guardianPhone : m.guardianPhone,
-            identityCardNumber: changes.identityCardNumber || m.identityCardNumber,
-            identityCardExpiryDate:
-              changes.identityCardExpiryDate !== undefined
-                ? changes.identityCardExpiryDate
-                : m.identityCardExpiryDate,
-            emergencyContact: {
-              ...m.emergencyContact,
-              name: changes.emergencyContactName || m.emergencyContact?.name || '',
-              phone: changes.emergencyContactPhone || m.emergencyContact?.phone || '',
-            },
-            updatedAt: now,
-          };
-        });
-        const updatedMember = updatedMembers.find((m) => m.id === targetReq.memberId);
-        if (updatedMember) {
-          updatedUsers = syncMemberChangesToUsers(updatedMember, updatedUsers, previousMember);
-        }
-      }
 
       memberToNotifyForRequest = {
         memberId: targetReq.memberId,

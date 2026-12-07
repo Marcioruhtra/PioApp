@@ -6,6 +6,7 @@ import {
   findPotentialDuplicateMember,
   cleanSystemStorageSpace,
   resetToCleanAdminOnlyState,
+  resetToDemoData,
   openNewFiscalYear,
   ClubDatabaseState,
 } from '../src/services/storageService';
@@ -193,7 +194,16 @@ import {
   isFiscalPeriodLocked,
   isDateInLockedFiscalPeriod,
   buildAccountLedger,
+  getUnresolvedRejectedProofs,
+  buildQuickProofItemsForMember,
+  findMatchingReceiptForProof,
 } from '../src/services/quotaService';
+import { buildRolePendingActions } from '../src/services/dashboardPendingService';
+import {
+  applyPortalRequestToMember,
+  getReplacedPortalRequestIds,
+  getUnresolvedRejectedPortalRequests,
+} from '../src/services/memberRequestService';
 import {
   cleanOperatorDisplayName,
   resolveDocumentOperatorSigner,
@@ -243,6 +253,7 @@ import {
   MemberTrainingProgress,
   ClubSettings,
   Message,
+  MemberPortalRequest,
 } from '../src/types';
 import {
   isDirectionChatMonitor,
@@ -8141,6 +8152,541 @@ function runTests() {
       eligSoon.canQuickReconfirm === true &&
       eligSoon.isBiExpiringSoon === true,
     "Reconfirmação em 1 Clique bloqueia B.I. caducado ou campos em falta e permite com aviso preventivo quando B.I. está a expirar em breve"
+  );
+
+  // =========================================================================
+  // TESTE 88: PAINEL INICIAL ORIENTADO POR CARGO ("AÇÕES PENDENTES")
+  // =========================================================================
+  console.log("\n=== TESTE 88: PAINEL INICIAL ORIENTADO POR CARGO ===");
+
+  const baseCleanDash = createCleanCloudShellState();
+  const cleanDashState: ClubDatabaseState = {
+    ...baseCleanDash,
+    members: [
+      quickBaseMember,
+      {
+        ...quickBaseMember,
+        id: 'CDA-MEM-UNASSIGNED',
+        manualNumber: 'EBX-88002',
+        fullName: 'Daniela Sem Equipa',
+        identityCardNumber: '008800222LA041',
+        status: 'ativo',
+        unitOrTeam: '',
+      },
+    ],
+    enrollmentRequests: [
+      {
+        id: 'ENR-88-1',
+        protocolNumber: 'INS-2026-0088',
+        manualNumber: 'EBX-88099',
+        fullName: 'Candidato 88',
+        birthDate: '2007-04-10',
+        gender: 'M',
+        identityCardNumber: '008800333LA041',
+        identityCardExpiryDate: '2030-01-01',
+        phone: '923880001',
+        email: 'cand88@clube.ao',
+        address: 'Luanda',
+        category: 'embaixador',
+        emergencyContact: { name: 'Pai', relationship: 'Pai', phone: '923880002' },
+        status: 'pendente',
+        submittedAt: '2026-12-01T10:00:00Z',
+      },
+    ],
+    requests: [
+      {
+        id: 'REQ-88-UPD',
+        memberId: quickBaseMember.id,
+        memberName: quickBaseMember.fullName,
+        category: 'atualizacao_dados',
+        subject: 'Atualização de Telefone',
+        details: 'Novo número',
+        status: 'pendente',
+        assignedRole: 'secretario',
+        history: [{ status: 'pendente', updatedBy: quickBaseMember.fullName, updatedAt: '2026-12-02T10:00:00Z' }],
+        createdAt: '2026-12-02T10:00:00Z',
+        updatedAt: '2026-12-02T10:00:00Z',
+      },
+    ],
+    deletionRequests: [
+      {
+        id: 'DEL-88-1',
+        targetId: 'CDA-MEM-UNASSIGNED',
+        targetType: 'member',
+        targetMemberName: 'Daniela Sem Equipa',
+        operationType: 'arquivamento',
+        reason: 'Transferência',
+        requestedByUserId: 'USR-SEC',
+        requestedByName: 'Secretário',
+        requestedAt: '2026-12-02T11:00:00Z',
+        status: 'pendente',
+        createdAt: '2026-12-02T11:00:00Z',
+      },
+    ],
+    paymentProofs: [
+      {
+        id: 'PRF-88-SUB',
+        memberId: quickBaseMember.id,
+        memberName: quickBaseMember.fullName,
+        feeDefinitionId: DEFAULT_QUOTA_FEE_ID,
+        feeTitle: 'Quota Semanal',
+        amountInCents: 250000,
+        paymentMethod: 'transferencia_bancaria',
+        paymentDate: '2026-12-03',
+        referenceCode: 'POR-8801',
+        attachmentFileName: 'comp.pdf',
+        isVerifiedByTreasurer: false,
+        status: 'submetido',
+        createdAt: '2026-12-03T09:00:00Z',
+      },
+    ],
+    expenses: [
+      {
+        id: 'EXP-88-1',
+        title: 'Material Desportivo',
+        category: 'material',
+        description: 'Compra de bolas',
+        amountInCents: 1500000,
+        requestedByUserId: 'USR-TES',
+        requestedByName: 'Tesoureiro',
+        status: 'solicitado',
+        createdAt: '2026-12-02T14:00:00Z',
+      },
+    ],
+    chaplaincyRequests: [
+      {
+        id: 'CHP-88-1',
+        memberId: quickBaseMember.id,
+        memberName: quickBaseMember.fullName,
+        category: 'pedido_oracao',
+        subject: 'Família',
+        message: 'Pedido de oração',
+        confidential: true,
+        status: 'pendente',
+        createdAt: '2026-12-03T08:00:00Z',
+      },
+    ],
+    viceSecretaryAuthorizations: [
+      {
+        id: 'VSA-88-1',
+        operationType: 'registo_membro',
+        title: 'Registo pendente',
+        description: 'Aguarda validação',
+        requestedByUserId: 'USR-VSEC',
+        requestedByName: 'Vice-Secretário',
+        requestedByRole: 'vice_secretario',
+        requestedAt: '2026-12-03T10:00:00Z',
+        status: 'pendente',
+        payload: {},
+      },
+    ],
+    settings: {
+      ...baseCleanDash.settings,
+      viceTreasurerConfig: {
+        allowAnalyzeReportedReceipts: false,
+        allowRegularizeQuotas: true,
+        updatedAt: '2026-12-01T00:00:00Z',
+      },
+    },
+  };
+
+  const makeActor = (role: UserAccount['role'], linkedMemberId?: string): UserAccount => ({
+    id: `USR-${role}`,
+    email: `${role}@clube.ao`,
+    name: role.toUpperCase(),
+    role,
+    active: true,
+    linkedMemberId,
+    createdAt: '2026-01-01T00:00:00Z',
+  });
+
+  const dirPending = buildRolePendingActions({ state: cleanDashState, currentUser: makeActor('diretor') });
+  const secPending = buildRolePendingActions({ state: cleanDashState, currentUser: makeActor('secretario') });
+  const vSecPending = buildRolePendingActions({ state: cleanDashState, currentUser: makeActor('vice_secretario') });
+  const treasPending = buildRolePendingActions({ state: cleanDashState, currentUser: makeActor('tesoureiro') });
+  const vTreasPending = buildRolePendingActions({ state: cleanDashState, currentUser: makeActor('vice_tesoureiro') });
+  const assocPending = buildRolePendingActions({ state: cleanDashState, currentUser: makeActor('diretor_associado') });
+  const chapPending = buildRolePendingActions({ state: cleanDashState, currentUser: makeActor('capelao') });
+
+  assert(
+    dirPending.some((i) => i.targetModule === 'members' && i.targetTab === 'authorizations') &&
+      dirPending.some((i) => i.targetModule === 'treasury' && i.targetTab === 'expenses') &&
+      secPending.some((i) => i.targetModule === 'members' && i.targetTab === 'enrollments') &&
+      secPending.some((i) => i.targetModule === 'members' && i.targetTab === 'authorizations') &&
+      vSecPending.some((i) => i.targetModule === 'members' && i.targetTab === 'updates') &&
+      vSecPending.every((i) => i.targetTab !== 'enrollments' && i.targetTab !== 'authorizations'),
+    "Painel de Ações Pendentes respeita competências e restrições de Diretor, Secretário e Vice-Secretário (sem acesso a Inscrições/Autorizações)"
+  );
+
+  assert(
+    treasPending.some((i) => i.targetModule === 'treasury' && i.targetTab === 'proofs') &&
+      vTreasPending.every((i) => i.targetTab !== 'proofs') &&
+      assocPending.some((i) => i.targetModule === 'associate_director' && i.targetTab === 'equipas') &&
+      chapPending.some((i) => i.targetModule === 'chaplaincy' && i.targetTab === 'gestao'),
+    "Painel de Ações Pendentes respeita delegação do Vice-Tesoureiro e redireciona corretamente Tesoureiro, Diretor-Associado e Capelão"
+  );
+
+  // =========================================================================
+  // TESTE 89: LIGAÇÃO DIRETA PORTAL DO MEMBRO <-> TESOURARIA
+  // =========================================================================
+  console.log("\n=== TESTE 89: PORTAL DO MEMBRO <-> TESOURARIA ===");
+
+  const feeQuota89: FeeDefinition = {
+    id: DEFAULT_QUOTA_FEE_ID,
+    title: 'Quota de Membro',
+    category: 'quota_diaria',
+    periodicity: 'diaria',
+    amountInCents: 25000, // 250 Kz
+    active: true,
+    year: 2026,
+  };
+  const feeUniform89: FeeDefinition = {
+    id: 'FEE-UNIF-89',
+    title: 'Lenço Oficial',
+    category: 'outro',
+    periodicity: 'unica',
+    amountInCents: 150000, // 1.500 Kz
+    active: true,
+    year: 2026,
+  };
+
+  const quotaSummary89 = calculateMemberQuotaSummary(
+    { ...quickBaseMember, status: 'ativo', joinedDate: '2026-11-01' },
+    {
+      activeQuotaFeeId: feeQuota89.id,
+      amountInCents: 25000,
+      frequency: 'domingo',
+      cycleStartDate: '2026-11-01',
+      respectMemberJoinDate: true,
+    },
+    [feeQuota89, feeUniform89],
+    [],
+    '2026-12-06',
+    []
+  );
+
+  const quickOptions89 = buildQuickProofItemsForMember({
+    memberQuotaSummary: quotaSummary89,
+    selectableFees: [feeQuota89, feeUniform89],
+    defaultQuotaFeeId: feeQuota89.id,
+  });
+
+  assert(
+    quickOptions89[0]?.kind === 'quota_balance' &&
+      quickOptions89[0].amountInCents === quotaSummary89.balanceDueInCents &&
+      quickOptions89.some((o) => o.kind === 'quota_single' && o.amountInCents === 25000) &&
+      quickOptions89.some((o) => o.kind === 'fee_item' && o.feeDefinitionId === 'FEE-UNIF-89' && o.amountInCents === 150000),
+    "Atalhos inteligentes do Portal preenchem saldo total em dívida de quotas, quota unitária e taxas ativas"
+  );
+
+  const rejectedProof1: PaymentProofReport = {
+    id: 'PRF-89-REJ1',
+    memberId: quickBaseMember.id,
+    memberName: quickBaseMember.fullName,
+    feeDefinitionId: feeQuota89.id,
+    feeTitle: feeQuota89.title,
+    amountInCents: 50000,
+    paymentMethod: 'transferencia_bancaria',
+    paymentDate: '2026-11-29',
+    referenceCode: 'TRF-89-A',
+    attachmentFileName: 'talao1.jpg',
+    isVerifiedByTreasurer: false,
+    status: 'rejeitado',
+    rejectionReason: 'Imagem ilegível sem data visível',
+    verifiedAt: '2026-11-30T10:00:00Z',
+    createdAt: '2026-11-29T10:00:00Z',
+  };
+  const rejectedProof2: PaymentProofReport = {
+    ...rejectedProof1,
+    id: 'PRF-89-REJ2',
+    referenceCode: 'TRF-89-B',
+    rejectionReason: 'Valor divergente do extrato',
+    verifiedAt: '2026-12-02T10:00:00Z',
+    createdAt: '2026-12-01T10:00:00Z',
+  };
+  const resubmittedProof1: PaymentProofReport = {
+    id: 'PRF-89-RESUB',
+    memberId: quickBaseMember.id,
+    memberName: quickBaseMember.fullName,
+    feeDefinitionId: feeQuota89.id,
+    feeTitle: feeQuota89.title,
+    amountInCents: 50000,
+    paymentMethod: 'transferencia_bancaria',
+    paymentDate: '2026-12-03',
+    referenceCode: 'TRF-89-A2',
+    attachmentFileName: 'talao_nitido.jpg',
+    isVerifiedByTreasurer: true,
+    resubmittedFromProofId: 'PRF-89-REJ1',
+    notes: 'Reenviado com foto nítida',
+    status: 'confirmado',
+    verifiedAt: '2026-12-04T11:00:00Z',
+    createdAt: '2026-12-03T11:00:00Z',
+  };
+
+  const unresolved89 = getUnresolvedRejectedProofs(
+    [rejectedProof1, rejectedProof2, resubmittedProof1],
+    quickBaseMember.id
+  );
+
+  const matchingReceipt89 = findMatchingReceiptForProof(resubmittedProof1, [
+    {
+      id: 'REC-89-1',
+      receiptNumber: 'REC-2026-0089',
+      memberId: quickBaseMember.id,
+      memberName: quickBaseMember.fullName,
+      feeDefinitionId: feeQuota89.id,
+      feeTitle: feeQuota89.title,
+      periodLabel: 'Dezembro 2026',
+      amountPaidInCents: 50000,
+      paymentMethod: 'transferencia_bancaria',
+      paidAt: '2026-12-04T11:00:00Z',
+      treasurerUserId: 'USR-TES',
+      treasurerName: 'Tesoureiro',
+      status: 'confirmado',
+      referenceOrProof: 'TRF-89-A2',
+    },
+  ]);
+
+  assert(
+    unresolved89.length === 1 &&
+      unresolved89[0].id === 'PRF-89-REJ2' &&
+      matchingReceipt89?.receiptNumber === 'REC-2026-0089',
+    "Rejeições já reenviadas deixam de ser pendentes, mantendo apenas as não resolvidas e ligando o comprovativo confirmado ao recibo oficial"
+  );
+
+  // =========================================================================
+  // TESTE 90: LIGAÇÃO DIRETA PORTAL DO MEMBRO <-> SECRETARIA
+  // =========================================================================
+  console.log("\n=== TESTE 90: PORTAL DO MEMBRO <-> SECRETARIA ===");
+
+  const memberWithDocAndBiGap: Member = {
+    ...quickBaseMember,
+    id: 'CDA-MEM-DOC90',
+    status: 'ativo',
+    identityCardExpiryDate: '2026-01-15',
+    documentationStatus: 'falta_documento',
+    missingDocumentsNote: 'Falta cópia atualizada do B.I. e foto tipo passe',
+  };
+
+  const biRequest90: MemberPortalRequest = {
+    id: 'REQ-90-BI',
+    memberId: memberWithDocAndBiGap.id,
+    memberName: memberWithDocAndBiGap.fullName,
+    category: 'atualizacao_dados',
+    requestSubtype: 'renovacao_bi',
+    subject: 'Renovação / Atualização de B.I.',
+    details: 'Envio novo B.I. renovado.',
+    attachmentFileName: 'bi_renovado.pdf',
+    attachmentBase64: 'data:application/pdf;base64,JVBERi0xLjQ=',
+    attachmentTargetType: 'bi',
+    markDocumentationRegularized: true,
+    proposedChanges: {
+      identityCardNumber: '009999888LA041',
+      identityCardExpiryDate: '2031-12-01',
+    },
+    status: 'pendente',
+    assignedRole: 'secretario',
+    history: [],
+    createdAt: '2026-12-05T10:00:00Z',
+    updatedAt: '2026-12-05T10:00:00Z',
+  };
+
+  const appliedBi90 = applyPortalRequestToMember({
+    member: memberWithDocAndBiGap,
+    request: biRequest90,
+    applyChanges: true,
+    markDocumentationRegularized: true,
+    reviewer: { id: 'USR-SEC', name: 'Secretário Oficial', role: 'secretario' },
+    nowISO: '2026-12-06T12:00:00Z',
+  });
+
+  assert(
+    appliedBi90.updatedMember.identityCardNumber === '009999888LA041' &&
+      appliedBi90.updatedMember.identityCardExpiryDate === '2031-12-01' &&
+      appliedBi90.updatedMember.biDocumentBase64 === 'data:application/pdf;base64,JVBERi0xLjQ=' &&
+      appliedBi90.updatedMember.biDocumentFileName === 'bi_renovado.pdf' &&
+      appliedBi90.updatedMember.documentationStatus === 'regularizado' &&
+      !('missingDocumentsNote' in appliedBi90.updatedMember),
+    "Aprovação na Secretaria aplica dados do B.I., grava cópia digital do B.I. na ficha e regulariza pendência documental sem campos undefined"
+  );
+
+  const photoAndExtraMember = applyPortalRequestToMember({
+    member: appliedBi90.updatedMember,
+    request: {
+      ...biRequest90,
+      id: 'REQ-90-FOTO',
+      requestSubtype: 'atualizacao_cadastral',
+      attachmentTargetType: 'foto',
+      attachmentFileName: 'foto_cartao.png',
+      attachmentBase64: 'data:image/png;base64,iVBORw0KGgo=',
+      markDocumentationRegularized: false,
+      proposedChanges: undefined,
+    },
+    applyChanges: true,
+    markDocumentationRegularized: false,
+    reviewer: { id: 'USR-SEC', name: 'Secretário Oficial', role: 'secretario' },
+    nowISO: '2026-12-06T12:10:00Z',
+  }).updatedMember;
+
+  const extraDocMember = applyPortalRequestToMember({
+    member: photoAndExtraMember,
+    request: {
+      ...biRequest90,
+      id: 'REQ-90-EXTRA',
+      requestSubtype: 'regularizacao_documental',
+      attachmentTargetType: 'outro_documento',
+      attachmentDocumentTitle: 'Autorização Parental',
+      attachmentFileName: 'autorizacao.pdf',
+      attachmentBase64: 'data:application/pdf;base64,JVBERi0xLjQ=',
+      markDocumentationRegularized: false,
+      proposedChanges: undefined,
+    },
+    applyChanges: true,
+    markDocumentationRegularized: false,
+    reviewer: { id: 'USR-SEC', name: 'Secretário Oficial', role: 'secretario' },
+    nowISO: '2026-12-06T12:20:00Z',
+  }).updatedMember;
+
+  assert(
+    photoAndExtraMember.photoUrl === 'data:image/png;base64,iVBORw0KGgo=' &&
+      photoAndExtraMember.photoDocumentFileName === 'foto_cartao.png' &&
+      extraDocMember.attachedDocuments?.some(
+        (d) => d.id === 'DOC-REQ-90-EXTRA' && d.title === 'Autorização Parental'
+      ) === true,
+    "Anexo direcionado atualiza fotografia oficial/Cartão Digital ou adiciona documento nomeado aos anexos da ficha"
+  );
+
+  const rejectedPortalReq1: MemberPortalRequest = {
+    ...biRequest90,
+    id: 'REQ-90-REJ1',
+    status: 'rejeitado',
+    responseNotes: 'Foto do B.I. cortada',
+    createdAt: '2026-12-01T10:00:00Z',
+    updatedAt: '2026-12-02T10:00:00Z',
+  };
+  const rejectedPortalReq2: MemberPortalRequest = {
+    ...biRequest90,
+    id: 'REQ-90-REJ2',
+    status: 'rejeitado',
+    responseNotes: 'Data de validade ilegível',
+    createdAt: '2026-12-03T10:00:00Z',
+    updatedAt: '2026-12-04T10:00:00Z',
+  };
+  const resubmittedPortalReq1: MemberPortalRequest = {
+    ...biRequest90,
+    id: 'REQ-90-RESUB1',
+    resubmittedFromRequestId: 'REQ-90-REJ1',
+    status: 'pendente',
+    createdAt: '2026-12-05T10:00:00Z',
+    updatedAt: '2026-12-05T10:00:00Z',
+  };
+
+  const unresolvedPortalReqs90 = getUnresolvedRejectedPortalRequests(
+    [rejectedPortalReq1, rejectedPortalReq2, resubmittedPortalReq1],
+    memberWithDocAndBiGap.id
+  );
+  const replacedIds90 = getReplacedPortalRequestIds(
+    [rejectedPortalReq1, rejectedPortalReq2, resubmittedPortalReq1],
+    memberWithDocAndBiGap.id
+  );
+
+  const memberPendingState: ClubDatabaseState = {
+    ...cleanDashState,
+    members: [memberWithDocAndBiGap],
+    requests: [rejectedPortalReq1, rejectedPortalReq2, resubmittedPortalReq1],
+  };
+  const memberDashActions90 = buildRolePendingActions({
+    state: memberPendingState,
+    currentUser: makeActor('membro', memberWithDocAndBiGap.id),
+  });
+
+  assert(
+    unresolvedPortalReqs90.length === 1 &&
+      unresolvedPortalReqs90[0].id === 'REQ-90-REJ2' &&
+      replacedIds90.has('REQ-90-REJ1') &&
+      memberDashActions90.some((a) => a.id === 'member-missing-docs' && a.severity === 'urgente') &&
+      memberDashActions90.some((a) => a.id === 'member-bi-validity' && a.severity === 'urgente') &&
+      memberDashActions90.some((a) => a.id === 'member-rejected-portal-requests'),
+    "Reenvio substitui pedido rejeitado anterior e Painel de Ações Pendentes destaca Falta Documento, B.I. expirado e pedido devolvido ao membro"
+  );
+
+  // =========================================================================
+  // TESTE 91: INTEGRIDADE DE ARRAYS, DEEP-LINKS DO PORTAL E PROIBIÇÃO DE NaN%
+  // =========================================================================
+  console.log("\n=== TESTE 91: INTEGRIDADE GLOBAL, DEEP-LINKS E PREVENÇÃO DE NaN% ===");
+
+  const demoReset91 = resetToDemoData();
+  const adminReset91 = resetToCleanAdminOnlyState();
+  const nodeInit91 = loadInitialState();
+
+  assert(
+    Array.isArray(demoReset91.teamTasks) &&
+      Array.isArray(demoReset91.teamNotes) &&
+      Array.isArray(demoReset91.teamAwards) &&
+      Array.isArray(demoReset91.reconfirmationRequests) &&
+      Array.isArray(demoReset91.requests) &&
+      Array.isArray(demoReset91.viceSecretaryAuthorizations) &&
+      Array.isArray(adminReset91.teamTasks) &&
+      Array.isArray(adminReset91.teamNotes) &&
+      Array.isArray(adminReset91.teamAwards) &&
+      Array.isArray(nodeInit91.teamTasks) &&
+      Array.isArray(nodeInit91.teamNotes) &&
+      Array.isArray(nodeInit91.teamAwards) &&
+      Array.isArray(nodeInit91.reconfirmationRequests) &&
+      Array.isArray(nodeInit91.requests),
+    "Reinicializações e carga inicial garantem todos os arrays de equipas, reconfirmações e pedidos presentes"
+  );
+
+  const unreadMsg91: Message = {
+    id: 'MSG-91-UNREAD',
+    senderId: 'USR-DIR',
+    senderName: 'Diretor',
+    recipientId: memberWithDocAndBiGap.id,
+    recipientType: 'member',
+    subject: 'Convocatória de Sábado',
+    content: 'Comparecer às 08h00.',
+    requireReadConfirmation: true,
+    read: false,
+    readBy: [],
+    createdAt: '2026-12-06T09:00:00Z',
+  };
+  const portalDeepLinkState: ClubDatabaseState = {
+    ...memberPendingState,
+    messages: [unreadMsg91],
+    paymentProofs: [
+      {
+        ...rejectedProof2,
+        memberId: memberWithDocAndBiGap.id,
+        memberName: memberWithDocAndBiGap.fullName,
+      },
+    ],
+  };
+  const portalDeepActions = buildRolePendingActions({
+    state: portalDeepLinkState,
+    currentUser: makeActor('membro', memberWithDocAndBiGap.id),
+  });
+  const missingDocAction91 = portalDeepActions.find((a) => a.id === 'member-missing-docs');
+  const biAction91 = portalDeepActions.find((a) => a.id === 'member-bi-validity');
+  const rejReqAction91 = portalDeepActions.find((a) => a.id === 'member-rejected-portal-requests');
+  const rejProofAction91 = portalDeepActions.find((a) => a.id === 'member-rejected-proofs');
+  const unreadMsgAction91 = portalDeepActions.find((a) => a.id === 'member-unread-msgs');
+
+  assert(
+    missingDocAction91?.targetTab === 'geral' &&
+      biAction91?.targetTab === 'geral' &&
+      rejReqAction91?.targetTab === 'geral' &&
+      rejProofAction91?.targetTab === 'geral' &&
+      unreadMsgAction91?.targetTab === 'mensagens',
+    "Painel Pendente preenche targetTab exata ('geral' vs 'mensagens') para navegação direta no Portal do Membro"
+  );
+
+  const zeroTotalPct = computeTrainingProgressPct({
+    completedRequirements: [],
+    totalRequirements: 0,
+  });
+  assert(
+    Number.isFinite(zeroTotalPct) && !Number.isNaN(zeroTotalPct) && zeroTotalPct === 0,
+    "Cálculo de progresso formativo com 0 requisitos devolve 0% seguro e nunca NaN%"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

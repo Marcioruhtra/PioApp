@@ -5,11 +5,13 @@
  */
 
 import {
+  AttachmentQualityStatus,
   AuditLogEntry,
   DeletionRequest,
   EnrollmentDocumentDeliveryMethod,
   EnrollmentDocumentRequestMode,
   EnrollmentEditScope,
+  EnrollmentFeeReport,
   EnrollmentRequestedDocItem,
   EnrollmentScheduleConfig,
   Member,
@@ -19,12 +21,17 @@ import {
   MemberEnrollmentRequest,
   MemberReconfirmationReviewRequest,
   ModuleName,
+  PaymentMethod,
+  PaymentProofReport,
+  PaymentReceipt,
   PermissionAction,
   ReconfirmationFieldChange,
   RoleType,
+  TreasuryAccount,
   UserAccount,
 } from '../types';
 import {
+  calculateAgeYears,
   evaluateIdentityCardValidity,
   formatDateAO,
   formatDateTimeAO,
@@ -73,8 +80,40 @@ export interface MemberRegistrationFormData {
   documentDeliveryMethod?: EnrollmentDocumentDeliveryMethod | '';
   biDocumentFileName?: string;
   biDocumentBase64?: string;
+  biQualityStatus?: AttachmentQualityStatus;
+  biQualityNote?: string;
   photoDocumentFileName?: string;
   photoDocumentBase64?: string;
+  photoQualityStatus?: AttachmentQualityStatus;
+  photoQualityNote?: string;
+  candidateSignatureBase64?: string;
+  candidateSignedAt?: string;
+  guardianSignatureBase64?: string;
+  guardianSignedAt?: string;
+  acceptedClubTerms?: boolean;
+  acceptedClubTermsAt?: string;
+  enrollmentFeePaymentMode?: 'pagar_agora' | 'pagar_depois';
+  enrollmentFeeDefinitionId?: string;
+  enrollmentFeeTitle?: string;
+  enrollmentFeeAmountInCents?: number;
+  enrollmentFeePaymentMethod?: PaymentMethod;
+  enrollmentFeeReferenceCode?: string;
+  enrollmentFeePaymentDate?: string;
+  enrollmentFeeAccountId?: string;
+  enrollmentFeeAccountName?: string;
+  enrollmentFeeAttachmentFileName?: string;
+  enrollmentFeeAttachmentBase64?: string;
+  enrollmentFeeAttachmentQualityStatus?: AttachmentQualityStatus;
+  enrollmentFeeAttachmentQualityNote?: string;
+  enrollmentFeeNotes?: string;
+  enrollmentFeeLinkedProofId?: string;
+}
+
+export interface EnrollmentValidationOptions {
+  requireDigitalSignatures?: boolean;
+  requireClubTerms?: boolean;
+  enrollmentConfig?: EnrollmentScheduleConfig;
+  requireEnrollmentFeeCheck?: boolean;
 }
 
 export function generateNextMemberId(members: Member[]): string {
@@ -116,7 +155,8 @@ export function generateNextEnrollmentProtocol(
  */
 export function validateRegistrationFields(
   data: MemberRegistrationFormData,
-  mode: 'secretary' | 'self_enrollment' = 'self_enrollment'
+  mode: 'secretary' | 'self_enrollment' = 'self_enrollment',
+  options?: EnrollmentValidationOptions
 ): { valid: boolean; error?: string; resolvedManualNumber?: string } {
   const cleanName = (data.fullName || '').trim();
   const cleanBI = (data.identityCardNumber || '').trim().toUpperCase();
@@ -223,6 +263,135 @@ export function validateRegistrationFields(
           error: 'Anexe o ficheiro do Bilhete de Identidade (ou um PDF/documento único contendo o B.I. e a Fotografia).',
         };
       }
+      if (data.biQualityStatus === 'rejeitado') {
+        return {
+          valid: false,
+          error:
+            data.biQualityNote ||
+            'O ficheiro do B.I. foi reprovado na validação prévia de qualidade. Substitua por um ficheiro legível.',
+        };
+      }
+      if (hasPhotoDoc && data.photoQualityStatus === 'rejeitado') {
+        return {
+          valid: false,
+          error:
+            data.photoQualityNote ||
+            'A fotografia anexada foi reprovada na validação prévia de qualidade. Substitua por uma foto mais nítida.',
+        };
+      }
+    }
+
+    if (options?.requireDigitalSignatures) {
+      const ageYears = calculateAgeYears(cleanBirth);
+      const isMinor = ageYears !== null && ageYears < 18;
+      const requiresGuardianSignature = isMinor || cleanGuardianName.length > 0;
+
+      if (isMinor && (!cleanGuardianName || !cleanGuardianPhone)) {
+        return {
+          valid: false,
+          error:
+            'Para candidatos menores de 18 anos, o Nome e Telefone do Encarregado de Educação são obrigatórios.',
+        };
+      }
+
+      if (options.requireClubTerms !== false && !data.acceptedClubTerms && !data.acceptedClubTermsAt) {
+        return {
+          valid: false,
+          error:
+            'Confirme que leu e aceita o compromisso e as normas do clube antes de enviar a inscrição.',
+        };
+      }
+
+      const hasCandidateSig = (data.candidateSignatureBase64 || '').trim().startsWith('data:image/');
+      if (!hasCandidateSig) {
+        return {
+          valid: false,
+          error: 'A Assinatura Digital do Candidato no ecrã é obrigatória.',
+        };
+      }
+
+      const hasGuardianSig = (data.guardianSignatureBase64 || '').trim().startsWith('data:image/');
+      if (requiresGuardianSignature && !hasGuardianSig) {
+        return {
+          valid: false,
+          error: isMinor
+            ? 'Como o candidato é menor de 18 anos, a Assinatura Digital do Encarregado de Educação no ecrã é obrigatória.'
+            : 'Como informou um Encarregado de Educação, a Assinatura Digital do Encarregado no ecrã é obrigatória.',
+        };
+      }
+    }
+
+    const feeCfg = options?.enrollmentConfig;
+    if (feeCfg?.enrollmentFeeEnabled && options?.requireEnrollmentFeeCheck !== false) {
+      const paymentMode =
+        data.enrollmentFeePaymentMode ||
+        (feeCfg.enrollmentFeeRequired ? 'pagar_agora' : undefined);
+
+      if (feeCfg.enrollmentFeeRequired && paymentMode !== 'pagar_agora') {
+        return {
+          valid: false,
+          error:
+            'Neste período, o pagamento da Taxa de Inscrição com envio de comprovativo no ato da inscrição é obrigatório.',
+        };
+      }
+
+      if (!feeCfg.enrollmentFeeRequired && paymentMode !== 'pagar_agora' && paymentMode !== 'pagar_depois') {
+        return {
+          valid: false,
+          error:
+            'Indique se deseja pagar a Taxa de Inscrição agora (com envio de comprovativo) ou regularizar depois junto da Tesouraria.',
+        };
+      }
+
+      if (paymentMode === 'pagar_agora') {
+        const resolvedAmount =
+          typeof data.enrollmentFeeAmountInCents === 'number' && data.enrollmentFeeAmountInCents > 0
+            ? data.enrollmentFeeAmountInCents
+            : feeCfg.enrollmentFeeAmountInCents || 0;
+        if (!Number.isFinite(resolvedAmount) || resolvedAmount <= 0) {
+          return {
+            valid: false,
+            error: 'Informe um valor válido superior a 0 Kz para a Taxa de Inscrição.',
+          };
+        }
+        if (!data.enrollmentFeePaymentMethod) {
+          return {
+            valid: false,
+            error: 'Selecione o método utilizado para pagar a Taxa de Inscrição.',
+          };
+        }
+        const cleanFeeRef = (data.enrollmentFeeReferenceCode || '').trim();
+        if (cleanFeeRef.length < 2) {
+          return {
+            valid: false,
+            error: 'Informe a referência ou código da operação do pagamento da Taxa de Inscrição.',
+          };
+        }
+        if (!(data.enrollmentFeePaymentDate || '').trim()) {
+          return {
+            valid: false,
+            error: 'Informe a data em que efetuou o pagamento da Taxa de Inscrição.',
+          };
+        }
+        const hasProofAttachment = Boolean(
+          (data.enrollmentFeeAttachmentBase64 || '').trim() &&
+            (data.enrollmentFeeAttachmentFileName || '').trim()
+        );
+        if (!hasProofAttachment) {
+          return {
+            valid: false,
+            error: 'Anexe o comprovativo de pagamento da Taxa de Inscrição para validação pela Tesouraria.',
+          };
+        }
+        if (data.enrollmentFeeAttachmentQualityStatus === 'rejeitado') {
+          return {
+            valid: false,
+            error:
+              data.enrollmentFeeAttachmentQualityNote ||
+              'O comprovativo da Taxa de Inscrição foi reprovado na verificação de qualidade. Substitua por um ficheiro legível.',
+          };
+        }
+      }
     }
   }
 
@@ -291,9 +460,10 @@ export function findDuplicateEnrollmentByBI(
 export function validateEnrollmentSubmission(
   data: MemberRegistrationFormData,
   existingMembers: Member[],
-  existingRequests: MemberEnrollmentRequest[]
+  existingRequests: MemberEnrollmentRequest[],
+  options?: EnrollmentValidationOptions
 ): { valid: boolean; error?: string; resolvedManualNumber?: string } {
-  const fieldsCheck = validateRegistrationFields(data, 'self_enrollment');
+  const fieldsCheck = validateRegistrationFields(data, 'self_enrollment', options);
   if (!fieldsCheck.valid || !fieldsCheck.resolvedManualNumber) {
     return fieldsCheck;
   }
@@ -510,8 +680,12 @@ export function applyCandidateDocumentDelivery(
   submission: {
     biDocumentFileName?: string;
     biDocumentBase64?: string;
+    biQualityStatus?: AttachmentQualityStatus;
+    biQualityNote?: string;
     photoDocumentFileName?: string;
     photoDocumentBase64?: string;
+    photoQualityStatus?: AttachmentQualityStatus;
+    photoQualityNote?: string;
     extraRequestedDocumentTitle?: string;
     extraRequestedDocumentFileName?: string;
     extraRequestedDocumentBase64?: string;
@@ -579,8 +753,20 @@ export function applyCandidateDocumentDelivery(
     documentDeliveredAt: now,
     biDocumentBase64: cleanBiBase64 || req.biDocumentBase64,
     biDocumentFileName: cleanBiName || req.biDocumentFileName,
+    biQualityStatus: cleanBiBase64
+      ? submission.biQualityStatus || req.biQualityStatus
+      : req.biQualityStatus,
+    biQualityNote: cleanBiBase64
+      ? (submission.biQualityNote || '').trim() || req.biQualityNote
+      : req.biQualityNote,
     photoDocumentBase64: cleanPhotoBase64 || req.photoDocumentBase64,
     photoDocumentFileName: cleanPhotoName || req.photoDocumentFileName,
+    photoQualityStatus: cleanPhotoBase64
+      ? submission.photoQualityStatus || req.photoQualityStatus
+      : req.photoQualityStatus,
+    photoQualityNote: cleanPhotoBase64
+      ? (submission.photoQualityNote || '').trim() || req.photoQualityNote
+      : req.photoQualityNote,
     extraRequestedDocumentBase64: cleanExtraBase64 || req.extraRequestedDocumentBase64,
     extraRequestedDocumentFileName: cleanExtraName || req.extraRequestedDocumentFileName,
     extraRequestedDocumentTitle:
@@ -658,6 +844,56 @@ export function cancelEnrollmentDocumentRequest(
   };
 }
 
+function buildEnrollmentFeeReportFromData(
+  data: MemberRegistrationFormData,
+  fallbackFee?: EnrollmentFeeReport
+): EnrollmentFeeReport | undefined {
+  if (data.enrollmentFeePaymentMode !== 'pagar_agora') {
+    return undefined;
+  }
+  const amount =
+    typeof data.enrollmentFeeAmountInCents === 'number' && data.enrollmentFeeAmountInCents > 0
+      ? Math.round(data.enrollmentFeeAmountInCents)
+      : fallbackFee?.amountInCents || 0;
+  const attachmentBase64 =
+    (data.enrollmentFeeAttachmentBase64 || '').trim() || fallbackFee?.attachmentBase64;
+  const attachmentFileName =
+    (data.enrollmentFeeAttachmentFileName || '').trim() || fallbackFee?.attachmentFileName;
+
+  if (amount <= 0 && !attachmentBase64) {
+    return undefined;
+  }
+
+  return {
+    feeDefinitionId:
+      (data.enrollmentFeeDefinitionId || '').trim() ||
+      fallbackFee?.feeDefinitionId ||
+      'FEE-INSCRICAO',
+    feeTitle:
+      (data.enrollmentFeeTitle || '').trim() || fallbackFee?.feeTitle || 'Taxa de Inscrição',
+    amountInCents: amount,
+    paymentMethod: data.enrollmentFeePaymentMethod || fallbackFee?.paymentMethod || 'transferencia',
+    referenceCode:
+      (data.enrollmentFeeReferenceCode || '').trim() || fallbackFee?.referenceCode || '',
+    paymentDate:
+      (data.enrollmentFeePaymentDate || '').trim() ||
+      fallbackFee?.paymentDate ||
+      getTodayISODate(),
+    accountId: (data.enrollmentFeeAccountId || '').trim() || fallbackFee?.accountId,
+    accountName: (data.enrollmentFeeAccountName || '').trim() || fallbackFee?.accountName,
+    attachmentFileName,
+    attachmentBase64,
+    attachmentQualityStatus:
+      data.enrollmentFeeAttachmentQualityStatus || fallbackFee?.attachmentQualityStatus,
+    attachmentQualityNote:
+      (data.enrollmentFeeAttachmentQualityNote || '').trim() ||
+      fallbackFee?.attachmentQualityNote,
+    notes: (data.enrollmentFeeNotes || '').trim() || fallbackFee?.notes,
+    linkedProofId:
+      (data.enrollmentFeeLinkedProofId || '').trim() || fallbackFee?.linkedProofId,
+  };
+}
+
 export function buildEnrollmentRequest(
   data: MemberRegistrationFormData,
   resolvedManualNumber: string,
@@ -671,6 +907,9 @@ export function buildEnrollmentRequest(
   const guardianPhone = (data.guardianPhone || '').trim();
   const cleanName = data.fullName.trim();
   const cleanPhone = data.phone.trim();
+  const candidateSignature = (data.candidateSignatureBase64 || '').trim() || undefined;
+  const guardianSignature = (data.guardianSignatureBase64 || '').trim() || undefined;
+  const feeReport = buildEnrollmentFeeReportFromData(data);
 
   return {
     id: protocol,
@@ -715,6 +954,12 @@ export function buildEnrollmentRequest(
       data.documentDeliveryMethod === 'anexar_digital'
         ? (data.biDocumentBase64 || '').trim() || undefined
         : undefined,
+    biQualityStatus:
+      data.documentDeliveryMethod === 'anexar_digital' ? data.biQualityStatus : undefined,
+    biQualityNote:
+      data.documentDeliveryMethod === 'anexar_digital'
+        ? (data.biQualityNote || '').trim() || undefined
+        : undefined,
     photoDocumentFileName:
       data.documentDeliveryMethod === 'anexar_digital'
         ? (data.photoDocumentFileName || '').trim() || undefined
@@ -723,6 +968,22 @@ export function buildEnrollmentRequest(
       data.documentDeliveryMethod === 'anexar_digital'
         ? (data.photoDocumentBase64 || '').trim() || undefined
         : undefined,
+    photoQualityStatus:
+      data.documentDeliveryMethod === 'anexar_digital' ? data.photoQualityStatus : undefined,
+    photoQualityNote:
+      data.documentDeliveryMethod === 'anexar_digital'
+        ? (data.photoQualityNote || '').trim() || undefined
+        : undefined,
+    candidateSignatureBase64: candidateSignature,
+    candidateSignedAt: candidateSignature ? data.candidateSignedAt || now : undefined,
+    guardianSignatureBase64: guardianSignature,
+    guardianSignedAt: guardianSignature ? data.guardianSignedAt || now : undefined,
+    acceptedClubTermsAt:
+      data.acceptedClubTerms || data.acceptedClubTermsAt
+        ? data.acceptedClubTermsAt || now
+        : undefined,
+    enrollmentFeePaymentMode: data.enrollmentFeePaymentMode,
+    enrollmentFeeReported: feeReport,
     status: 'pendente',
     submittedAt: now,
     submittedByUserId,
@@ -860,6 +1121,10 @@ export function buildApprovedMemberFromEnrollment(
     documentationUpdatedByName: overrides?.updatedByName || req.reviewedByName,
     documentationUpdatedByRole: overrides?.updatedByRole || req.reviewedByRole,
     enrollmentProtocol: req.protocolNumber,
+    candidateSignatureBase64: req.candidateSignatureBase64,
+    guardianSignatureBase64: req.guardianSignatureBase64,
+    enrollmentSignaturesRecordedAt:
+      req.candidateSignedAt || req.guardianSignedAt || (req.candidateSignatureBase64 ? req.submittedAt : undefined),
     createdAt: now,
     updatedAt: now,
   };
@@ -2037,6 +2302,12 @@ export function buildResubmittedEnrollmentRequest(
 
   const hasNewBiDoc = Boolean((data.biDocumentBase64 || '').trim() && (data.biDocumentFileName || '').trim());
   const hasNewPhotoDoc = Boolean((data.photoDocumentBase64 || '').trim() && (data.photoDocumentFileName || '').trim());
+  const candidateSignature =
+    (data.candidateSignatureBase64 || '').trim() || rejectedReq.candidateSignatureBase64;
+  const guardianSignature =
+    (data.guardianSignatureBase64 || '').trim() ||
+    (guardianName ? rejectedReq.guardianSignatureBase64 : undefined);
+  const feeReport = buildEnrollmentFeeReportFromData(data, rejectedReq.enrollmentFeeReported);
 
   return {
     id: newProtocol,
@@ -2084,6 +2355,18 @@ export function buildResubmittedEnrollmentRequest(
           ? data.biDocumentBase64!.trim()
           : rejectedReq.biDocumentBase64
         : undefined,
+    biQualityStatus:
+      data.documentDeliveryMethod === 'anexar_digital'
+        ? hasNewBiDoc
+          ? data.biQualityStatus
+          : rejectedReq.biQualityStatus
+        : undefined,
+    biQualityNote:
+      data.documentDeliveryMethod === 'anexar_digital'
+        ? hasNewBiDoc
+          ? (data.biQualityNote || '').trim() || undefined
+          : rejectedReq.biQualityNote
+        : undefined,
     photoDocumentFileName:
       data.documentDeliveryMethod === 'anexar_digital'
         ? hasNewPhotoDoc
@@ -2096,6 +2379,33 @@ export function buildResubmittedEnrollmentRequest(
           ? data.photoDocumentBase64!.trim()
           : rejectedReq.photoDocumentBase64
         : undefined,
+    photoQualityStatus:
+      data.documentDeliveryMethod === 'anexar_digital'
+        ? hasNewPhotoDoc
+          ? data.photoQualityStatus
+          : rejectedReq.photoQualityStatus
+        : undefined,
+    photoQualityNote:
+      data.documentDeliveryMethod === 'anexar_digital'
+        ? hasNewPhotoDoc
+          ? (data.photoQualityNote || '').trim() || undefined
+          : rejectedReq.photoQualityNote
+        : undefined,
+    candidateSignatureBase64: candidateSignature,
+    candidateSignedAt: candidateSignature
+      ? data.candidateSignedAt || rejectedReq.candidateSignedAt || now
+      : undefined,
+    guardianSignatureBase64: guardianSignature,
+    guardianSignedAt: guardianSignature
+      ? data.guardianSignedAt || rejectedReq.guardianSignedAt || now
+      : undefined,
+    acceptedClubTermsAt:
+      data.acceptedClubTerms || data.acceptedClubTermsAt || rejectedReq.acceptedClubTermsAt
+        ? data.acceptedClubTermsAt || rejectedReq.acceptedClubTermsAt || now
+        : undefined,
+    enrollmentFeePaymentMode:
+      data.enrollmentFeePaymentMode ?? rejectedReq.enrollmentFeePaymentMode,
+    enrollmentFeeReported: feeReport,
     status: 'pendente',
     submittedAt: now,
     submittedByUserId: submittedByUserId || rejectedReq.submittedByUserId,
@@ -2853,6 +3163,7 @@ export const ENROLLMENT_EDIT_SCOPE_LABELS: Record<EnrollmentEditScope, string> =
   encarregado_emergencia: 'Encarregado de Educação e Emergência',
   categoria_saude: 'Categoria, Curso, Investidura, Grupo Sanguíneo e Alergias',
   documentos: 'Documentos Anexados (B.I. e Fotografia)',
+  assinaturas: 'Assinaturas Digitais (Candidato e Encarregado)',
 };
 
 export const ALL_ENROLLMENT_EDIT_SCOPES: EnrollmentEditScope[] = [
@@ -2861,6 +3172,7 @@ export const ALL_ENROLLMENT_EDIT_SCOPES: EnrollmentEditScope[] = [
   'encarregado_emergencia',
   'categoria_saude',
   'documentos',
+  'assinaturas',
 ];
 
 export function toggleEnrollmentCandidateEdit(
@@ -3002,15 +3314,44 @@ export function applyCandidateEnrollmentUpdate(
       ? rawSubmission.biDocumentFileName
       : req.biDocumentFileName,
     biDocumentBase64: canEdit('documentos') ? rawSubmission.biDocumentBase64 : req.biDocumentBase64,
+    biQualityStatus: canEdit('documentos') ? rawSubmission.biQualityStatus : req.biQualityStatus,
+    biQualityNote: canEdit('documentos') ? rawSubmission.biQualityNote : req.biQualityNote,
     photoDocumentFileName: canEdit('documentos')
       ? rawSubmission.photoDocumentFileName
       : req.photoDocumentFileName,
     photoDocumentBase64: canEdit('documentos')
       ? rawSubmission.photoDocumentBase64
       : req.photoDocumentBase64,
+    photoQualityStatus: canEdit('documentos')
+      ? rawSubmission.photoQualityStatus
+      : req.photoQualityStatus,
+    photoQualityNote: canEdit('documentos')
+      ? rawSubmission.photoQualityNote
+      : req.photoQualityNote,
+    candidateSignatureBase64: canEdit('assinaturas')
+      ? rawSubmission.candidateSignatureBase64
+      : req.candidateSignatureBase64,
+    candidateSignedAt: canEdit('assinaturas')
+      ? rawSubmission.candidateSignedAt
+      : req.candidateSignedAt,
+    guardianSignatureBase64: canEdit('assinaturas')
+      ? rawSubmission.guardianSignatureBase64
+      : req.guardianSignatureBase64,
+    guardianSignedAt: canEdit('assinaturas')
+      ? rawSubmission.guardianSignedAt
+      : req.guardianSignedAt,
+    acceptedClubTerms: canEdit('assinaturas')
+      ? rawSubmission.acceptedClubTerms || Boolean(rawSubmission.acceptedClubTermsAt)
+      : Boolean(req.acceptedClubTermsAt || true),
+    acceptedClubTermsAt: canEdit('assinaturas')
+      ? rawSubmission.acceptedClubTermsAt || req.acceptedClubTermsAt
+      : req.acceptedClubTermsAt,
   };
 
-  const fieldsCheck = validateRegistrationFields(mergedSubmission, 'self_enrollment');
+  const fieldsCheck = validateRegistrationFields(mergedSubmission, 'self_enrollment', {
+    requireDigitalSignatures: canEdit('assinaturas'),
+    requireEnrollmentFeeCheck: false,
+  });
   if (!fieldsCheck.valid || !fieldsCheck.resolvedManualNumber) {
     return {
       success: false,
@@ -3085,6 +3426,14 @@ export function applyCandidateEnrollmentUpdate(
       mergedSubmission.documentDeliveryMethod === 'anexar_digital'
         ? (mergedSubmission.biDocumentBase64 || '').trim() || undefined
         : undefined,
+    biQualityStatus:
+      mergedSubmission.documentDeliveryMethod === 'anexar_digital'
+        ? mergedSubmission.biQualityStatus
+        : undefined,
+    biQualityNote:
+      mergedSubmission.documentDeliveryMethod === 'anexar_digital'
+        ? (mergedSubmission.biQualityNote || '').trim() || undefined
+        : undefined,
     photoDocumentFileName:
       mergedSubmission.documentDeliveryMethod === 'anexar_digital'
         ? (mergedSubmission.photoDocumentFileName || '').trim() || undefined
@@ -3093,6 +3442,27 @@ export function applyCandidateEnrollmentUpdate(
       mergedSubmission.documentDeliveryMethod === 'anexar_digital'
         ? (mergedSubmission.photoDocumentBase64 || '').trim() || undefined
         : undefined,
+    photoQualityStatus:
+      mergedSubmission.documentDeliveryMethod === 'anexar_digital'
+        ? mergedSubmission.photoQualityStatus
+        : undefined,
+    photoQualityNote:
+      mergedSubmission.documentDeliveryMethod === 'anexar_digital'
+        ? (mergedSubmission.photoQualityNote || '').trim() || undefined
+        : undefined,
+    candidateSignatureBase64:
+      (mergedSubmission.candidateSignatureBase64 || '').trim() || undefined,
+    candidateSignedAt: mergedSubmission.candidateSignatureBase64
+      ? mergedSubmission.candidateSignedAt || now
+      : undefined,
+    guardianSignatureBase64:
+      (mergedSubmission.guardianSignatureBase64 || '').trim() || undefined,
+    guardianSignedAt: mergedSubmission.guardianSignatureBase64
+      ? mergedSubmission.guardianSignedAt || now
+      : undefined,
+    acceptedClubTermsAt:
+      mergedSubmission.acceptedClubTermsAt ||
+      (mergedSubmission.acceptedClubTerms ? now : req.acceptedClubTermsAt),
     status: 'em_analise',
     allowCandidateEdit: false,
     candidateEditAllowedScopes: undefined,
@@ -3101,6 +3471,123 @@ export function applyCandidateEnrollmentUpdate(
   };
 
   return { success: true, request: updatedRequest };
+}
+
+/**
+ * Gera o registo de comprovativo de pagamento na Tesouraria quando o candidato submete a
+ * Taxa de Inscrição integrada no ato da inscrição.
+ */
+export function buildEnrollmentFeeProofReport(params: {
+  request: MemberEnrollmentRequest;
+  accounts: TreasuryAccount[];
+  nowISO?: string;
+  resubmittedFromProofId?: string;
+}): { proof: PaymentProofReport; updatedRequest: MemberEnrollmentRequest } | null {
+  const { request, accounts, nowISO, resubmittedFromProofId } = params;
+  const reported = request.enrollmentFeeReported;
+  if (request.enrollmentFeePaymentMode !== 'pagar_agora' || !reported || reported.amountInCents <= 0) {
+    return null;
+  }
+
+  const now = nowISO || getNowISOString();
+  const proofId = `PRF-INS-${Date.now().toString().slice(-6)}-${Math.random()
+    .toString(36)
+    .slice(2, 5)
+    .toUpperCase()}`;
+
+  const selectedAccount =
+    (reported.accountId && accounts.find((a) => a.id === reported.accountId)) ||
+    accounts.find((a) => a.active) ||
+    accounts[0];
+
+  const expiresDate = new Date();
+  expiresDate.setDate(expiresDate.getDate() + 14);
+
+  const cleanRef =
+    (reported.referenceCode || '').trim() || `INS-${request.protocolNumber.slice(-6)}`;
+
+  const proof: PaymentProofReport = {
+    id: proofId,
+    memberId: request.protocolNumber,
+    memberName: request.fullName,
+    enrollmentProtocol: request.protocolNumber,
+    feeDefinitionId: reported.feeDefinitionId || 'FEE-INSCRICAO',
+    feeTitle: reported.feeTitle || 'Taxa de Inscrição',
+    amountInCents: Math.round(reported.amountInCents),
+    paymentMethod: reported.paymentMethod || 'transferencia',
+    referenceCode: cleanRef,
+    paymentDate: reported.paymentDate || getTodayISODate(),
+    attachmentFileName: reported.attachmentFileName || `comprovativo-${request.protocolNumber}.png`,
+    ...(reported.attachmentBase64 ? { attachmentBase64: reported.attachmentBase64 } : {}),
+    expiresAt: expiresDate.toISOString(),
+    accountId: selectedAccount?.id || reported.accountId || '',
+    accountName: selectedAccount?.name || reported.accountName || 'Conta Geral',
+    isVerifiedByTreasurer: false,
+    status: 'submetido',
+    ...(resubmittedFromProofId ? { resubmittedFromProofId } : {}),
+    notes:
+      (reported.notes || '').trim() ||
+      `Taxa de inscrição submetida no ato da inscrição (${request.protocolNumber}).`,
+    createdAt: now,
+  };
+
+  const updatedRequest: MemberEnrollmentRequest = {
+    ...request,
+    enrollmentFeeReported: {
+      ...reported,
+      accountId: proof.accountId,
+      accountName: proof.accountName,
+      referenceCode: proof.referenceCode,
+      linkedProofId: proof.id,
+    },
+  };
+
+  return { proof, updatedRequest };
+}
+
+/**
+ * Ao validar/aprovar a inscrição, vincula definitivamente os comprovativos e recibos já
+ * associados ao protocolo da inscrição ao novo ID oficial do Membro criado.
+ */
+export function relinkEnrollmentPaymentRecordsOnApproval(params: {
+  protocolNumber: string;
+  linkedProofId?: string;
+  createdMember: Pick<Member, 'id' | 'fullName'>;
+  paymentProofs: PaymentProofReport[];
+  receipts: PaymentReceipt[];
+}): { paymentProofs: PaymentProofReport[]; receipts: PaymentReceipt[] } {
+  const { protocolNumber, linkedProofId, createdMember, paymentProofs, receipts } = params;
+  const normalizedProto = String(protocolNumber || '').trim();
+  const normalizedProofId = String(linkedProofId || '').trim();
+
+  const nextProofs = (paymentProofs || []).map((p) => {
+    const matches =
+      (normalizedProofId && p.id === normalizedProofId) ||
+      (normalizedProto && (p.enrollmentProtocol === normalizedProto || p.memberId === normalizedProto));
+    if (!matches) return p;
+    return {
+      ...p,
+      memberId: createdMember.id,
+      memberName: createdMember.fullName,
+      enrollmentProtocol: p.enrollmentProtocol || normalizedProto,
+    };
+  });
+
+  const nextReceipts = (receipts || []).map((r) => {
+    if (normalizedProto && r.memberId === normalizedProto) {
+      return {
+        ...r,
+        memberId: createdMember.id,
+        memberName: createdMember.fullName,
+      };
+    }
+    return r;
+  });
+
+  return {
+    paymentProofs: nextProofs,
+    receipts: nextReceipts,
+  };
 }
 
 function normStr(val?: string | null): string {

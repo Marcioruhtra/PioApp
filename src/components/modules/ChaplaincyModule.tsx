@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Heart,
   Plus,
@@ -35,12 +35,25 @@ const STATUS_BADGES: Record<ChaplaincyStatus, { label: string; bg: string; text:
   arquivado: { label: 'Arquivado', bg: 'bg-slate-100 text-slate-700 border-slate-300', text: 'text-slate-700' },
 };
 
-export const ChaplaincyModule: React.FC = () => {
+interface ChaplaincyModuleProps {
+  requestedTab?: { tab: string; ts: number } | null;
+}
+
+export const ChaplaincyModule: React.FC<ChaplaincyModuleProps> = ({ requestedTab }) => {
   const { state, currentUser, can, submitChaplaincyRequest, respondToChaplaincyRequest } = useClub();
 
   const [activeTab, setActiveTab] = useState<'meus' | 'novo' | 'gestao'>(
     can('chaplaincy', 'APPROVE') ? 'gestao' : 'meus'
   );
+
+  useEffect(() => {
+    if (!requestedTab?.tab) return;
+    if (requestedTab.tab === 'meus' || requestedTab.tab === 'novo') {
+      setActiveTab(requestedTab.tab);
+    } else if (requestedTab.tab === 'gestao' && can('chaplaincy', 'APPROVE')) {
+      setActiveTab('gestao');
+    }
+  }, [requestedTab, can]);
 
   const [category, setCategory] = useState<ChaplaincyCategory>('pedido_oracao');
   const [subject, setSubject] = useState('');

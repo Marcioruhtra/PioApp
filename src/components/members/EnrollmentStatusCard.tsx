@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Banknote,
   CheckCircle2,
   Clock,
   Edit3,
@@ -13,6 +14,7 @@ import {
   Lock,
   MessageSquare,
   Paperclip,
+  PenTool,
   RefreshCw,
   ShieldCheck,
   Upload,
@@ -23,8 +25,14 @@ import {
 import { useClub } from '../../context/ClubContext';
 import { Modal } from '../common/Modal';
 import { MemberRegistrationForm } from './MemberRegistrationForm';
-import { Member, MemberEnrollmentRequest, UserAccount } from '../../types';
+import {
+  AttachmentQualityStatus,
+  Member,
+  MemberEnrollmentRequest,
+  UserAccount,
+} from '../../types';
 import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO } from '../../utils/date';
+import { formatKz } from '../../utils/currency';
 import {
   ALL_ENROLLMENT_EDIT_SCOPES,
   ENROLLMENT_DOC_REQUEST_MODE_LABELS,
@@ -35,6 +43,14 @@ import {
   resolveMemberDocumentationStatus,
 } from '../../services/enrollmentService';
 import { processProofFile } from '../../utils/fileUpload';
+import {
+  analyzeFileQuality,
+  AttachmentQualityReport,
+} from '../../utils/attachmentQuality';
+import {
+  AttachmentQualityBadge,
+  StoredQualityPill,
+} from '../common/AttachmentQualityBadge';
 import { ROLE_LABELS } from '../../services/permissionService';
 import { canMemberCreateSelfServiceAccount } from '../../services/accountSyncService';
 
@@ -93,13 +109,26 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
   const [isCandidateEditModalOpen, setIsCandidateEditModalOpen] = useState(false);
   const [candidateEditSuccessMsg, setCandidateEditSuccessMsg] = useState<string | null>(null);
 
-  const [docUploadBi, setDocUploadBi] = useState<{ fileName: string; base64: string } | null>(null);
-  const [docUploadPhoto, setDocUploadPhoto] = useState<{ fileName: string; base64: string } | null>(null);
+  const [docUploadBi, setDocUploadBi] = useState<{
+    fileName: string;
+    base64: string;
+    qualityStatus?: AttachmentQualityStatus;
+    qualityNote?: string;
+  } | null>(null);
+  const [docUploadPhoto, setDocUploadPhoto] = useState<{
+    fileName: string;
+    base64: string;
+    qualityStatus?: AttachmentQualityStatus;
+    qualityNote?: string;
+  } | null>(null);
   const [docUploadExtra, setDocUploadExtra] = useState<{
     title: string;
     fileName: string;
     base64: string;
   } | null>(null);
+  const [biDocQualityReport, setBiDocQualityReport] = useState<AttachmentQualityReport | null>(null);
+  const [photoDocQualityReport, setPhotoDocQualityReport] = useState<AttachmentQualityReport | null>(null);
+  const [extraDocQualityReport, setExtraDocQualityReport] = useState<AttachmentQualityReport | null>(null);
   const [docExtraTitle, setDocExtraTitle] = useState('');
   const [isProcessingDocFile, setIsProcessingDocFile] = useState<'bi' | 'foto' | 'outros' | null>(null);
   const [isSubmittingRequestedDocs, setIsSubmittingRequestedDocs] = useState(false);
@@ -132,6 +161,16 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
     ? ROLE_LABELS[request.documentRequestedByRole]?.label || request.documentRequestedByRole
     : undefined;
 
+  const linkedFeeProof = request
+    ? (state.paymentProofs || []).find(
+        (p) =>
+          (request.enrollmentFeeReported?.linkedProofId &&
+            p.id === request.enrollmentFeeReported.linkedProofId) ||
+          p.enrollmentProtocol === request.protocolNumber ||
+          p.memberId === request.protocolNumber
+      )
+    : undefined;
+
   const accountEligibility =
     selfServiceAccount && registeredMember
       ? canMemberCreateSelfServiceAccount(registeredMember, selfServiceAccount.users, request)
@@ -146,11 +185,42 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
     setDocUploadFeedback(null);
     setIsProcessingDocFile(target);
     try {
+      const slot = target === 'bi' ? 'bi' : target === 'foto' ? 'foto' : 'documento';
+      const qualityReport = await analyzeFileQuality(file, slot);
+      if (target === 'bi') setBiDocQualityReport(qualityReport);
+      else if (target === 'foto') setPhotoDocQualityReport(qualityReport);
+      else setExtraDocQualityReport(qualityReport);
+
+      if (qualityReport.status === 'rejeitado') {
+        setDocUploadFeedback({
+          type: 'error',
+          message:
+            qualityReport.blockingReason ||
+            qualityReport.summaryMessage ||
+            'O ficheiro selecionado não atingiu os requisitos mínimos de legibilidade.',
+        });
+        if (target === 'bi') setDocUploadBi(null);
+        else if (target === 'foto') setDocUploadPhoto(null);
+        else setDocUploadExtra(null);
+        e.target.value = '';
+        return;
+      }
+
       const processed = await processProofFile(file);
       if (target === 'bi') {
-        setDocUploadBi({ fileName: processed.fileName, base64: processed.base64 });
+        setDocUploadBi({
+          fileName: processed.fileName,
+          base64: processed.base64,
+          qualityStatus: qualityReport.status,
+          qualityNote: qualityReport.summaryMessage,
+        });
       } else if (target === 'foto') {
-        setDocUploadPhoto({ fileName: processed.fileName, base64: processed.base64 });
+        setDocUploadPhoto({
+          fileName: processed.fileName,
+          base64: processed.base64,
+          qualityStatus: qualityReport.status,
+          qualityNote: qualityReport.summaryMessage,
+        });
       } else {
         const defaultTitle =
           docExtraTitle.trim() ||
@@ -183,8 +253,12 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
       const res = await submitEnrollmentRequestedDocuments(request.protocolNumber, {
         biDocumentFileName: docUploadBi?.fileName,
         biDocumentBase64: docUploadBi?.base64,
+        biQualityStatus: docUploadBi?.qualityStatus,
+        biQualityNote: docUploadBi?.qualityNote,
         photoDocumentFileName: docUploadPhoto?.fileName,
         photoDocumentBase64: docUploadPhoto?.base64,
+        photoQualityStatus: docUploadPhoto?.qualityStatus,
+        photoQualityNote: docUploadPhoto?.qualityNote,
         extraRequestedDocumentTitle:
           docExtraTitle.trim() ||
           docUploadExtra?.title ||
@@ -1024,6 +1098,8 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                         : ALL_ENROLLMENT_EDIT_SCOPES
                     }
                     candidateEditNote={request.candidateEditNote}
+                    enableDigitalSignatures={true}
+                    hideEnrollmentFeeSection={true}
                     submitLabel="Guardar Alterações Submetidas"
                     initialData={{
                       fullName: request.fullName,
@@ -1047,8 +1123,18 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                       documentDeliveryMethod: request.documentDeliveryMethod || 'presencial',
                       biDocumentFileName: request.biDocumentFileName,
                       biDocumentBase64: request.biDocumentBase64,
+                      biQualityStatus: request.biQualityStatus,
+                      biQualityNote: request.biQualityNote,
                       photoDocumentFileName: request.photoDocumentFileName,
                       photoDocumentBase64: request.photoDocumentBase64,
+                      photoQualityStatus: request.photoQualityStatus,
+                      photoQualityNote: request.photoQualityNote,
+                      candidateSignatureBase64: request.candidateSignatureBase64,
+                      candidateSignedAt: request.candidateSignedAt,
+                      guardianSignatureBase64: request.guardianSignatureBase64,
+                      guardianSignedAt: request.guardianSignedAt,
+                      acceptedClubTerms: Boolean(request.acceptedClubTermsAt),
+                      acceptedClubTermsAt: request.acceptedClubTermsAt,
                     }}
                     onSubmit={async (data) => {
                       const res = await updateCandidateEnrollmentData(request.protocolNumber, data);
@@ -1168,7 +1254,7 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                         )}
 
                         {(request.requestedDocuments || ['bi', 'foto']).includes('bi') && (
-                          <div className="space-y-1">
+                          <div className="space-y-1.5">
                             <label className="block font-semibold text-slate-700 dark:text-slate-200">
                               Bilhete de Identidade (B.I.) — Imagem ou PDF *
                             </label>
@@ -1185,11 +1271,14 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                                 <span>Selecionado: {docUploadBi.fileName}</span>
                               </span>
                             )}
+                            {biDocQualityReport && (
+                              <AttachmentQualityBadge report={biDocQualityReport} compact />
+                            )}
                           </div>
                         )}
 
                         {(request.requestedDocuments || ['bi', 'foto']).includes('foto') && (
-                          <div className="space-y-1">
+                          <div className="space-y-1.5">
                             <label className="block font-semibold text-slate-700 dark:text-slate-200">
                               Fotografia tipo passe — Imagem ou PDF *
                             </label>
@@ -1205,6 +1294,9 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                                 <FileCheck className="w-3 h-3" />
                                 <span>Selecionado: {docUploadPhoto.fileName}</span>
                               </span>
+                            )}
+                            {photoDocQualityReport && (
+                              <AttachmentQualityBadge report={photoDocQualityReport} compact />
                             )}
                           </div>
                         )}
@@ -1236,6 +1328,9 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                                 <FileText className="w-3 h-3" />
                                 <span>Selecionado: {docUploadExtra.fileName}</span>
                               </span>
+                            )}
+                            {extraDocQualityReport && (
+                              <AttachmentQualityBadge report={extraDocQualityReport} compact />
                             )}
                           </div>
                         )}
@@ -1314,6 +1409,10 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                     mode="self_enrollment"
                     units={[]}
                     isResubmission={true}
+                    enableDigitalSignatures={true}
+                    enrollmentFeeConfig={state.settings.enrollmentConfig}
+                    accounts={state.accounts}
+                    fees={state.fees}
                     initialData={{
                       fullName: request.fullName,
                       birthDate: request.birthDate,
@@ -1336,8 +1435,37 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                       documentDeliveryMethod: request.documentDeliveryMethod || 'anexar_digital',
                       biDocumentFileName: request.biDocumentFileName,
                       biDocumentBase64: request.biDocumentBase64,
+                      biQualityStatus: request.biQualityStatus,
+                      biQualityNote: request.biQualityNote,
                       photoDocumentFileName: request.photoDocumentFileName,
                       photoDocumentBase64: request.photoDocumentBase64,
+                      photoQualityStatus: request.photoQualityStatus,
+                      photoQualityNote: request.photoQualityNote,
+                      candidateSignatureBase64: request.candidateSignatureBase64,
+                      candidateSignedAt: request.candidateSignedAt,
+                      guardianSignatureBase64: request.guardianSignatureBase64,
+                      guardianSignedAt: request.guardianSignedAt,
+                      acceptedClubTerms: Boolean(request.acceptedClubTermsAt),
+                      acceptedClubTermsAt: request.acceptedClubTermsAt,
+                      enrollmentFeePaymentMode: request.enrollmentFeePaymentMode,
+                      enrollmentFeeDefinitionId: request.enrollmentFeeReported?.feeDefinitionId,
+                      enrollmentFeeTitle: request.enrollmentFeeReported?.feeTitle,
+                      enrollmentFeeAmountInCents: request.enrollmentFeeReported?.amountInCents,
+                      enrollmentFeePaymentMethod: request.enrollmentFeeReported?.paymentMethod,
+                      enrollmentFeeReferenceCode: request.enrollmentFeeReported?.referenceCode,
+                      enrollmentFeePaymentDate: request.enrollmentFeeReported?.paymentDate,
+                      enrollmentFeeAccountId: request.enrollmentFeeReported?.accountId,
+                      enrollmentFeeAccountName: request.enrollmentFeeReported?.accountName,
+                      enrollmentFeeAttachmentFileName:
+                        request.enrollmentFeeReported?.attachmentFileName,
+                      enrollmentFeeAttachmentBase64:
+                        request.enrollmentFeeReported?.attachmentBase64,
+                      enrollmentFeeAttachmentQualityStatus:
+                        request.enrollmentFeeReported?.attachmentQualityStatus,
+                      enrollmentFeeAttachmentQualityNote:
+                        request.enrollmentFeeReported?.attachmentQualityNote,
+                      enrollmentFeeNotes: request.enrollmentFeeReported?.notes,
+                      enrollmentFeeLinkedProofId: request.enrollmentFeeReported?.linkedProofId,
                     }}
                     onSubmit={async (data) => {
                       const res = await resubmitEnrollmentRequest(request.protocolNumber, data);
@@ -1410,21 +1538,134 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
               </div>
             )}
             {request.documentDeliveryMethod && (
-              <div className="sm:col-span-2">
-                Documentos (B.I., Fotografia e Anexos):{' '}
-                <strong className="text-slate-900 dark:text-white">
-                  {request.documentDeliveryMethod === 'anexar_digital'
-                    ? `Anexados digitalmente (${[
-                        request.biDocumentFileName,
-                        request.photoDocumentFileName,
-                        request.extraRequestedDocumentFileName,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || 'Ficheiro enviado'})`
-                    : 'Entrega presencial na Secretaria'}
-                </strong>
+              <div className="sm:col-span-2 space-y-1.5">
+                <div>
+                  Documentos (B.I., Fotografia e Anexos):{' '}
+                  <strong className="text-slate-900 dark:text-white">
+                    {request.documentDeliveryMethod === 'anexar_digital'
+                      ? `Anexados digitalmente (${[
+                          request.biDocumentFileName,
+                          request.photoDocumentFileName,
+                          request.extraRequestedDocumentFileName,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || 'Ficheiro enviado'})`
+                      : 'Entrega presencial na Secretaria'}
+                  </strong>
+                </div>
+                {(request.biQualityStatus || request.photoQualityStatus) && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {request.biQualityStatus && (
+                      <StoredQualityPill
+                        status={request.biQualityStatus}
+                        note={request.biQualityNote}
+                        label="B.I."
+                      />
+                    )}
+                    {request.photoQualityStatus && (
+                      <StoredQualityPill
+                        status={request.photoQualityStatus}
+                        note={request.photoQualityNote}
+                        label="Fotografia"
+                      />
+                    )}
+                  </div>
+                )}
               </div>
             )}
+
+            {(request.enrollmentFeeReported ||
+              request.enrollmentFeePaymentMode === 'pagar_depois' ||
+              linkedFeeProof) && (
+              <div className="sm:col-span-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <Banknote className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>
+                      Taxa de Inscrição:{' '}
+                      {request.enrollmentFeeReported
+                        ? `${request.enrollmentFeeReported.feeTitle} · ${formatKz(
+                            request.enrollmentFeeReported.amountInCents
+                          )}`
+                        : 'A regularizar posteriormente'}
+                    </span>
+                  </span>
+
+                  {linkedFeeProof ? (
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                        linkedFeeProof.status === 'confirmado'
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700'
+                          : linkedFeeProof.status === 'rejeitado'
+                          ? 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-900/30 dark:text-rose-300 dark:border-rose-700'
+                          : 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700'
+                      }`}
+                    >
+                      {linkedFeeProof.status === 'confirmado'
+                        ? 'Validada pela Tesouraria'
+                        : linkedFeeProof.status === 'rejeitado'
+                        ? 'Comprovativo Rejeitado'
+                        : 'Em conferência na Tesouraria'}
+                    </span>
+                  ) : request.enrollmentFeePaymentMode === 'pagar_depois' ? (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold border bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-700">
+                      Regularizar depois na Tesouraria
+                    </span>
+                  ) : null}
+                </div>
+                {linkedFeeProof?.rejectionReason && (
+                  <p className="text-[11px] text-rose-700 dark:text-rose-400">
+                    <strong>Motivo (Tesouraria):</strong> {linkedFeeProof.rejectionReason}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {(request.candidateSignatureBase64 || request.guardianSignatureBase64) && (
+              <div className="sm:col-span-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 space-y-2">
+                <div className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                  <PenTool className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                  <span>Assinaturas Digitais Registadas no Ato da Inscrição</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {request.candidateSignatureBase64 && (
+                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60">
+                      <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Candidato
+                        {request.candidateSignedAt
+                          ? ` · ${formatDateTimeAO(request.candidateSignedAt)}`
+                          : ''}
+                      </div>
+                      <div className="bg-white rounded p-1 flex justify-center">
+                        <img
+                          src={request.candidateSignatureBase64}
+                          alt="Assinatura do Candidato"
+                          className="h-12 w-auto object-contain"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {request.guardianSignatureBase64 && (
+                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60">
+                      <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Encarregado de Educação
+                        {request.guardianSignedAt
+                          ? ` · ${formatDateTimeAO(request.guardianSignedAt)}`
+                          : ''}
+                      </div>
+                      <div className="bg-white rounded p-1 flex justify-center">
+                        <img
+                          src={request.guardianSignatureBase64}
+                          alt="Assinatura do Encarregado"
+                          className="h-12 w-auto object-contain"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {request.underReviewStartedByName && (
               <div className="sm:col-span-2">
                 Análise iniciada por: <strong className="text-slate-900 dark:text-white">{request.underReviewStartedByName}</strong>

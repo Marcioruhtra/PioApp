@@ -145,8 +145,30 @@ html, body {
   body:has(> .print-modal-wrapper) > #root {
     display: none !important;
   }
-  .printable-document-modal, .printable-document-modal *, .print-modal-wrapper {
+  .printable-document-modal, .printable-document-modal *, .print-modal-wrapper,
+  .printable-report-sheet, .printable-report-sheet * {
     visibility: visible !important;
+  }
+  body:has(.printable-report-sheet):not(:has(> .print-modal-wrapper)) header,
+  body:has(.printable-report-sheet):not(:has(> .print-modal-wrapper)) aside,
+  body:has(.printable-report-sheet):not(:has(> .print-modal-wrapper)) nav {
+    display: none !important;
+  }
+  body:has(.printable-report-sheet):not(:has(> .print-modal-wrapper)) main {
+    margin-left: 0 !important;
+    padding: 0 !important;
+  }
+  body:has(.printable-report-sheet):not(:has(> .print-modal-wrapper)) #root > div > div {
+    padding-top: 0 !important;
+  }
+  .printable-report-sheet {
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: #0f172a !important;
+    box-shadow: none !important;
+    border: none !important;
   }
   .printable-document-modal {
     width: 100% !important;

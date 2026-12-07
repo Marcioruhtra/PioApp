@@ -307,10 +307,20 @@ export function buildViceRequestReviewAuthorization(params: {
   proposedStatus: MemberPortalRequest['status'];
   responseNotes: string;
   applyChanges: boolean;
+  markDocumentationRegularized?: boolean;
   existing: ViceSecretaryAuthorizationRequest[];
   nowISO: string;
 }): ViceSecretaryAuthorizationRequest {
-  const { actor, request, proposedStatus, responseNotes, applyChanges, existing, nowISO } = params;
+  const {
+    actor,
+    request,
+    proposedStatus,
+    responseNotes,
+    applyChanges,
+    markDocumentationRegularized,
+    existing,
+    nowISO,
+  } = params;
   const decisionLabel =
     proposedStatus === 'aprovado'
       ? applyChanges
@@ -321,6 +331,18 @@ export function buildViceRequestReviewAuthorization(params: {
       : proposedStatus === 'rejeitado'
       ? 'Rejeitar'
       : 'Marcar em Análise';
+
+  const summaryItems: Array<{ label: string; beforeValue?: string; afterValue: string }> = [
+    { label: 'Pedido', afterValue: `${request.id} · ${request.subject}` },
+    { label: 'Parecer do Vice-Secretário', beforeValue: request.status, afterValue: decisionLabel },
+    { label: 'Notas / Resposta', afterValue: responseNotes || '—' },
+  ];
+  if (markDocumentationRegularized) {
+    summaryItems.push({
+      label: 'Regularização Documental',
+      afterValue: 'Marcar documentação do membro como Regularizado',
+    });
+  }
 
   return {
     id: generateViceAuthorizationId(existing),
@@ -340,11 +362,8 @@ export function buildViceRequestReviewAuthorization(params: {
       status: proposedStatus,
       responseNotes,
       applyChanges,
+      markDocumentationRegularized: Boolean(markDocumentationRegularized),
     },
-    changesSummary: [
-      { label: 'Pedido', afterValue: `${request.id} · ${request.subject}` },
-      { label: 'Parecer do Vice-Secretário', beforeValue: request.status, afterValue: decisionLabel },
-      { label: 'Notas / Resposta', afterValue: responseNotes || '—' },
-    ],
+    changesSummary: summaryItems,
   };
 }

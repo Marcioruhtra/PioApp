@@ -127,9 +127,18 @@ import {
   canUserAuthorizeViceSecretaryOp,
   canUserManageViceMinutePermission,
 } from '../../services/viceRoleService';
+import {
+  ATTACHMENT_TARGET_LABELS,
+  REQUEST_SUBTYPE_LABELS,
+  hasApplicablePortalRequestChanges,
+} from '../../services/memberRequestService';
 import { normalizeActivityType } from '../../utils/activityUtils';
 
-export const MembersModule: React.FC = () => {
+interface MembersModuleProps {
+  requestedTab?: { tab: string; ts: number } | null;
+}
+
+export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) => {
   const {
     state,
     can,
@@ -226,6 +235,18 @@ export const MembersModule: React.FC = () => {
     }
   }, [canViewSecretaryViceTab, activeView]);
 
+  useEffect(() => {
+    if (!requestedTab?.tab) return;
+    const t = requestedTab.tab;
+    if (t === 'members' || t === 'updates') {
+      setActiveView(t);
+    } else if ((t === 'enrollments' || t === 'authorizations') && !isViceSecretary) {
+      setActiveView(t);
+    } else if (t === 'secretary_vice' && canViewSecretaryViceTab) {
+      setActiveView('secretary_vice');
+    }
+  }, [requestedTab, isViceSecretary, canViewSecretaryViceTab]);
+
   const [viceAuthFilter, setViceAuthFilter] = useState<'pendente' | 'autorizado' | 'rejeitado' | 'todos'>('pendente');
   const [viceDecisionModal, setViceDecisionModal] = useState<{
     auth: ViceSecretaryAuthorizationRequest;
@@ -240,6 +261,7 @@ export const MembersModule: React.FC = () => {
     request: MemberPortalRequest;
     action: 'aprovado' | 'concluido' | 'rejeitado';
     applyChanges: boolean;
+    markDocumentationRegularized: boolean;
   } | null>(null);
   const [requestDecisionNotes, setRequestDecisionNotes] = useState('');
   const [requestDecisionError, setRequestDecisionError] = useState<string | null>(null);
@@ -3087,7 +3109,12 @@ export const MembersModule: React.FC = () => {
       {activeView === 'updates' && (() => {
         const allUpdateRequests = (state.requests || [])
           .filter((r) => r.category === 'atualizacao_dados')
-          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+          .sort((a, b) => {
+            const aOpen = a.status === 'pendente' || a.status === 'em_analise' ? 0 : 1;
+            const bOpen = b.status === 'pendente' || b.status === 'em_analise' ? 0 : 1;
+            if (aOpen !== bOpen) return aOpen - bOpen;
+            return (b.createdAt || '').localeCompare(a.createdAt || '');
+          });
 
         const cleanQ = updatesSearch.trim().toLowerCase();
         const filteredUpdates = allUpdateRequests.filter((req) => {
@@ -3194,6 +3221,8 @@ export const MembersModule: React.FC = () => {
                     const proposedEntries = req.proposedChanges
                       ? Object.entries(req.proposedChanges).filter(([, val]) => Boolean(val))
                       : [];
+                    const hasApplicable = hasApplicablePortalRequestChanges(req);
+                    const memberHasMissingDocs = targetMember?.documentationStatus === 'falta_documento';
                     const isOpen = req.status === 'pendente' || req.status === 'em_analise';
                     const canProcess = isDirectorOrSecretary || isViceSecretary || can('members', 'EDIT');
 
@@ -3210,6 +3239,21 @@ export const MembersModule: React.FC = () => {
                                   <span aria-hidden="true">·</span>
                                   <span className="font-mono text-slate-500">{targetMember.manualNumber}</span>
                                 </>
+                              )}
+                              {req.requestSubtype && (
+                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-900 border border-blue-200">
+                                  {REQUEST_SUBTYPE_LABELS[req.requestSubtype]}
+                                </span>
+                              )}
+                              {req.resubmittedFromRequestId && (
+                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                  Reenvio de {req.resubmittedFromRequestId}
+                                </span>
+                              )}
+                              {memberHasMissingDocs && (
+                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-300">
+                                  Ficha c/ Falta Documento
+                                </span>
                               )}
                             </div>
                             <h3 className="text-sm font-bold text-slate-900 mt-0.5">{req.subject}</h3>
@@ -3287,7 +3331,7 @@ export const MembersModule: React.FC = () => {
                         )}
 
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                          <div>
+                          <div className="flex flex-wrap items-center gap-2">
                             {req.attachmentBase64 && (
                               <button
                                 type="button"
@@ -3303,6 +3347,14 @@ export const MembersModule: React.FC = () => {
                                 <Paperclip className="w-3.5 h-3.5" />
                                 <span>Ver Documento Anexo ({req.attachmentFileName || 'Ficheiro'})</span>
                               </button>
+                            )}
+                            {req.attachmentBase64 && req.attachmentTargetType && (
+                              <span className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200">
+                                Aplicação na ficha: {ATTACHMENT_TARGET_LABELS[req.attachmentTargetType]}
+                                {req.attachmentTargetType === 'outro_documento' && req.attachmentDocumentTitle
+                                  ? ` (${req.attachmentDocumentTitle})`
+                                  : ''}
+                              </span>
                             )}
                           </div>
 
@@ -3337,16 +3389,27 @@ export const MembersModule: React.FC = () => {
                                 </button>
                               )}
 
-                              {proposedEntries.length > 0 && (
+                              {(hasApplicable || req.markDocumentationRegularized || memberHasMissingDocs) && (
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setRequestDecisionNotes('Dados conferidos e atualizados na ficha do membro.');
+                                    const shouldAutoRegularize = Boolean(
+                                      req.markDocumentationRegularized ||
+                                        (memberHasMissingDocs &&
+                                          (req.requestSubtype === 'regularizacao_documental' ||
+                                            Boolean(req.attachmentBase64)))
+                                    );
+                                    setRequestDecisionNotes(
+                                      shouldAutoRegularize
+                                        ? 'Documento conferido e aplicado na ficha. Situação documental regularizada.'
+                                        : 'Dados e/ou anexo conferidos e atualizados na ficha do membro.'
+                                    );
                                     setRequestDecisionError(null);
                                     setRequestDecisionModal({
                                       request: req,
                                       action: 'aprovado',
-                                      applyChanges: true,
+                                      applyChanges: hasApplicable,
+                                      markDocumentationRegularized: shouldAutoRegularize,
                                     });
                                   }}
                                   className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
@@ -3364,6 +3427,7 @@ export const MembersModule: React.FC = () => {
                                     request: req,
                                     action: 'concluido',
                                     applyChanges: false,
+                                    markDocumentationRegularized: false,
                                   });
                                 }}
                                 className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg cursor-pointer"
@@ -3380,6 +3444,7 @@ export const MembersModule: React.FC = () => {
                                     request: req,
                                     action: 'rejeitado',
                                     applyChanges: false,
+                                    markDocumentationRegularized: false,
                                   });
                                 }}
                                 className="px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer"
@@ -6603,98 +6668,149 @@ export const MembersModule: React.FC = () => {
       </Modal>
 
       {/* MODAL: Resposta da Secretaria ao Pedido de Atualização Cadastral */}
-      {requestDecisionModal && (
-        <Modal
-          isOpen={Boolean(requestDecisionModal)}
-          onClose={() => {
-            setRequestDecisionModal(null);
-            setRequestDecisionError(null);
-          }}
-          title={
-            requestDecisionModal.action === 'rejeitado'
-              ? `Rejeitar Pedido ${requestDecisionModal.request.id}`
-              : requestDecisionModal.applyChanges
-              ? `Aprovar e Aplicar Alterações · ${requestDecisionModal.request.id}`
-              : `Concluir Pedido ${requestDecisionModal.request.id}`
-          }
-          description={`Membro: ${requestDecisionModal.request.memberName} · ${requestDecisionModal.request.subject}`}
-          maxWidth="md"
-        >
-          <div className="space-y-4 text-xs">
-            {requestDecisionError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg">
-                {requestDecisionError}
+      {requestDecisionModal && (() => {
+        const decisionTargetMember = state.members.find(
+          (m) => m.id === requestDecisionModal.request.memberId
+        );
+        const canRegularizeFlag =
+          requestDecisionModal.action !== 'rejeitado' &&
+          (decisionTargetMember?.documentationStatus === 'falta_documento' ||
+            Boolean(requestDecisionModal.request.markDocumentationRegularized));
+
+        return (
+          <Modal
+            isOpen={Boolean(requestDecisionModal)}
+            onClose={() => {
+              setRequestDecisionModal(null);
+              setRequestDecisionError(null);
+            }}
+            title={
+              requestDecisionModal.action === 'rejeitado'
+                ? `Rejeitar Pedido ${requestDecisionModal.request.id}`
+                : requestDecisionModal.applyChanges
+                ? `Aprovar e Aplicar Alterações · ${requestDecisionModal.request.id}`
+                : `Concluir Pedido ${requestDecisionModal.request.id}`
+            }
+            description={`Membro: ${requestDecisionModal.request.memberName} · ${requestDecisionModal.request.subject}`}
+            maxWidth="md"
+          >
+            <div className="space-y-4 text-xs">
+              {requestDecisionError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg">
+                  {requestDecisionError}
+                </div>
+              )}
+
+              {requestDecisionModal.applyChanges && (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg space-y-1">
+                  <div>
+                    Ao confirmar, os dados e/ou anexo indicados serão aplicados automaticamente na ficha oficial de{' '}
+                    <strong>{requestDecisionModal.request.memberName}</strong>.
+                  </div>
+                  {requestDecisionModal.request.attachmentBase64 && (
+                    <div className="text-[11px] font-semibold">
+                      Anexo a aplicar:{' '}
+                      {
+                        ATTACHMENT_TARGET_LABELS[
+                          requestDecisionModal.request.attachmentTargetType ||
+                            (requestDecisionModal.request.requestSubtype === 'renovacao_bi'
+                              ? 'bi'
+                              : 'outro_documento')
+                        ]
+                      }
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {canRegularizeFlag && (
+                <label className="flex items-start gap-2 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={requestDecisionModal.markDocumentationRegularized}
+                    onChange={(e) =>
+                      setRequestDecisionModal((prev) =>
+                        prev ? { ...prev, markDocumentationRegularized: e.target.checked } : prev
+                      )
+                    }
+                    className="mt-0.5 rounded border-amber-400"
+                  />
+                  <span>
+                    <strong className="block">Marcar situação documental como "Regularizado"</strong>
+                    {decisionTargetMember?.missingDocumentsNote && (
+                      <span className="text-[11px] text-amber-900">
+                        Pendência atual: {decisionTargetMember.missingDocumentsNote}
+                      </span>
+                    )}
+                  </span>
+                </label>
+              )}
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Notas / Resposta para o Membro {requestDecisionModal.action === 'rejeitado' && <span className="text-rose-600">*</span>}
+                </label>
+                <textarea
+                  rows={3}
+                  value={requestDecisionNotes}
+                  onChange={(e) => {
+                    setRequestDecisionNotes(e.target.value);
+                    setRequestDecisionError(null);
+                  }}
+                  placeholder="Escreva a resposta oficial da Secretaria..."
+                  className="w-full p-2 border border-slate-200 rounded-lg"
+                />
               </div>
-            )}
 
-            {requestDecisionModal.applyChanges && (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg">
-                Ao confirmar, os novos dados propostos serão gravados automaticamente na ficha oficial de{' '}
-                <strong>{requestDecisionModal.request.memberName}</strong>.
-              </div>
-            )}
-
-            <div>
-              <label className="block text-slate-700 font-semibold mb-1">
-                Notas / Resposta para o Membro {requestDecisionModal.action === 'rejeitado' && <span className="text-rose-600">*</span>}
-              </label>
-              <textarea
-                rows={3}
-                value={requestDecisionNotes}
-                onChange={(e) => {
-                  setRequestDecisionNotes(e.target.value);
-                  setRequestDecisionError(null);
-                }}
-                placeholder="Escreva a resposta oficial da Secretaria..."
-                className="w-full p-2 border border-slate-200 rounded-lg"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => {
-                  setRequestDecisionModal(null);
-                  setRequestDecisionError(null);
-                }}
-                className="px-3.5 py-1.5 text-slate-600 hover:text-slate-900 font-semibold"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const res = respondToRequest(
-                    requestDecisionModal.request.id,
-                    requestDecisionModal.action,
-                    requestDecisionNotes,
-                    { applyChanges: requestDecisionModal.applyChanges }
-                  );
-                  if (res.success) {
-                    setUpdatesFeedback({
-                      type: 'success',
-                      message: res.pendingAuthorization
-                        ? `Análise do pedido ${requestDecisionModal.request.id} registada e enviada para autorização obrigatória do Secretário.`
-                        : `Pedido ${requestDecisionModal.request.id} atualizado com sucesso.`,
-                    });
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
                     setRequestDecisionModal(null);
                     setRequestDecisionError(null);
-                  } else {
-                    setRequestDecisionError(res.error || 'Erro ao responder ao pedido.');
-                  }
-                }}
-                className={`px-4 py-1.5 font-bold text-white rounded-lg cursor-pointer ${
-                  requestDecisionModal.action === 'rejeitado'
-                    ? 'bg-rose-700 hover:bg-rose-800'
-                    : 'bg-emerald-700 hover:bg-emerald-800'
-                }`}
-              >
-                Confirmar Decisão
-              </button>
+                  }}
+                  className="px-3.5 py-1.5 text-slate-600 hover:text-slate-900 font-semibold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = respondToRequest(
+                      requestDecisionModal.request.id,
+                      requestDecisionModal.action,
+                      requestDecisionNotes,
+                      {
+                        applyChanges: requestDecisionModal.applyChanges,
+                        markDocumentationRegularized: requestDecisionModal.markDocumentationRegularized,
+                      }
+                    );
+                    if (res.success) {
+                      setUpdatesFeedback({
+                        type: 'success',
+                        message: res.pendingAuthorization
+                          ? `Análise do pedido ${requestDecisionModal.request.id} registada e enviada para autorização obrigatória do Secretário.`
+                          : `Pedido ${requestDecisionModal.request.id} atualizado com sucesso.`,
+                      });
+                      setRequestDecisionModal(null);
+                      setRequestDecisionError(null);
+                    } else {
+                      setRequestDecisionError(res.error || 'Erro ao responder ao pedido.');
+                    }
+                  }}
+                  className={`px-4 py-1.5 font-bold text-white rounded-lg cursor-pointer ${
+                    requestDecisionModal.action === 'rejeitado'
+                      ? 'bg-rose-700 hover:bg-rose-800'
+                      : 'bg-emerald-700 hover:bg-emerald-800'
+                  }`}
+                >
+                  Confirmar Decisão
+                </button>
+              </div>
             </div>
-          </div>
-        </Modal>
-      )}
+          </Modal>
+        );
+      })()}
 
       {/* MODAL: Visualizador de Anexo de Pedido Cadastral */}
       {viewingUpdateAttachment && (() => {

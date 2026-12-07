@@ -138,7 +138,6 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   };
 
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [showOnlyUnread, setShowOnlyUnread] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddReminderModal, setShowAddReminderModal] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
@@ -167,7 +166,6 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
   const filteredNotifications = useMemo(() => {
     return authorizedNotifications.filter((notif) => {
-      if (showOnlyUnread && notif.read) return false;
       if (selectedCategory === 'unread' && notif.read) return false;
       if (
         selectedCategory !== 'all' &&
@@ -184,7 +182,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
       }
       return true;
     });
-  }, [authorizedNotifications, showOnlyUnread, selectedCategory, searchQuery]);
+  }, [authorizedNotifications, selectedCategory, searchQuery]);
 
   const unreadCount = authorizedNotifications.filter((n) => !n.read).length;
 

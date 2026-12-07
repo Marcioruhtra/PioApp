@@ -26,6 +26,10 @@ import { ModuleName } from '../../types';
 import { useClub } from '../../context/ClubContext';
 import { ROLE_LABELS, hasApproveMemberAccountPermission } from '../../services/permissionService';
 import { getStrictLinkedMember, hasMemberPortalAccess, isPendingMemberAccountConfirmation } from '../../services/accountSyncService';
+import { evaluateIdentityCardValidity } from '../../utils/date';
+import { getUnresolvedRejectedPortalRequests } from '../../services/memberRequestService';
+import { getUnresolvedRejectedProofs } from '../../services/quotaService';
+import { hasMemberConfirmedRead, isMemberMessageRecipient } from '../../utils/messageUtils';
 
 interface SidebarProps {
   activeModule: ModuleName;
@@ -70,6 +74,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Conta circulares não lidas pelo membro
   const unreadCirculars = linkedMember
     ? (state.circulars || []).filter(c => !c.readBy.includes(linkedMember.id)).length
+    : 0;
+
+  const memberPortalBadgeCount = linkedMember
+    ? (linkedMember.documentationStatus === 'falta_documento' ? 1 : 0) +
+      (evaluateIdentityCardValidity(linkedMember.identityCardExpiryDate).isExpired ||
+      evaluateIdentityCardValidity(linkedMember.identityCardExpiryDate).isExpiringSoon
+        ? 1
+        : 0) +
+      getUnresolvedRejectedPortalRequests(state.requests || [], linkedMember.id).length +
+      getUnresolvedRejectedProofs(state.paymentProofs || [], linkedMember.id).length +
+      (state.messages || []).filter(
+        (m) => isMemberMessageRecipient(m, linkedMember) && !hasMemberConfirmedRead(m, linkedMember.id)
+      ).length
     : 0;
 
   const openDirectivesCount = (state.associateDirectives || []).filter(
@@ -134,8 +151,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'member_portal',
       label: 'Portal do Membro',
       icon: UserCheck,
-      badge: unviewedSuggestions > 0 ? unviewedSuggestions : undefined,
-      description: isDirectorOrAdmin ? 'Área do membro & Caixa de Sugestões' : 'Área pessoal do membro',
+      badge: memberPortalBadgeCount > 0 ? memberPortalBadgeCount : undefined,
+      description: 'Área pessoal do membro',
     },
     {
       id: 'my_team',

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldAlert,
   Users,
@@ -39,7 +39,11 @@ import { firebaseStatus } from '../../services/firebaseConfig';
 import { Modal } from '../common/Modal';
 import { IntegrityCheckResult } from '../../services/memberIntegrityService';
 
-export const AuditAndAdminModule: React.FC = () => {
+interface AuditAndAdminModuleProps {
+  requestedTab?: { tab: string; ts: number } | null;
+}
+
+export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ requestedTab }) => {
   const {
     state,
     can,
@@ -77,6 +81,14 @@ export const AuditAndAdminModule: React.FC = () => {
   const [activeTab, setActiveTab] = useState<
     'accounts' | 'audit' | 'rbac' | 'backup' | 'firebase' | 'tests'
   >('accounts');
+
+  useEffect(() => {
+    if (!requestedTab?.tab) return;
+    const valid = ['accounts', 'audit', 'rbac', 'backup', 'firebase', 'tests'];
+    if (valid.includes(requestedTab.tab)) {
+      setActiveTab(requestedTab.tab as typeof activeTab);
+    }
+  }, [requestedTab]);
   const [selectedRoleForRBAC, setSelectedRoleForRBAC] = useState<RoleType>('membro');
 
   const [auditSearch, setAuditSearch] = useState('');

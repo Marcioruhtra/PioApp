@@ -1075,3 +1075,123 @@ export function buildAccountLedger(params: {
   };
 }
 
+export interface QuickProofOption {
+  id: string;
+  kind: 'quota_balance' | 'quota_single' | 'fee_item';
+  feeDefinitionId: string;
+  label: string;
+  subtitle: string;
+  amountInCents: number;
+}
+
+/**
+ * Retorna comprovativos rejeitados de um membro que ainda não possuem um reenvio corrigido posterior.
+ */
+export function getUnresolvedRejectedProofs(
+  proofs: PaymentProofReport[] = [],
+  memberId?: string | null
+): PaymentProofReport[] {
+  if (!memberId) return [];
+  const memberProofs = proofs.filter((p) => p && p.memberId === memberId);
+  const replacedIds = new Set(
+    memberProofs
+      .map((p) => p.resubmittedFromProofId)
+      .filter((id): id is string => Boolean(id))
+  );
+  return memberProofs
+    .filter((p) => p.status === 'rejeitado' && !replacedIds.has(p.id))
+    .sort((a, b) => (b.verifiedAt || b.createdAt || '').localeCompare(a.verifiedAt || a.createdAt || ''));
+}
+
+/**
+ * Constrói atalhos inteligentes para o formulário de Reportar Pagamento no Portal do Membro,
+ * ligando diretamente a dívida de quotas em aberto e as taxas/contribuições ativas da Tesouraria.
+ */
+export function buildQuickProofItemsForMember(params: {
+  memberQuotaSummary: MemberQuotaSummary | null;
+  selectableFees: FeeDefinition[];
+  defaultQuotaFeeId?: string;
+}): QuickProofOption[] {
+  const { memberQuotaSummary, selectableFees, defaultQuotaFeeId } = params;
+  const items: QuickProofOption[] = [];
+
+  const quotaFee =
+    selectableFees.find((f) => f.id === defaultQuotaFeeId) ||
+    selectableFees.find((f) => f.id === DEFAULT_QUOTA_FEE_ID) ||
+    selectableFees.find((f) => f.category === 'quota_diaria' || f.category === 'quota_mensal') ||
+    selectableFees[0];
+
+  if (memberQuotaSummary && quotaFee) {
+    if (memberQuotaSummary.balanceDueInCents > 0) {
+      const periods = memberQuotaSummary.remainingPeriods;
+      items.push({
+        id: 'quick-quota-balance',
+        kind: 'quota_balance',
+        feeDefinitionId: quotaFee.id,
+        label: 'Regularizar Saldo Total de Quotas em Aberto',
+        subtitle: `${periods > 0 ? `${periods} ${memberQuotaSummary.frequency === 'domingo' ? 'domingo(s)' : 'mês(es)'} em aberto` : 'Saldo de regularização'} · ${quotaFee.title}`,
+        amountInCents: memberQuotaSummary.balanceDueInCents,
+      });
+    }
+
+    if (
+      memberQuotaSummary.unitQuotaInCents > 0 &&
+      memberQuotaSummary.unitQuotaInCents !== memberQuotaSummary.balanceDueInCents
+    ) {
+      items.push({
+        id: 'quick-quota-single',
+        kind: 'quota_single',
+        feeDefinitionId: quotaFee.id,
+        label: memberQuotaSummary.frequency === 'domingo' ? 'Pagar 1 Quota (Domingo)' : 'Pagar 1 Quota Mensal',
+        subtitle: quotaFee.title,
+        amountInCents: memberQuotaSummary.unitQuotaInCents,
+      });
+    }
+  }
+
+  for (const fee of selectableFees) {
+    if (quotaFee && fee.id === quotaFee.id) continue;
+    if (!fee.active || fee.amountInCents <= 0) continue;
+    items.push({
+      id: `quick-fee-${fee.id}`,
+      kind: 'fee_item',
+      feeDefinitionId: fee.id,
+      label: fee.title,
+      subtitle:
+        fee.category === 'contribuicao_atividade'
+          ? 'Contribuição de Atividade'
+          : fee.category === 'doacao'
+          ? 'Doação / Oferta'
+          : 'Taxa Institucional',
+      amountInCents: fee.amountInCents,
+    });
+  }
+
+  return items;
+}
+
+/**
+ * Localiza o recibo oficial emitido na Tesouraria a partir de um comprovativo confirmado.
+ */
+export function findMatchingReceiptForProof(
+  proof: PaymentProofReport,
+  receipts: PaymentReceipt[] = []
+): PaymentReceipt | undefined {
+  if (!proof || !Array.isArray(receipts)) return undefined;
+  return (
+    receipts.find(
+      (r) =>
+        r.memberId === proof.memberId &&
+        Boolean(proof.referenceCode) &&
+        r.referenceOrProof === proof.referenceCode &&
+        r.amountPaidInCents === proof.amountInCents
+    ) ||
+    receipts.find(
+      (r) =>
+        r.memberId === proof.memberId &&
+        r.feeDefinitionId === proof.feeDefinitionId &&
+        r.amountPaidInCents === proof.amountInCents &&
+        (!proof.createdAt || !r.paidAt || r.paidAt >= proof.createdAt)
+    )
+  );
+}

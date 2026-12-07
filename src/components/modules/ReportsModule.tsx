@@ -16,6 +16,7 @@ import { buildSafeCsv, triggerCsvDownload } from '../../utils/fileUpload';
 import { ROLE_LABELS, hasViewActivityFinancialsPermission } from '../../services/permissionService';
 import { OfficialDocumentSignatures } from '../documents';
 import { getMemberTeamLabel } from '../../services/accountSyncService';
+import { computeTrainingProgressPct } from '../../utils/associateTrainingUtils';
 
 export const ReportsModule: React.FC = () => {
   const { state, can, currentUser } = useClub();
@@ -204,7 +205,7 @@ export const ReportsModule: React.FC = () => {
       </div>
 
       {/* Visualização do Relatório Oficial */}
-      <div className="bg-white p-4 sm:p-8 rounded-xl border border-slate-200 shadow-xs print:p-0 print:border-none w-full max-w-full min-w-0">
+      <div className="printable-report-sheet bg-white p-4 sm:p-8 rounded-xl border border-slate-200 shadow-xs print:p-0 print:border-none print:bg-white print:text-slate-900 w-full max-w-full min-w-0">
         {/* Cabeçalho do Relatório */}
         <div className="border-b-2 border-slate-900 pb-4 mb-6 text-center">
           <div className="text-xs uppercase tracking-widest text-slate-500 font-bold">
@@ -240,17 +241,25 @@ export const ReportsModule: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
-                {state.members.map((m) => (
-                  <tr key={m.id}>
-                    <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{m.id}</td>
-                    <td className="py-2.5 px-3">{m.manualNumber}</td>
-                    <td className="py-2.5 px-3 font-semibold text-slate-900">{m.fullName}</td>
-                    <td className="py-2.5 px-3 capitalize">{m.category}</td>
-                    <td className="py-2.5 px-3">{getMemberTeamLabel(m, state.users)}</td>
-                    <td className="py-2.5 px-3 font-mono">{m.identityCardNumber}</td>
-                    <td className="py-2.5 px-3 capitalize">{m.status}</td>
+                {state.members.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-slate-400">
+                      Nenhum membro registado no efetivo atual do clube.
+                    </td>
                   </tr>
-                ))}
+                ) : (
+                  state.members.map((m) => (
+                    <tr key={m.id}>
+                      <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{m.id}</td>
+                      <td className="py-2.5 px-3">{m.manualNumber}</td>
+                      <td className="py-2.5 px-3 font-semibold text-slate-900">{m.fullName}</td>
+                      <td className="py-2.5 px-3 capitalize">{m.category}</td>
+                      <td className="py-2.5 px-3">{getMemberTeamLabel(m, state.users)}</td>
+                      <td className="py-2.5 px-3 font-mono">{m.identityCardNumber}</td>
+                      <td className="py-2.5 px-3 capitalize">{m.status}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -272,29 +281,37 @@ export const ReportsModule: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
-                {state.receipts.map((r) => {
-                  const isVoid = Boolean(r.isCancelled || r.status === 'anulado');
-                  return (
-                    <tr key={r.id} className={isVoid ? 'opacity-60 bg-rose-50/30' : ''}>
-                      <td className="py-2.5 px-3 font-mono font-bold">{r.receiptNumber}</td>
-                      <td className="py-2.5 px-3 font-semibold">{r.memberName}</td>
-                      <td className="py-2.5 px-3">{r.feeTitle}</td>
-                      <td className="py-2.5 px-3">{r.periodLabel}</td>
-                      <td className={`py-2.5 px-3 font-bold ${isVoid ? 'line-through text-rose-700' : 'text-slate-900'}`}>
-                        {formatKz(r.amountPaidInCents)}
-                      </td>
-                      <td className="py-2.5 px-3 capitalize">{r.paymentMethod.replace(/_/g, ' ')}</td>
-                      <td className="py-2.5 px-3">{formatDateAO(r.paidAt)}</td>
-                      <td className="py-2.5 px-3 font-bold">
-                        {isVoid ? (
-                          <span className="text-rose-700">Anulado</span>
-                        ) : (
-                          <span className="text-emerald-700">Válido</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
+                {state.receipts.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-8 text-center text-slate-400">
+                      Nenhum recibo financeiro emitido até ao momento.
+                    </td>
+                  </tr>
+                ) : (
+                  state.receipts.map((r) => {
+                    const isVoid = Boolean(r.isCancelled || r.status === 'anulado');
+                    return (
+                      <tr key={r.id} className={isVoid ? 'opacity-60 bg-rose-50/30' : ''}>
+                        <td className="py-2.5 px-3 font-mono font-bold">{r.receiptNumber}</td>
+                        <td className="py-2.5 px-3 font-semibold">{r.memberName}</td>
+                        <td className="py-2.5 px-3">{r.feeTitle}</td>
+                        <td className="py-2.5 px-3">{r.periodLabel}</td>
+                        <td className={`py-2.5 px-3 font-bold ${isVoid ? 'line-through text-rose-700' : 'text-slate-900'}`}>
+                          {formatKz(r.amountPaidInCents)}
+                        </td>
+                        <td className="py-2.5 px-3 capitalize">{r.paymentMethod.replace(/_/g, ' ')}</td>
+                        <td className="py-2.5 px-3">{formatDateAO(r.paidAt)}</td>
+                        <td className="py-2.5 px-3 font-bold">
+                          {isVoid ? (
+                            <span className="text-rose-700">Anulado</span>
+                          ) : (
+                            <span className="text-emerald-700">Válido</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -315,17 +332,25 @@ export const ReportsModule: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
-                {state.activities.map((a) => (
-                  <tr key={a.id}>
-                    <td className="py-2.5 px-3 font-mono font-bold">{a.id}</td>
-                    <td className="py-2.5 px-3 font-semibold">{a.title}</td>
-                    <td className="py-2.5 px-3">{formatDateAO(a.startDate)}</td>
-                    <td className="py-2.5 px-3">{a.location}</td>
-                    <td className="py-2.5 px-3 capitalize">{a.stage}</td>
-                    {canViewActivityFinancials && <td className="py-2.5 px-3">{formatKz(a.costEstimatedInCents)}</td>}
-                    {canViewActivityFinancials && <td className="py-2.5 px-3 font-bold">{formatKz(a.costApprovedInCents)}</td>}
+                {state.activities.length === 0 ? (
+                  <tr>
+                    <td colSpan={canViewActivityFinancials ? 7 : 5} className="py-8 text-center text-slate-400">
+                      Nenhuma atividade registada no calendário do clube.
+                    </td>
                   </tr>
-                ))}
+                ) : (
+                  state.activities.map((a) => (
+                    <tr key={a.id}>
+                      <td className="py-2.5 px-3 font-mono font-bold">{a.id}</td>
+                      <td className="py-2.5 px-3 font-semibold">{a.title}</td>
+                      <td className="py-2.5 px-3">{formatDateAO(a.startDate)}</td>
+                      <td className="py-2.5 px-3">{a.location}</td>
+                      <td className="py-2.5 px-3 capitalize">{a.stage}</td>
+                      {canViewActivityFinancials && <td className="py-2.5 px-3">{formatKz(a.costEstimatedInCents)}</td>}
+                      {canViewActivityFinancials && <td className="py-2.5 px-3 font-bold">{formatKz(a.costApprovedInCents)}</td>}
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -345,27 +370,35 @@ export const ReportsModule: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
-                {state.trainingProgress.map((tp) => {
-                  const mem = state.members.find((m) => m.id === tp.memberId);
-                  const pct = Math.round((tp.completedRequirements.length / tp.totalRequirements) * 100);
+                {state.trainingProgress.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-400">
+                      Nenhum registo de formação em módulos ou medalhas encontrado.
+                    </td>
+                  </tr>
+                ) : (
+                  state.trainingProgress.map((tp) => {
+                    const mem = state.members.find((m) => m.id === tp.memberId);
+                    const pct = computeTrainingProgressPct(tp);
 
-                  return (
-                    <tr key={tp.id}>
-                      <td className="py-2.5 px-3 font-semibold">{mem?.fullName || tp.memberId}</td>
-                      <td className="py-2.5 px-3">{tp.type === 'classe' ? 'Módulo' : 'Medalha'}</td>
-                      <td className="py-2.5 px-3 font-bold">{tp.targetTitle}</td>
-                      <td className="py-2.5 px-3 font-bold text-blue-900">{pct}% ({tp.completedRequirements.length}/{tp.totalRequirements})</td>
-                      <td className="py-2.5 px-3">{tp.instructorName}</td>
-                      <td className="py-2.5 px-3 font-bold">
-                        {tp.finalAuthorizedApproval ? (
-                          <span className="text-emerald-700">Aprovada</span>
-                        ) : (
-                          <span className="text-amber-700">Pendente</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
+                    return (
+                      <tr key={tp.id}>
+                        <td className="py-2.5 px-3 font-semibold">{mem?.fullName || tp.memberId}</td>
+                        <td className="py-2.5 px-3">{tp.type === 'classe' ? 'Módulo' : 'Medalha'}</td>
+                        <td className="py-2.5 px-3 font-bold">{tp.targetTitle}</td>
+                        <td className="py-2.5 px-3 font-bold text-blue-900">{pct}% ({tp.completedRequirements.length}/{tp.totalRequirements})</td>
+                        <td className="py-2.5 px-3">{tp.instructorName}</td>
+                        <td className="py-2.5 px-3 font-bold">
+                          {tp.finalAuthorizedApproval ? (
+                            <span className="text-emerald-700">Aprovada</span>
+                          ) : (
+                            <span className="text-amber-700">Pendente</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>

@@ -19,6 +19,7 @@ import { MemberReconfirmationForm } from '../members/MemberReconfirmationForm';
 import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
 import { Member, MemberEnrollmentRequest, MemberReconfirmationReviewRequest } from '../../types';
 import { formatDateTimeAO, getAngolaCurrentYear } from '../../utils/date';
+import { formatKz } from '../../utils/currency';
 import {
   evaluateEnrollmentAvailability,
   findMemberForReconfirmation,
@@ -706,6 +707,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                         : 'Entrega presencial na Secretaria do Clube'}
                     </span>
                   </div>
+                  {(submittedRequest.enrollmentFeeReported || submittedRequest.enrollmentFeePaymentMode === 'pagar_depois') && (
+                    <div className="sm:col-span-2">
+                      <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block">Taxa de Inscrição (Tesouraria)</span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        {submittedRequest.enrollmentFeePaymentMode === 'pagar_agora' && submittedRequest.enrollmentFeeReported
+                          ? `${submittedRequest.enrollmentFeeReported.feeTitle} · ${formatKz(submittedRequest.enrollmentFeeReported.amountInCents)} (Comprovativo Ref: ${submittedRequest.enrollmentFeeReported.referenceCode} enviado à Tesouraria)`
+                          : 'Selecionou regularizar depois junto da Tesouraria'}
+                      </span>
+                    </div>
+                  )}
+                  {submittedRequest.candidateSignatureBase64 && (
+                    <div className="sm:col-span-2">
+                      <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block">Assinaturas Digitais no Ecrã</span>
+                      <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+                        Candidato assinado{submittedRequest.guardianSignatureBase64 ? ' · Encarregado de Educação assinado' : ''}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-end gap-2 pt-2">
@@ -732,6 +751,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <MemberRegistrationForm
                 mode="self_enrollment"
                 units={state.settings.units}
+                enableDigitalSignatures={true}
+                enrollmentFeeConfig={state.settings.enrollmentConfig}
+                accounts={state.accounts}
+                fees={state.fees}
                 onSubmit={async (formData) => {
                   const res = await submitEnrollmentRequest(formData);
                   if (res.success && res.request) {

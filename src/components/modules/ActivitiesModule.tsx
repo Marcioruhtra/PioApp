@@ -81,7 +81,11 @@ import {
   parseDeliberationsToTaskDrafts,
 } from '../../utils/activityUtils';
 
-export const ActivitiesModule: React.FC = () => {
+interface ActivitiesModuleProps {
+  requestedTab?: { tab: string; ts: number } | null;
+}
+
+export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab }) => {
   const [isSyncingCalendar, setIsSyncingCalendar] = useState(false);
   const [calendarSyncMsg, setCalendarSyncMsg] = useState<string | null>(null);
 
@@ -142,6 +146,15 @@ export const ActivitiesModule: React.FC = () => {
       setMainTab('atividades');
     }
   }, [canViewAttendanceTab, mainTab]);
+
+  useEffect(() => {
+    if (!requestedTab?.tab) return;
+    if (requestedTab.tab === 'atividades') {
+      setMainTab('atividades');
+    } else if (requestedTab.tab === 'presencas' && canViewAttendanceTab) {
+      setMainTab('presencas');
+    }
+  }, [requestedTab, canViewAttendanceTab]);
 
   // Estados do Sub-módulo de Presenças
   const [attendanceSubTab, setAttendanceSubTab] = useState<'chamada' | 'historico'>('chamada');
@@ -254,6 +267,20 @@ export const ActivitiesModule: React.FC = () => {
     notes: '',
   });
   const [contribError, setContribError] = useState<string | null>(null);
+
+  const openContributionModal = () => {
+    const firstActiveId =
+      state.members.find((m) => m.status === 'ativo')?.id || state.members[0]?.id || 'CUSTOM';
+    setContribForm({
+      memberId: firstActiveId,
+      customDonorName: '',
+      amountStr: '',
+      paymentMethod: 'multicaixa_express',
+      notes: '',
+    });
+    setContribError(null);
+    setIsContributionModalOpen(true);
+  };
 
   const handleRecordContribution = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1331,7 +1358,7 @@ export const ActivitiesModule: React.FC = () => {
                     </span>
                     {(can('treasury', 'CREATE') || can('activities', 'EDIT')) && (
                       <button
-                        onClick={() => setIsContributionModalOpen(true)}
+                        onClick={openContributionModal}
                         className="px-3 py-1 bg-emerald-800 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
                       >
                         + Registar Contribuição/Doação
@@ -2225,7 +2252,7 @@ export const ActivitiesModule: React.FC = () => {
               <div className="flex items-center gap-2">
                 <span className="text-xs text-slate-500 font-medium">Selecionar Atividade:</span>
                 <select
-                  value={attendanceSelectedActivityId}
+                  value={attendanceActivity?.id || attendanceSelectedActivityId}
                   onChange={(e) => setAttendanceSelectedActivityId(e.target.value)}
                   className="px-3 py-1.5 text-xs font-bold border border-slate-300 rounded-lg bg-white text-slate-900 max-w-xs truncate focus:ring-2 focus:ring-blue-900"
                 >
@@ -3613,8 +3640,17 @@ export const ActivitiesModule: React.FC = () => {
                 <input
                   type="radio"
                   name="donorType"
-                  defaultChecked
-                  onChange={() => setContribForm({ ...contribForm, memberId: state.members[0]?.id || '', customDonorName: '' })}
+                  checked={contribForm.memberId !== 'CUSTOM'}
+                  onChange={() =>
+                    setContribForm({
+                      ...contribForm,
+                      memberId:
+                        state.members.find((m) => m.status === 'ativo')?.id ||
+                        state.members[0]?.id ||
+                        '',
+                      customDonorName: '',
+                    })
+                  }
                 />
                 Membro do Clube
               </label>
@@ -3622,6 +3658,7 @@ export const ActivitiesModule: React.FC = () => {
                 <input
                   type="radio"
                   name="donorType"
+                  checked={contribForm.memberId === 'CUSTOM'}
                   onChange={() => setContribForm({ ...contribForm, memberId: 'CUSTOM', customDonorName: '' })}
                 />
                 Doador Externo / Benfeitor (Nome livre)

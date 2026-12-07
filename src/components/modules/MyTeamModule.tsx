@@ -44,7 +44,11 @@ function formatChatTime(iso: string): string {
   }
 }
 
-export const MyTeamModule: React.FC = () => {
+interface MyTeamModuleProps {
+  requestedTab?: { tab: string; ts: number } | null;
+}
+
+export const MyTeamModule: React.FC<MyTeamModuleProps> = ({ requestedTab }) => {
   const {
     state,
     currentUser,
@@ -70,6 +74,13 @@ export const MyTeamModule: React.FC = () => {
 
   const [selectedUnitId, setSelectedUnitId] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'chat' | 'overview' | 'tasks'>('chat');
+
+  useEffect(() => {
+    if (!requestedTab?.tab) return;
+    if (requestedTab.tab === 'chat' || requestedTab.tab === 'overview' || requestedTab.tab === 'tasks') {
+      setActiveTab(requestedTab.tab);
+    }
+  }, [requestedTab]);
   const [messageInput, setMessageInput] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [messagePendingDelete, setMessagePendingDelete] = useState<TeamChatMessage | null>(null);

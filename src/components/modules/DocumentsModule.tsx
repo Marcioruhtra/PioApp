@@ -248,8 +248,15 @@ export const DocumentsModule: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-700">
-                  {filteredDocs.map((doc) => (
-                    <tr key={doc.id} className="hover:bg-slate-50/80 transition-colors">
+                  {filteredDocs.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 px-4 text-center text-slate-400">
+                        Nenhum documento oficial encontrado com os filtros aplicados.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredDocs.map((doc) => (
+                      <tr key={doc.id} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-3 px-4 font-mono font-bold text-slate-900">
                         {doc.documentNumber}
                       </td>
@@ -296,7 +303,8 @@ export const DocumentsModule: React.FC = () => {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                  ))
+                  )}
                 </tbody>
               </table>
             </div>

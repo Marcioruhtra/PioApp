@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   GraduationCap,
   Award,
@@ -42,7 +42,11 @@ const CATEGORY_LABELS: Record<SpecialtyHonor['category'], { label: string; color
   adra: { label: 'ADRA / Comunitária', color: 'bg-teal-100 text-teal-800 border-teal-200' },
 };
 
-export const TrainingModule: React.FC = () => {
+interface TrainingModuleProps {
+  requestedTab?: { tab: string; ts: number } | null;
+}
+
+export const TrainingModule: React.FC<TrainingModuleProps> = ({ requestedTab }) => {
   const {
     state,
     can,
@@ -84,6 +88,15 @@ export const TrainingModule: React.FC = () => {
     currentUser.role === 'instrutor';
 
   const [activeTab, setActiveTab] = useState<'classes' | 'specialties' | 'manage_catalog'>('classes');
+
+  useEffect(() => {
+    if (!requestedTab?.tab) return;
+    if (requestedTab.tab === 'classes' || requestedTab.tab === 'specialties') {
+      setActiveTab(requestedTab.tab);
+    } else if (requestedTab.tab === 'manage_catalog' && canManageTrainingCatalog) {
+      setActiveTab('manage_catalog');
+    }
+  }, [requestedTab, canManageTrainingCatalog]);
   const [progressStageFilter, setProgressStageFilter] = useState<'ativos' | 'historico'>('ativos');
   const [progressSearch, setProgressSearch] = useState('');
   const [selectedProgressId, setSelectedProgressId] = useState<string>('');
@@ -154,6 +167,23 @@ export const TrainingModule: React.FC = () => {
     type: 'classe' as 'classe' | 'especialidade',
     targetId: state.classes[0]?.id || '',
   });
+
+  const openEnrollModal = () => {
+    const firstActiveMemberId =
+      state.members.find((m) => m.status === 'ativo')?.id || state.members[0]?.id || '';
+    const initialType: 'classe' | 'especialidade' =
+      activeTab === 'specialties' ? 'especialidade' : 'classe';
+    const initialTargetId =
+      initialType === 'classe'
+        ? state.classes[0]?.id || ''
+        : state.specialties[0]?.id || '';
+    setEnrollForm({
+      memberId: firstActiveMemberId,
+      type: initialType,
+      targetId: initialTargetId,
+    });
+    setIsEnrollModalOpen(true);
+  };
 
   const handleRequirementToggle = (progressId: string, reqIndex: number) => {
     if (
@@ -732,7 +762,7 @@ export const TrainingModule: React.FC = () => {
               </button>
 
               <button
-                onClick={() => setIsEnrollModalOpen(true)}
+                onClick={openEnrollModal}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -1137,7 +1167,10 @@ export const TrainingModule: React.FC = () => {
                   : null;
                 const targetRequirements = (currentItem.type === 'classe' ? classObj?.requirements : specObj?.requirements) || [];
                 const totalReqs = Math.max(currentItem.totalRequirements, targetRequirements.length || 0);
-                const pct = Math.round((currentItem.completedRequirements.length / totalReqs) * 100);
+                const pct =
+                  totalReqs > 0
+                    ? Math.min(100, Math.round((currentItem.completedRequirements.length / totalReqs) * 100))
+                    : 0;
 
                 return (
                   <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs space-y-5">
@@ -1385,7 +1418,8 @@ export const TrainingModule: React.FC = () => {
                 setEnrollForm({
                   ...enrollForm,
                   type: e.target.value as 'classe' | 'especialidade',
-                  targetId: e.target.value === 'classe' ? state.classes[0]?.id : state.specialties[0]?.id,
+                  targetId:
+                    (e.target.value === 'classe' ? state.classes[0]?.id : state.specialties[0]?.id) || '',
                 })
               }
               className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900"

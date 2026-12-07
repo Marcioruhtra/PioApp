@@ -62,6 +62,11 @@ const MainAppContent: React.FC = () => {
   });
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
   const [activeModule, setActiveModule] = useState<ModuleName>('dashboard');
+  const [navigationIntent, setNavigationIntent] = useState<{
+    module: ModuleName;
+    tab: string;
+    ts: number;
+  } | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
@@ -236,7 +241,7 @@ const MainAppContent: React.FC = () => {
   );
 
   const navigateToModule = React.useCallback(
-    (mod: ModuleName) => {
+    (mod: ModuleName, tab?: string) => {
       if (mod === 'member_portal' && !hasMemberPortalAccess(currentUser, state.members)) {
         addToast(
           'Acesso Negado ao Portal do Membro',
@@ -252,6 +257,11 @@ const MainAppContent: React.FC = () => {
           'warning'
         );
         return;
+      }
+      if (tab) {
+        setNavigationIntent({ module: mod, tab, ts: Date.now() });
+      } else {
+        setNavigationIntent(null);
       }
       setActiveModule(mod);
     },
@@ -356,23 +366,58 @@ const MainAppContent: React.FC = () => {
               <DashboardModule onNavigate={navigateToModule} />
             )}
             {activeModule === 'associate_director' && canAccessModule('associate_director') && (
-              <AssociateDirectorModule onNavigate={navigateToModule} />
+              <AssociateDirectorModule
+                onNavigate={navigateToModule}
+                requestedTab={navigationIntent?.module === 'associate_director' ? navigationIntent : null}
+              />
             )}
-            {activeModule === 'members' && canAccessModule('members') && <MembersModule />}
-            {activeModule === 'treasury' && canAccessModule('treasury') && <TreasuryModule />}
-            {activeModule === 'activities' && canAccessModule('activities') && <ActivitiesModule />}
-            {activeModule === 'training' && canAccessModule('training') && <TrainingModule />}
+            {activeModule === 'members' && canAccessModule('members') && (
+              <MembersModule
+                requestedTab={navigationIntent?.module === 'members' ? navigationIntent : null}
+              />
+            )}
+            {activeModule === 'treasury' && canAccessModule('treasury') && (
+              <TreasuryModule
+                requestedTab={navigationIntent?.module === 'treasury' ? navigationIntent : null}
+              />
+            )}
+            {activeModule === 'activities' && canAccessModule('activities') && (
+              <ActivitiesModule
+                requestedTab={navigationIntent?.module === 'activities' ? navigationIntent : null}
+              />
+            )}
+            {activeModule === 'training' && canAccessModule('training') && (
+              <TrainingModule
+                requestedTab={navigationIntent?.module === 'training' ? navigationIntent : null}
+              />
+            )}
             {activeModule === 'documents' && canAccessModule('documents') && <DocumentsModule />}
-            {activeModule === 'member_portal' && canAccessModule('member_portal') && <MemberPortalModule />}
+            {activeModule === 'member_portal' && canAccessModule('member_portal') && (
+              <MemberPortalModule
+                requestedTab={navigationIntent?.module === 'member_portal' ? navigationIntent : null}
+              />
+            )}
             {activeModule === 'requests' && canAccessModule('requests') && <CircularsModule />}
             {activeModule === 'reports' && canAccessModule('reports') && <ReportsModule />}
             {activeModule === 'settings' && canAccessModule('settings') && <SettingsModule />}
-            {activeModule === 'audit' && canAccessModule('audit') && <AuditAndAdminModule />}
-            {activeModule === 'chaplaincy' && canAccessModule('chaplaincy') && <ChaplaincyModule />}
+            {activeModule === 'audit' && canAccessModule('audit') && (
+              <AuditAndAdminModule
+                requestedTab={navigationIntent?.module === 'audit' ? navigationIntent : null}
+              />
+            )}
+            {activeModule === 'chaplaincy' && canAccessModule('chaplaincy') && (
+              <ChaplaincyModule
+                requestedTab={navigationIntent?.module === 'chaplaincy' ? navigationIntent : null}
+              />
+            )}
             {activeModule === 'suggestions' && canAccessModule('suggestions') && <SuggestionsModule />}
             {activeModule === 'messaging' && canAccessModule('messaging') && <MessagingModule />}
             {activeModule === 'music' && canAccessModule('music') && <MusicModule />}
-            {activeModule === 'my_team' && canAccessModule('my_team') && <MyTeamModule />}
+            {activeModule === 'my_team' && canAccessModule('my_team') && (
+              <MyTeamModule
+                requestedTab={navigationIntent?.module === 'my_team' ? navigationIntent : null}
+              />
+            )}
           </div>
         </main>
       </div>

@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Banknote,
+  Building2,
+  CreditCard,
   Download,
   Eye,
   FileText,
@@ -8,22 +11,39 @@ import {
   Loader2,
   Lock,
   Paperclip,
+  PenTool,
   RefreshCw,
+  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
 import {
   EnrollmentDocumentDeliveryMethod,
   EnrollmentEditScope,
+  EnrollmentScheduleConfig,
+  FeeDefinition,
   MemberCategory,
+  PaymentMethod,
+  TreasuryAccount,
 } from '../../types';
 import {
+  calculateAgeYears,
   evaluateIdentityCardValidity,
   formatDateAO,
   generateManualNumber,
   getTodayISODate,
 } from '../../utils/date';
+import { formatKz } from '../../utils/currency';
 import { downloadDocumentFile, processProofFile } from '../../utils/fileUpload';
+import {
+  analyzeFileQuality,
+  AttachmentQualityReport,
+} from '../../utils/attachmentQuality';
+import {
+  AttachmentQualityBadge,
+  StoredQualityPill,
+} from '../common/AttachmentQualityBadge';
+import { SignaturePad } from '../common/SignaturePad';
 import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentViewerModal';
 import {
   ALL_ENROLLMENT_EDIT_SCOPES,
@@ -54,42 +74,90 @@ interface MemberRegistrationFormProps {
   allowedEditScopes?: EnrollmentEditScope[];
   candidateEditNote?: string;
   submitLabel?: string;
+  enableDigitalSignatures?: boolean;
+  enrollmentFeeConfig?: EnrollmentScheduleConfig;
+  accounts?: TreasuryAccount[];
+  fees?: FeeDefinition[];
+  hideEnrollmentFeeSection?: boolean;
 }
 
 const createEmptyFormData = (
   defaultCategory: MemberCategory,
-  mode: 'secretary' | 'self_enrollment'
-): MemberRegistrationFormData => ({
-  manualNumber: '',
-  fullName: '',
-  birthDate: '',
-  gender: 'M',
-  identityCardNumber: '',
-  identityCardExpiryDate: '',
-  phone: '',
-  email: '',
-  address: '',
-  category: defaultCategory,
-  unitOrTeam: '',
-  guardianName: '',
-  guardianPhone: '',
-  emergencyName: '',
-  emergencyRelationship: '',
-  emergencyPhone: '',
-  bloodType: '',
-  allergiesOrMedicalNotes: '',
-  investitureDate: '',
-  professionalCourse: '',
-  joinedDate:
-    mode === 'secretary' && defaultCategory !== 'aspirante'
-      ? getTodayISODate()
-      : '',
-  documentDeliveryMethod: mode === 'self_enrollment' ? '' : 'presencial',
-  biDocumentFileName: '',
-  biDocumentBase64: '',
-  photoDocumentFileName: '',
-  photoDocumentBase64: '',
-});
+  mode: 'secretary' | 'self_enrollment',
+  enrollmentFeeConfig?: EnrollmentScheduleConfig,
+  accounts?: TreasuryAccount[]
+): MemberRegistrationFormData => {
+  const defaultAccount =
+    (enrollmentFeeConfig?.enrollmentFeeAccountId &&
+      accounts?.find((a) => a.id === enrollmentFeeConfig.enrollmentFeeAccountId)) ||
+    accounts?.find((a) => a.active) ||
+    accounts?.[0];
+
+  return {
+    manualNumber: '',
+    fullName: '',
+    birthDate: '',
+    gender: 'M',
+    identityCardNumber: '',
+    identityCardExpiryDate: '',
+    phone: '',
+    email: '',
+    address: '',
+    category: defaultCategory,
+    unitOrTeam: '',
+    guardianName: '',
+    guardianPhone: '',
+    emergencyName: '',
+    emergencyRelationship: '',
+    emergencyPhone: '',
+    bloodType: '',
+    allergiesOrMedicalNotes: '',
+    investitureDate: '',
+    professionalCourse: '',
+    joinedDate:
+      mode === 'secretary' && defaultCategory !== 'aspirante'
+        ? getTodayISODate()
+        : '',
+    documentDeliveryMethod: mode === 'self_enrollment' ? '' : 'presencial',
+    biDocumentFileName: '',
+    biDocumentBase64: '',
+    biQualityStatus: undefined,
+    biQualityNote: undefined,
+    photoDocumentFileName: '',
+    photoDocumentBase64: '',
+    photoQualityStatus: undefined,
+    photoQualityNote: undefined,
+    candidateSignatureBase64: '',
+    candidateSignedAt: undefined,
+    guardianSignatureBase64: '',
+    guardianSignedAt: undefined,
+    acceptedClubTerms: false,
+    acceptedClubTermsAt: undefined,
+    enrollmentFeePaymentMode: enrollmentFeeConfig?.enrollmentFeeEnabled
+      ? enrollmentFeeConfig.enrollmentFeeRequired
+        ? 'pagar_agora'
+        : undefined
+      : undefined,
+    enrollmentFeeDefinitionId:
+      enrollmentFeeConfig?.enrollmentFeeDefinitionId || 'FEE-INSCRICAO',
+    enrollmentFeeTitle:
+      enrollmentFeeConfig?.enrollmentFeeTitle || 'Taxa de Inscrição',
+    enrollmentFeeAmountInCents: enrollmentFeeConfig?.enrollmentFeeAmountInCents || 0,
+    enrollmentFeePaymentMethod: 'transferencia',
+    enrollmentFeeReferenceCode: '',
+    enrollmentFeePaymentDate: getTodayISODate(),
+    enrollmentFeeAccountId:
+      defaultAccount?.id || enrollmentFeeConfig?.enrollmentFeeAccountId || '',
+    enrollmentFeeAccountName:
+      defaultAccount?.name || enrollmentFeeConfig?.enrollmentFeeAccountName || '',
+    enrollmentFeeAttachmentFileName: '',
+    enrollmentFeeAttachmentBase64: '',
+    enrollmentFeeAttachmentQualityStatus: undefined,
+    enrollmentFeeAttachmentQualityNote: undefined,
+    enrollmentFeeNotes: '',
+    enrollmentFeeLinkedProofId: '',
+  };
+};
 
 export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
   mode,
@@ -102,6 +170,11 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
   allowedEditScopes,
   candidateEditNote,
   submitLabel,
+  enableDigitalSignatures = false,
+  enrollmentFeeConfig,
+  accounts = [],
+  fees: _fees = [],
+  hideEnrollmentFeeSection = false,
 }) => {
   const defaultCategory: MemberCategory =
     initialCategory ||
@@ -117,9 +190,10 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
   const canEditEncarregado = canEditScope('encarregado_emergencia');
   const canEditCategoriaSaude = canEditScope('categoria_saude');
   const canEditDocumentos = canEditScope('documentos');
+  const canEditAssinaturas = canEditScope('assinaturas');
 
   const [formData, setFormData] = useState<MemberRegistrationFormData>(() => {
-    const empty = createEmptyFormData(defaultCategory, mode);
+    const empty = createEmptyFormData(defaultCategory, mode, enrollmentFeeConfig, accounts);
     if (!initialData) return empty;
     return {
       ...empty,
@@ -128,17 +202,48 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
       gender: initialData.gender || empty.gender,
       documentDeliveryMethod:
         initialData.documentDeliveryMethod || empty.documentDeliveryMethod,
+      acceptedClubTerms:
+        initialData.acceptedClubTerms ?? Boolean(initialData.acceptedClubTermsAt),
+      enrollmentFeePaymentMode:
+        initialData.enrollmentFeePaymentMode ?? empty.enrollmentFeePaymentMode,
+      enrollmentFeeDefinitionId:
+        initialData.enrollmentFeeDefinitionId || empty.enrollmentFeeDefinitionId,
+      enrollmentFeeTitle:
+        initialData.enrollmentFeeTitle || empty.enrollmentFeeTitle,
+      enrollmentFeeAmountInCents:
+        initialData.enrollmentFeeAmountInCents ?? empty.enrollmentFeeAmountInCents,
+      enrollmentFeeAccountId:
+        initialData.enrollmentFeeAccountId || empty.enrollmentFeeAccountId,
+      enrollmentFeeAccountName:
+        initialData.enrollmentFeeAccountName || empty.enrollmentFeeAccountName,
+      enrollmentFeePaymentMethod:
+        initialData.enrollmentFeePaymentMethod || empty.enrollmentFeePaymentMethod,
+      enrollmentFeePaymentDate:
+        initialData.enrollmentFeePaymentDate || empty.enrollmentFeePaymentDate,
     };
   });
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isProcessingAttachment, setIsProcessingAttachment] = useState<
-    'bi' | 'photo' | null
+    'bi' | 'photo' | 'fee' | null
   >(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [feeAttachmentError, setFeeAttachmentError] = useState<string | null>(null);
+  const [biQualityReport, setBiQualityReport] = useState<AttachmentQualityReport | null>(null);
+  const [photoQualityReport, setPhotoQualityReport] = useState<AttachmentQualityReport | null>(null);
+  const [feeProofQualityReport, setFeeProofQualityReport] = useState<AttachmentQualityReport | null>(null);
   const [previewDoc, setPreviewDoc] = useState<ViewingDocumentPayload | null>(null);
 
   const biValidity = evaluateIdentityCardValidity(formData.identityCardExpiryDate);
+  const candidateAge = calculateAgeYears(formData.birthDate);
+  const isMinorCandidate = candidateAge !== null && candidateAge < 18;
+  const requiresGuardianSignature =
+    enableDigitalSignatures &&
+    (isMinorCandidate || (formData.guardianName || '').trim().length > 0);
+  const showIntegratedFeeSection =
+    mode === 'self_enrollment' &&
+    Boolean(enrollmentFeeConfig?.enrollmentFeeEnabled) &&
+    !hideEnrollmentFeeSection;
 
   const handleRegBirthDateChange = (dateVal: string) => {
     const autoNumber = generateManualNumber(formData.identityCardNumber, dateVal);
@@ -171,32 +276,103 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
   };
 
   const handleAttachmentUpload = async (
-    target: 'bi' | 'photo',
+    target: 'bi' | 'photo' | 'fee',
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setAttachmentError(null);
+    if (target === 'fee') {
+      setFeeAttachmentError(null);
+    } else {
+      setAttachmentError(null);
+    }
     setFormError(null);
     setIsProcessingAttachment(target);
     try {
+      const slot =
+        target === 'bi' ? 'bi' : target === 'photo' ? 'foto' : 'comprovativo';
+      const qualityReport = await analyzeFileQuality(file, slot);
+
+      if (target === 'bi') {
+        setBiQualityReport(qualityReport);
+      } else if (target === 'photo') {
+        setPhotoQualityReport(qualityReport);
+      } else {
+        setFeeProofQualityReport(qualityReport);
+      }
+
+      if (qualityReport.status === 'rejeitado') {
+        const msg =
+          qualityReport.blockingReason ||
+          qualityReport.summaryMessage ||
+          'O ficheiro selecionado não atingiu os requisitos mínimos de legibilidade.';
+        if (target === 'fee') {
+          setFeeAttachmentError(msg);
+          setFormData((prev) => ({
+            ...prev,
+            enrollmentFeeAttachmentFileName: '',
+            enrollmentFeeAttachmentBase64: '',
+            enrollmentFeeAttachmentQualityStatus: 'rejeitado',
+            enrollmentFeeAttachmentQualityNote: msg,
+          }));
+        } else {
+          setAttachmentError(msg);
+          if (target === 'bi') {
+            setFormData((prev) => ({
+              ...prev,
+              biDocumentFileName: '',
+              biDocumentBase64: '',
+              biQualityStatus: 'rejeitado',
+              biQualityNote: msg,
+            }));
+          } else {
+            setFormData((prev) => ({
+              ...prev,
+              photoDocumentFileName: '',
+              photoDocumentBase64: '',
+              photoQualityStatus: 'rejeitado',
+              photoQualityNote: msg,
+            }));
+          }
+        }
+        e.target.value = '';
+        return;
+      }
+
       const processed = await processProofFile(file);
       if (target === 'bi') {
         setFormData((prev) => ({
           ...prev,
           biDocumentFileName: processed.fileName,
           biDocumentBase64: processed.base64,
+          biQualityStatus: qualityReport.status,
+          biQualityNote: qualityReport.summaryMessage,
         }));
-      } else {
+      } else if (target === 'photo') {
         setFormData((prev) => ({
           ...prev,
           photoDocumentFileName: processed.fileName,
           photoDocumentBase64: processed.base64,
+          photoQualityStatus: qualityReport.status,
+          photoQualityNote: qualityReport.summaryMessage,
+        }));
+      } else {
+        setFormData((prev) => ({
+          ...prev,
+          enrollmentFeeAttachmentFileName: processed.fileName,
+          enrollmentFeeAttachmentBase64: processed.base64,
+          enrollmentFeeAttachmentQualityStatus: qualityReport.status,
+          enrollmentFeeAttachmentQualityNote: qualityReport.summaryMessage,
         }));
       }
     } catch (err: any) {
-      setAttachmentError(err?.message || 'Erro ao processar o ficheiro selecionado.');
+      const message = err?.message || 'Erro ao processar o ficheiro selecionado.';
+      if (target === 'fee') {
+        setFeeAttachmentError(message);
+      } else {
+        setAttachmentError(message);
+      }
       e.target.value = '';
     } finally {
       setIsProcessingAttachment(null);
@@ -211,6 +387,11 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
       formData.identityCardNumber,
       formData.birthDate
     );
+
+    const resolvedFeeAccount =
+      accounts.find((a) => a.id === formData.enrollmentFeeAccountId) ||
+      accounts.find((a) => a.active) ||
+      accounts[0];
 
     const normalizedPayload: MemberRegistrationFormData = {
       ...formData,
@@ -227,9 +408,27 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         formData.category === 'embaixador' || formData.category === 'lider'
           ? formData.investitureDate
           : '',
+      enrollmentFeeAccountId:
+        formData.enrollmentFeeAccountId || resolvedFeeAccount?.id || '',
+      enrollmentFeeAccountName:
+        resolvedFeeAccount?.name ||
+        formData.enrollmentFeeAccountName ||
+        enrollmentFeeConfig?.enrollmentFeeAccountName ||
+        '',
     };
 
-    const validation = validateRegistrationFields(normalizedPayload, mode);
+    const validation = validateRegistrationFields(normalizedPayload, mode, {
+      requireDigitalSignatures:
+        mode === 'self_enrollment' &&
+        enableDigitalSignatures &&
+        (!isScopedEdit || canEditAssinaturas),
+      requireClubTerms:
+        mode === 'self_enrollment' &&
+        enableDigitalSignatures &&
+        (!isScopedEdit || canEditAssinaturas),
+      enrollmentConfig: showIntegratedFeeSection ? enrollmentFeeConfig : undefined,
+      requireEnrollmentFeeCheck: showIntegratedFeeSection,
+    });
     if (!validation.valid) {
       setFormError(validation.error || 'Preencha todos os campos obrigatórios.');
       return;
@@ -239,7 +438,12 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
     try {
       const result = await onSubmit(normalizedPayload);
       if (result.success) {
-        setFormData(createEmptyFormData(defaultCategory, mode));
+        setFormData(
+          createEmptyFormData(defaultCategory, mode, enrollmentFeeConfig, accounts)
+        );
+        setBiQualityReport(null);
+        setPhotoQualityReport(null);
+        setFeeProofQualityReport(null);
       } else {
         setFormError(
           result.error ||
@@ -618,10 +822,17 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
 
       {/* SECÇÃO 4: ENCARREGADO DE EDUCAÇÃO */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-            Encarregado de Educação
-          </h4>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-1">
+          <div className="flex items-center gap-2">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Encarregado de Educação
+            </h4>
+            {enableDigitalSignatures && isMinorCandidate && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700">
+                Candidato menor ({candidateAge} anos) · Obrigatório
+              </span>
+            )}
+          </div>
           {isScopedEdit && !canEditEncarregado && (
             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
               <Lock className="w-3 h-3" />
@@ -634,7 +845,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
               Nome do Encarregado{' '}
-              {mode === 'secretary' ? (
+              {mode === 'secretary' || (enableDigitalSignatures && isMinorCandidate) ? (
                 <span className="text-rose-500">*</span>
               ) : (
                 <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
@@ -649,14 +860,14 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
               }
               disabled={!canEditEncarregado}
               className={inputBaseClass}
-              required={mode === 'secretary'}
+              required={mode === 'secretary' || (enableDigitalSignatures && isMinorCandidate)}
             />
           </div>
 
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
               Telefone do Encarregado{' '}
-              {mode === 'secretary' ? (
+              {mode === 'secretary' || (enableDigitalSignatures && isMinorCandidate) ? (
                 <span className="text-rose-500">*</span>
               ) : (
                 <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
@@ -671,7 +882,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
               }
               disabled={!canEditEncarregado}
               className={inputBaseClass}
-              required={mode === 'secretary'}
+              required={mode === 'secretary' || (enableDigitalSignatures && isMinorCandidate)}
             />
           </div>
         </div>
@@ -915,6 +1126,18 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                         />
                       </label>
                     )}
+
+                    {biQualityReport ? (
+                      <AttachmentQualityBadge report={biQualityReport} />
+                    ) : (
+                      formData.biQualityStatus && (
+                        <StoredQualityPill
+                          status={formData.biQualityStatus}
+                          note={formData.biQualityNote}
+                          label="Verificação anterior"
+                        />
+                      )
+                    )}
                   </div>
 
                   {/* Anexo 2: Fotografia */}
@@ -972,13 +1195,16 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                           {canEditDocumentos && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                setPhotoQualityReport(null);
                                 setFormData((prev) => ({
                                   ...prev,
                                   photoDocumentFileName: '',
                                   photoDocumentBase64: '',
-                                }))
-                              }
+                                  photoQualityStatus: undefined,
+                                  photoQualityNote: undefined,
+                                }));
+                              }}
                               className="p-1 text-rose-600 hover:text-rose-800 dark:text-rose-400 dark:hover:text-rose-300"
                               title="Remover fotografia"
                             >
@@ -1002,7 +1228,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                         )}
                         <span className="text-[11px] font-semibold text-blue-900 dark:text-blue-300">
                           {isProcessingAttachment === 'photo'
-                            ? 'A processar fotografia...'
+                            ? 'A analisar qualidade...'
                             : canEditDocumentos
                             ? 'Anexar Fotografia (Imagem ou PDF)'
                             : 'Fotografia protegida pela Secretaria'}
@@ -1021,6 +1247,18 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                         />
                       </label>
                     )}
+
+                    {photoQualityReport ? (
+                      <AttachmentQualityBadge report={photoQualityReport} />
+                    ) : (
+                      formData.photoQualityStatus && (
+                        <StoredQualityPill
+                          status={formData.photoQualityStatus}
+                          note={formData.photoQualityNote}
+                          label="Verificação anterior"
+                        />
+                      )
+                    )}
                   </div>
                 </div>
               </div>
@@ -1028,6 +1266,442 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
           </div>
         </div>
       </div>
+
+      {/* SECÇÃO 7: TAXA DE INSCRIÇÃO INTEGRADA */}
+      {showIntegratedFeeSection && enrollmentFeeConfig && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-1">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+              <Banknote className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>Taxa de Inscrição (Integração com Tesouraria)</span>
+            </h4>
+            <span
+              className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                enrollmentFeeConfig.enrollmentFeeRequired
+                  ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700'
+                  : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700'
+              }`}
+            >
+              {enrollmentFeeConfig.enrollmentFeeRequired
+                ? 'Pagamento Obrigatório no Ato'
+                : 'Opcional no Ato (Ou Regularizar Depois)'}
+            </span>
+          </div>
+
+          <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-slate-800/70 space-y-3.5 text-xs">
+            <div className="flex flex-wrap items-start justify-between gap-3 bg-white dark:bg-slate-900/70 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800/50">
+              <div>
+                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                  {formData.enrollmentFeeTitle ||
+                    enrollmentFeeConfig.enrollmentFeeTitle ||
+                    'Taxa de Inscrição'}
+                </div>
+                <div className="text-lg font-black text-emerald-800 dark:text-emerald-300 font-mono">
+                  {formatKz(
+                    formData.enrollmentFeeAmountInCents ||
+                      enrollmentFeeConfig.enrollmentFeeAmountInCents ||
+                      0
+                  )}
+                </div>
+              </div>
+
+              {(enrollmentFeeConfig.enrollmentFeeAccountName ||
+                enrollmentFeeConfig.enrollmentFeeAccountNumber) && (
+                <div className="text-left sm:text-right">
+                  <div className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    <Building2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                    <span>{enrollmentFeeConfig.enrollmentFeeAccountName || 'Conta do Clube'}</span>
+                  </div>
+                  {enrollmentFeeConfig.enrollmentFeeAccountNumber && (
+                    <div className="font-mono text-[11px] font-bold text-blue-900 dark:text-blue-300 mt-0.5">
+                      {enrollmentFeeConfig.enrollmentFeeAccountNumber}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {enrollmentFeeConfig.enrollmentFeeInstructions && (
+              <p className="text-[11px] text-slate-700 dark:text-slate-300 bg-white/80 dark:bg-slate-900/50 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 leading-relaxed">
+                <strong>Instruções da Tesouraria:</strong>{' '}
+                {enrollmentFeeConfig.enrollmentFeeInstructions}
+              </p>
+            )}
+
+            {!enrollmentFeeConfig.enrollmentFeeRequired && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      enrollmentFeePaymentMode: 'pagar_agora',
+                    }))
+                  }
+                  className={`p-3 rounded-lg border text-left transition-all ${
+                    formData.enrollmentFeePaymentMode === 'pagar_agora'
+                      ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
+                  }`}
+                >
+                  <div className="font-bold flex items-center gap-1.5">
+                    <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    <span>Pagar agora e enviar comprovativo</span>
+                  </div>
+                  <p className="text-[11px] opacity-80 mt-0.5">
+                    O comprovativo segue diretamente para a fila de conferência da Tesouraria.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFeeAttachmentError(null);
+                    setFeeProofQualityReport(null);
+                    setFormData((prev) => ({
+                      ...prev,
+                      enrollmentFeePaymentMode: 'pagar_depois',
+                    }));
+                  }}
+                  className={`p-3 rounded-lg border text-left transition-all ${
+                    formData.enrollmentFeePaymentMode === 'pagar_depois'
+                      ? 'border-blue-700 bg-blue-50 dark:bg-blue-900/30 text-blue-950 dark:text-blue-200 ring-1 ring-blue-600'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-400'
+                  }`}
+                >
+                  <div className="font-bold flex items-center gap-1.5">
+                    <Banknote className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                    <span>Regularizar depois na Tesouraria</span>
+                  </div>
+                  <p className="text-[11px] opacity-80 mt-0.5">
+                    Conclua a inscrição agora e pague a taxa presencialmente ou no Portal após aprovação.
+                  </p>
+                </button>
+              </div>
+            )}
+
+            {formData.enrollmentFeePaymentMode === 'pagar_agora' && (
+              <div className="space-y-3 pt-1">
+                {feeAttachmentError && (
+                  <div className="p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-lg text-[11px] flex items-center gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                    <span>{feeAttachmentError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                      Método de Pagamento <span className="text-rose-500">*</span>
+                    </label>
+                    <select
+                      value={formData.enrollmentFeePaymentMethod || 'transferencia'}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          enrollmentFeePaymentMethod: e.target.value as PaymentMethod,
+                        })
+                      }
+                      className={inputBaseClass}
+                      required
+                    >
+                      <option value="transferencia">Transferência Bancária</option>
+                      <option value="multicaixa">Multicaixa Express / TPA</option>
+                      <option value="deposito">Depósito Bancário</option>
+                      <option value="numerario">Numerário (Com Talão)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                      Referência / Nº Operação <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: TRF-2026-88412"
+                      value={formData.enrollmentFeeReferenceCode || ''}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          enrollmentFeeReferenceCode: e.target.value,
+                        })
+                      }
+                      className={`${inputBaseClass} font-mono`}
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                      Data do Pagamento <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={formData.enrollmentFeePaymentDate || getTodayISODate()}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          enrollmentFeePaymentDate: e.target.value,
+                        })
+                      }
+                      className={inputBaseClass}
+                      required
+                    />
+                  </div>
+                </div>
+
+                {accounts.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                        Conta de Destino
+                      </label>
+                      <select
+                        value={formData.enrollmentFeeAccountId || ''}
+                        onChange={(e) => {
+                          const acc = accounts.find((a) => a.id === e.target.value);
+                          setFormData({
+                            ...formData,
+                            enrollmentFeeAccountId: e.target.value,
+                            enrollmentFeeAccountName: acc?.name || '',
+                          });
+                        }}
+                        className={inputBaseClass}
+                      >
+                        {accounts
+                          .filter((a) => a.active)
+                          .map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.name}
+                              {acc.accountNumber ? ` (${acc.accountNumber})` : ''}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                        Observação (Opcional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ex: Pago pelo encarregado via Multicaixa"
+                        value={formData.enrollmentFeeNotes || ''}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            enrollmentFeeNotes: e.target.value,
+                          })
+                        }
+                        className={inputBaseClass}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 space-y-2">
+                  <label className="block font-semibold text-slate-800 dark:text-slate-200 text-[11px]">
+                    Comprovativo do Pagamento da Taxa <span className="text-rose-500">*</span>
+                  </label>
+                  {formData.enrollmentFeeAttachmentBase64 ? (
+                    <div className="flex items-center justify-between gap-1.5 p-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded text-[11px] text-emerald-900 dark:text-emerald-200">
+                      <span className="flex items-center gap-1.5 truncate font-medium min-w-0">
+                        <FileText className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                        <span className="truncate">
+                          {formData.enrollmentFeeAttachmentFileName}
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewDoc({
+                              title: 'Comprovativo da Taxa de Inscrição',
+                              fileName:
+                                formData.enrollmentFeeAttachmentFileName ||
+                                'comprovativo-taxa',
+                              base64: formData.enrollmentFeeAttachmentBase64 || '',
+                            })
+                          }
+                          className="p-1 text-blue-800 hover:text-blue-950 dark:text-blue-300 dark:hover:text-blue-100"
+                          title="Visualizar comprovativo"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadDocumentFile(
+                              formData.enrollmentFeeAttachmentBase64 || '',
+                              formData.enrollmentFeeAttachmentFileName ||
+                                'comprovativo-taxa'
+                            )
+                          }
+                          className="p-1 text-slate-700 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+                          title="Baixar comprovativo"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFeeProofQualityReport(null);
+                            setFormData((prev) => ({
+                              ...prev,
+                              enrollmentFeeAttachmentFileName: '',
+                              enrollmentFeeAttachmentBase64: '',
+                              enrollmentFeeAttachmentQualityStatus: undefined,
+                              enrollmentFeeAttachmentQualityNote: undefined,
+                            }));
+                          }}
+                          className="p-1 text-rose-600 hover:text-rose-800 dark:text-rose-400 dark:hover:text-rose-300"
+                          title="Remover comprovativo"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <label className="flex flex-col items-center justify-center p-3 border border-dashed border-emerald-300 dark:border-emerald-700 rounded-lg text-center gap-1 hover:bg-emerald-50/40 dark:hover:bg-slate-700/50 cursor-pointer">
+                      {isProcessingAttachment === 'fee' ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-emerald-700 dark:text-emerald-400" />
+                      ) : (
+                        <Upload className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                      )}
+                      <span className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-300">
+                        {isProcessingAttachment === 'fee'
+                          ? 'A verificar legibilidade do comprovativo...'
+                          : 'Anexar Comprovativo Bancário / Talão (PDF ou Imagem)'}
+                      </span>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                        PDF, JPG, PNG · Validação prévia automática de legibilidade
+                      </span>
+                      <input
+                        type="file"
+                        accept=".pdf,image/*"
+                        onChange={(e) => handleAttachmentUpload('fee', e)}
+                        className="hidden"
+                      />
+                    </label>
+                  )}
+
+                  {feeProofQualityReport ? (
+                    <AttachmentQualityBadge report={feeProofQualityReport} />
+                  ) : (
+                    formData.enrollmentFeeAttachmentQualityStatus && (
+                      <StoredQualityPill
+                        status={formData.enrollmentFeeAttachmentQualityStatus}
+                        note={formData.enrollmentFeeAttachmentQualityNote}
+                        label="Comprovativo"
+                      />
+                    )
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECÇÃO 8: ASSINATURA DIGITAL NO ECRÃ & COMPROMISSO */}
+      {mode === 'self_enrollment' && enableDigitalSignatures && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+              <PenTool className="w-4 h-4 text-blue-800 dark:text-blue-400" />
+              <span>Assinatura Digital no Ecrã & Compromisso</span>
+            </h4>
+            {isScopedEdit && !canEditAssinaturas && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                <Lock className="w-3 h-3" />
+                Protegido pela Secretaria
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <SignaturePad
+              label="Assinatura Digital do Candidato"
+              subtitle="Assinatura obrigatória do próprio candidato a membro."
+              value={formData.candidateSignatureBase64}
+              signedAt={formData.candidateSignedAt}
+              signerNameHint={formData.fullName}
+              required
+              badgeText="Obrigatória"
+              badgeVariant="required"
+              disabled={isScopedEdit && !canEditAssinaturas}
+              onChange={(base64, signedAt) =>
+                setFormData((prev) => ({
+                  ...prev,
+                  candidateSignatureBase64: base64,
+                  candidateSignedAt: signedAt,
+                }))
+              }
+            />
+
+            <SignaturePad
+              label="Assinatura Digital do Encarregado de Educação"
+              subtitle={
+                isMinorCandidate
+                  ? 'Como o candidato é menor de 18 anos, o encarregado deve assinar aqui.'
+                  : (formData.guardianName || '').trim()
+                  ? 'Como informou um encarregado, recolha também a assinatura dele abaixo.'
+                  : 'Opcional para candidatos adultos sem encarregado indicado.'
+              }
+              value={formData.guardianSignatureBase64}
+              signedAt={formData.guardianSignedAt}
+              signerNameHint={formData.guardianName}
+              required={requiresGuardianSignature}
+              badgeText={
+                isMinorCandidate
+                  ? 'Obrigatória (Menor < 18 anos)'
+                  : (formData.guardianName || '').trim()
+                  ? 'Obrigatória (Encarregado indicado)'
+                  : 'Opcional'
+              }
+              badgeVariant={requiresGuardianSignature ? 'warning' : 'optional'}
+              disabled={isScopedEdit && !canEditAssinaturas}
+              onChange={(base64, signedAt) =>
+                setFormData((prev) => ({
+                  ...prev,
+                  guardianSignatureBase64: base64,
+                  guardianSignedAt: signedAt,
+                }))
+              }
+            />
+          </div>
+
+          <label
+            className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs transition-colors ${
+              formData.acceptedClubTerms
+                ? 'border-emerald-300 bg-emerald-50/70 dark:border-emerald-700 dark:bg-emerald-950/30 text-emerald-950 dark:text-emerald-200'
+                : 'border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300'
+            } ${isScopedEdit && !canEditAssinaturas ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(formData.acceptedClubTerms)}
+              disabled={isScopedEdit && !canEditAssinaturas}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setFormData((prev) => ({
+                  ...prev,
+                  acceptedClubTerms: checked,
+                  acceptedClubTermsAt: checked ? new Date().toISOString() : undefined,
+                }));
+              }}
+              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+            />
+            <span className="leading-relaxed">
+              <strong className="inline-flex items-center gap-1 text-slate-900 dark:text-white">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                Declaração e Compromisso Institucional:
+              </strong>{' '}
+              Confirmo que todas as informações e anexos submetidos são verdadeiros e aceito as normas disciplinares e de funcionamento do clube.
+            </span>
+          </label>
+        </div>
+      )}
 
       <DocumentViewerModal
         documentItem={previewDoc}

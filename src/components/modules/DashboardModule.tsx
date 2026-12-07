@@ -24,6 +24,7 @@ import {
   RefreshCw,
   AlertTriangle,
   Radio,
+  CheckCircle2,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { formatKz } from '../../utils/currency';
@@ -43,9 +44,10 @@ import {
   evaluateEnrollmentAvailability,
   getPendingReconfirmationMembers,
 } from '../../services/enrollmentService';
+import { buildRolePendingActions } from '../../services/dashboardPendingService';
 
 interface DashboardModuleProps {
-  onNavigate: (module: ModuleName) => void;
+  onNavigate: (module: ModuleName, tab?: string) => void;
 }
 
 export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) => {
@@ -174,8 +176,18 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
       : [];
 
   const isDirectorOrAdmin = currentUser.role === 'diretor' || currentUser.role === 'admin_tecnico';
-  const nowTime = Date.now();
+  const pendingActions = React.useMemo(
+    () =>
+      buildRolePendingActions({
+        state,
+        currentUser,
+        permissionsMatrix: state.settings.permissionsMatrix,
+      }),
+    [state, currentUser]
+  );
+  const totalPendingActionCount = pendingActions.reduce((acc, item) => acc + item.count, 0);
   const onlineUsers = React.useMemo(() => {
+    const nowTime = Date.now();
     let list = (state.users || []).map((u) => {
       const lastLoginTime = u.lastLogin ? new Date(u.lastLogin).getTime() : 0;
       const isCoreActiveUser = u.active && ['diretor', 'secretario', 'vice_secretario', 'tesoureiro', 'vice_tesoureiro', 'instrutor', 'capelao', 'diretor_associado'].includes(u.role);
@@ -196,7 +208,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
       if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
       return b.lastLoginTime - a.lastLoginTime;
     });
-  }, [state.users, currentUser.id, currentUser.role, nowTime]);
+  }, [state.users, currentUser.id, currentUser.role]);
 
   return (
     <div className="space-y-6 w-full max-w-full min-w-0">
@@ -266,6 +278,87 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
             )}
           </div>
         </div>
+      </div>
+
+      {/* Painel Inicial Orientado por Cargo: Ações Pendentes */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden w-full max-w-full min-w-0">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {pendingActions.length > 0 ? (
+              <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            )}
+            <div className="min-w-0">
+              <h2 className="text-xs font-black uppercase tracking-wider text-slate-900">
+                Ações Pendentes · {ROLE_LABELS[currentUser.role]?.label}
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                {pendingActions.length > 0
+                  ? 'Itens prioritários que aguardam a sua análise, autorização ou acompanhamento direto.'
+                  : 'Tudo em dia — não existem pendências imediatas para o seu cargo neste momento.'}
+              </p>
+            </div>
+          </div>
+          {pendingActions.length > 0 && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-black bg-amber-100 text-amber-900 border border-amber-200 self-start sm:self-auto shrink-0 tabular-nums">
+              {totalPendingActionCount} pendência(s) em {pendingActions.length} frente(s)
+            </span>
+          )}
+        </div>
+
+        {pendingActions.length > 0 && (
+          <div className="p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {pendingActions.map((item) => {
+              const cardTheme =
+                item.severity === 'urgente'
+                  ? 'border-rose-200 bg-rose-50/40 hover:border-rose-300'
+                  : item.severity === 'atencao'
+                  ? 'border-amber-200 bg-amber-50/40 hover:border-amber-300'
+                  : 'border-blue-200 bg-blue-50/30 hover:border-blue-300';
+              const badgeTheme =
+                item.severity === 'urgente'
+                  ? 'bg-rose-600 text-white'
+                  : item.severity === 'atencao'
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-blue-900 text-white';
+              const btnTheme =
+                item.severity === 'urgente'
+                  ? 'text-rose-800 bg-white hover:bg-rose-100 border-rose-200'
+                  : item.severity === 'atencao'
+                  ? 'text-amber-900 bg-white hover:bg-amber-100 border-amber-200'
+                  : 'text-blue-900 bg-white hover:bg-blue-100 border-blue-200';
+
+              return (
+                <div
+                  key={item.id}
+                  className={`p-3.5 rounded-xl border transition-colors flex flex-col justify-between gap-3 ${cardTheme}`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-xs font-bold text-slate-900 leading-snug">{item.title}</h3>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 tabular-nums ${badgeTheme}`}
+                      >
+                        {item.count}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">{item.description}</p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(item.targetModule, item.targetTab)}
+                    className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold border rounded-lg transition-colors cursor-pointer ${btnTheme}`}
+                  >
+                    <span>{item.actionLabel}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Cartões de Indicadores Gerais (KPIs) */}

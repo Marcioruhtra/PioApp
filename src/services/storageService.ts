@@ -225,8 +225,13 @@ export function loadInitialState(): ClubDatabaseState {
     quotaWaivers: [],
     musicItems: INITIAL_MUSIC_ITEMS,
     enrollmentRequests: [],
+    reconfirmationRequests: [],
     viceSecretaryAuthorizations: [],
+    requests: [],
     teamChatMessages: [],
+    teamTasks: [],
+    teamNotes: [],
+    teamAwards: [],
   };
 }
 
@@ -265,7 +270,13 @@ export function resetToDemoData(): ClubDatabaseState {
     quotaWaivers: [],
     musicItems: INITIAL_MUSIC_ITEMS,
     enrollmentRequests: [],
+    reconfirmationRequests: [],
+    viceSecretaryAuthorizations: [],
+    requests: [],
     teamChatMessages: [],
+    teamTasks: [],
+    teamNotes: [],
+    teamAwards: [],
     updatedAt: getNowISOString(),
   };
 }
@@ -357,6 +368,9 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
     viceSecretaryAuthorizations: [],
     requests: [],
     teamChatMessages: [],
+    teamTasks: [],
+    teamNotes: [],
+    teamAwards: [],
     updatedAt: now,
   };
 

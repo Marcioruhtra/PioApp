@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
@@ -53,7 +54,8 @@ import {
 } from '../../utils/associateTrainingUtils';
 
 interface AssociateDirectorModuleProps {
-  onNavigate?: (module: ModuleName) => void;
+  onNavigate?: (module: ModuleName, tab?: string) => void;
+  requestedTab?: { tab: string; ts: number } | null;
 }
 
 type AssociateTab = 'visao' | 'equipas' | 'formacao' | 'supervisao';
@@ -72,7 +74,10 @@ const CATEGORY_LABELS: Record<MemberCategory, string> = {
   aspirante: 'Aspirantes',
 };
 
-export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = ({ onNavigate }) => {
+export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = ({
+  onNavigate,
+  requestedTab,
+}) => {
   const {
     state,
     currentUser,
@@ -113,6 +118,18 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
   const canExportTraining = can('training', 'EXPORT') || canExport;
 
   const [activeTab, setActiveTab] = useState<AssociateTab>('visao');
+
+  useEffect(() => {
+    if (!requestedTab?.tab) return;
+    if (
+      requestedTab.tab === 'visao' ||
+      requestedTab.tab === 'equipas' ||
+      requestedTab.tab === 'formacao' ||
+      requestedTab.tab === 'supervisao'
+    ) {
+      setActiveTab(requestedTab.tab);
+    }
+  }, [requestedTab]);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Filtros e ordenação da Visão Executiva
@@ -2761,9 +2778,11 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
       </Modal>
 
       {/* Modal Boletim Executivo de Impressão (A4) */}
-      {isPrintModalOpen && (
-        <div className="print-modal-wrapper fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="printable-document-modal bg-white w-full max-w-4xl rounded-xl shadow-2xl border border-slate-200 overflow-hidden my-8">
+      {isPrintModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="print-modal-wrapper fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
+            <div className="printable-document-modal bg-white w-full max-w-4xl rounded-xl shadow-2xl border border-slate-200 overflow-hidden my-8">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50 print:hidden">
               <span className="text-sm font-bold text-slate-900">Pré-visualização do Boletim Executivo (A4)</span>
               <div className="flex items-center gap-2">
@@ -2908,8 +2927,9 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
               </div>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
 
       {/* Modal Inspeção de Requisitos & Homologação de Módulo / Medalha */}
       <Modal
