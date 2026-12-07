@@ -163,6 +163,9 @@ export interface Member {
   enrollmentProtocol?: string; // Protocolo de inscrição que originou o registo automático na Secretaria
   enrolledPeriodId?: string; // Identificador do período em que o membro foi admitido/aprovado
   lastReconfirmedPeriodId?: string; // Último período de inscrições em que o membro reconfirmou os dados
+  acceptedCommitment?: boolean;
+  commitmentType?: 'adolescente' | 'adulto';
+  commitmentAcceptedAt?: string;
   lastReconfirmedAt?: string; // Data/hora da última reconfirmação de dados e documentos
   reconfirmationCount?: number; // Quantidade de reconfirmações realizadas
   createdAt: string;
@@ -1039,6 +1042,9 @@ export interface MemberEnrollmentRequest {
   memberDeletedAt?: string;
   memberDeletedByUserId?: string;
   memberDeletedByName?: string;
+  acceptedCommitment?: boolean;
+  commitmentType?: 'adolescente' | 'adulto';
+  commitmentAcceptedAt?: string;
 }
 
 export type ReconfirmationReviewStatus = 'pendente' | 'validado' | 'rejeitado';

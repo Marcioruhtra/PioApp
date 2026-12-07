@@ -11,14 +11,14 @@ export const isDirectionRole = (role?: RoleType | null): boolean =>
  * Identifica contas institucionais independentes (que nunca devem ser vinculadas a fichas individuais de membros).
  */
 export const isInstitutionalAccountRecord = (
-  u: Pick<UserAccount, 'id' | 'email' | 'name' | 'role'>
+  u: Pick<UserAccount, 'id' | 'email' | 'name' | 'role'> & { linkedMemberId?: string }
 ): boolean => {
   const emailLower = (u.email || '').trim().toLowerCase();
   const nameLower = (u.name || '').trim().toLowerCase();
   return (
     u.id === 'INST-001' ||
     u.id === 'USR-ADMIN' ||
-    u.role === 'admin_tecnico' ||
+    (u.role === 'admin_tecnico' && !Boolean(u.linkedMemberId?.trim())) ||
     emailLower === 'institucional@clubedalvorada.ao' ||
     nameLower.includes('institucional')
   );
@@ -68,10 +68,12 @@ export const findLinkedUserAccountsForMember = (
     const uManual = (u.manualNumber || '').trim().toLowerCase();
     const uEmail = (u.email || '').trim().toLowerCase();
 
-    const isLinkedById =
-      Boolean(uLinked) &&
-      ((Boolean(memberIdClean) && uLinked === memberIdClean) ||
-        (Boolean(memberManualClean) && uLinked.toLowerCase() === memberManualClean));
+    if (Boolean(uLinked)) {
+      return (
+        (Boolean(memberIdClean) && uLinked === memberIdClean) ||
+        (Boolean(memberManualClean) && uLinked.toLowerCase() === memberManualClean)
+      );
+    }
 
     const isLinkedByManual =
       Boolean(uManual) && Boolean(memberManualClean) && uManual === memberManualClean;
@@ -79,7 +81,7 @@ export const findLinkedUserAccountsForMember = (
     const isLinkedByEmail =
       Boolean(uEmail) && Boolean(memberEmailClean) && uEmail === memberEmailClean;
 
-    return isLinkedById || isLinkedByManual || isLinkedByEmail;
+    return isLinkedByManual || isLinkedByEmail;
   });
 };
 
@@ -177,9 +179,11 @@ export const isDirectionMember = (
   users: UserAccount[]
 ): boolean => {
   const linked = findLinkedUserAccountsForMember(users, member);
-  return (
-    linked.some((u) => u.active !== false && isDirectionRole(u.role)) ||
-    linked.some((u) => isDirectionRole(u.role))
+  return linked.some(
+    (u) =>
+      u.accountApprovalStatus !== 'rejeitada' &&
+      (u.active !== false || u.deactivatedByArchive === true) &&
+      isDirectionRole(u.role)
   );
 };
 

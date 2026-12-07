@@ -632,16 +632,14 @@ export const syncPermissionsMatrix = (
 };
 
 /**
- * Em Gestão de Atividades e Reuniões, os papéis membro, capelão, tesoureiro, vice_tesoureiro e diretor_associado
- * não visualizam a sub-aba sensível de Presenças e Frequência.
+ * Em Gestão de Atividades e Reuniões, a aba "Sub-módulo de Presenças & Frequência"
+ * é visível exclusivamente para Diretor, Secretário e Vice-Secretário.
  */
 export const canViewActivitiesAttendanceTab = (role: RoleType): boolean => {
   return (
-    role !== 'membro' &&
-    role !== 'capelao' &&
-    role !== 'tesoureiro' &&
-    role !== 'vice_tesoureiro' &&
-    role !== 'diretor_associado'
+    role === 'diretor' ||
+    role === 'secretario' ||
+    role === 'vice_secretario'
   );
 };
 

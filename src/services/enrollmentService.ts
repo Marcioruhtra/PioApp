@@ -101,6 +101,8 @@ export interface MemberRegistrationFormData {
   enrollmentFeeAttachmentQualityNote?: string;
   enrollmentFeeNotes?: string;
   enrollmentFeeLinkedProofId?: string;
+  acceptedCommitment?: boolean;
+  commitmentType?: 'adolescente' | 'adulto';
 }
 
 export interface EnrollmentValidationOptions {
@@ -208,6 +210,13 @@ export function validateRegistrationFields(
     return {
       valid: false,
       error: 'A Data de Admissão é obrigatória.',
+    };
+  }
+
+  if (!data.acceptedCommitment) {
+    return {
+      valid: false,
+      error: 'É obrigatório ler e aceitar o Termo de Compromisso Pessoal (Adolescente ou Adulto) para prosseguir.',
     };
   }
 
@@ -322,13 +331,7 @@ export function validateRegistrationFields(
             error: 'Selecione o método utilizado para pagar a Taxa de Inscrição.',
           };
         }
-        const cleanFeeRef = (data.enrollmentFeeReferenceCode || '').trim();
-        if (cleanFeeRef.length < 2) {
-          return {
-            valid: false,
-            error: 'Informe a referência ou código da operação do pagamento da Taxa de Inscrição.',
-          };
-        }
+
         if (!(data.enrollmentFeePaymentDate || '').trim()) {
           return {
             valid: false,
@@ -835,8 +838,7 @@ function buildEnrollmentFeeReportFromData(
       (data.enrollmentFeeTitle || '').trim() || fallbackFee?.feeTitle || 'Taxa de Inscrição',
     amountInCents: amount,
     paymentMethod: data.enrollmentFeePaymentMethod || fallbackFee?.paymentMethod || 'transferencia',
-    referenceCode:
-      (data.enrollmentFeeReferenceCode || '').trim() || fallbackFee?.referenceCode || '',
+    referenceCode: fallbackFee?.referenceCode || 'N/A',
     paymentDate:
       (data.enrollmentFeePaymentDate || '').trim() ||
       fallbackFee?.paymentDate ||
@@ -903,6 +905,9 @@ export function buildEnrollmentRequest(
         ? (data.investitureDate || '').trim() || undefined
         : undefined,
     professionalCourse: (data.professionalCourse || '').trim() || undefined,
+    acceptedCommitment: Boolean(data.acceptedCommitment),
+    commitmentType: data.commitmentType || 'adolescente',
+    commitmentAcceptedAt: now,
     joinedDate: undefined,
     documentDeliveryMethod:
       data.documentDeliveryMethod === 'anexar_digital' ? 'anexar_digital' : 'presencial',
@@ -1073,6 +1078,9 @@ export function buildApprovedMemberFromEnrollment(
     documentationUpdatedByName: overrides?.updatedByName || req.reviewedByName,
     documentationUpdatedByRole: overrides?.updatedByRole || req.reviewedByRole,
     enrollmentProtocol: req.protocolNumber,
+    acceptedCommitment: req.acceptedCommitment,
+    commitmentType: req.commitmentType,
+    commitmentAcceptedAt: req.commitmentAcceptedAt || now,
     createdAt: now,
     updatedAt: now,
   };
@@ -4027,6 +4035,9 @@ export function buildReactivatedMemberFromEnrollment(
         ? req.investitureDate || existingMember.investitureDate
         : existingMember.investitureDate,
     annualRenewalYear: currentYear,
+    acceptedCommitment: req.acceptedCommitment ?? existingMember.acceptedCommitment,
+    commitmentType: req.commitmentType ?? existingMember.commitmentType,
+    commitmentAcceptedAt: req.commitmentAcceptedAt ?? existingMember.commitmentAcceptedAt ?? now,
     status: 'ativo',
     archiveReason: undefined,
     archivedAt: undefined,

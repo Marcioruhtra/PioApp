@@ -662,14 +662,14 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                       )}
                     </div>
 
-                    {/* Rodapé com Assinaturas e QR */}
-                    <div className="pt-3 border-t border-slate-200 flex items-end justify-between gap-4">
+                    {/* Rodapé com Assinatura do Membro e QR */}
+                    <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
                       <div className="flex items-center gap-3">
                         {qrUrl && (
                           <img
                             src={qrUrl}
                             alt={`QR ${m.fullName}`}
-                            className="w-16 h-16 border border-slate-300 rounded p-0.5 bg-white"
+                            className="w-14 h-14 border border-slate-300 rounded p-0.5 bg-white"
                           />
                         )}
                         <div className="text-[10px] text-slate-500 tabular-nums">
@@ -679,16 +679,9 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-8 text-center text-[10px] text-slate-600 pt-4">
-                        <div>
-                          <div className="border-t border-slate-400 w-36 pt-1 font-semibold">
-                            Secretaria Geral
-                          </div>
-                        </div>
-                        <div>
-                          <div className="border-t border-slate-400 w-36 pt-1 font-semibold">
-                            Direção do Clube
-                          </div>
+                      <div className="text-center pt-2">
+                        <div className="border-t border-slate-400 w-52 pt-1 text-[11px] font-semibold text-slate-800">
+                          Assinatura do Membro
                         </div>
                       </div>
                     </div>

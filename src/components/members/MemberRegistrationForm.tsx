@@ -134,7 +134,6 @@ const createEmptyFormData = (
       enrollmentFeeConfig?.enrollmentFeeTitle || 'Taxa de Inscrição',
     enrollmentFeeAmountInCents: enrollmentFeeConfig?.enrollmentFeeAmountInCents || 0,
     enrollmentFeePaymentMethod: 'transferencia',
-    enrollmentFeeReferenceCode: '',
     enrollmentFeePaymentDate: getTodayISODate(),
     enrollmentFeeAccountId:
       defaultAccount?.id || enrollmentFeeConfig?.enrollmentFeeAccountId || '',
@@ -146,6 +145,8 @@ const createEmptyFormData = (
     enrollmentFeeAttachmentQualityNote: undefined,
     enrollmentFeeNotes: '',
     enrollmentFeeLinkedProofId: '',
+    acceptedCommitment: false,
+    commitmentType: undefined,
   };
 };
 
@@ -917,7 +918,76 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         </div>
       </div>
 
-      {/* SECÇÃO 6: DOCUMENTAÇÃO ANEXADA */}
+      {/* SECÇÃO 6: COMPROMISSO PESSOAL (TERMO DE INSCRIÇÃO) */}
+      <div className="space-y-3">
+        <div className="border-b border-slate-100 dark:border-slate-800 pb-1">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+            Termo de Compromisso Pessoal
+          </h4>
+        </div>
+
+        {!formData.birthDate ? (
+          <div className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-900 dark:text-amber-200">
+            Por favor, preencha a <strong>Data de Nascimento</strong> na Secção 1 para visualizar o Compromisso Pessoal aplicável (Adolescente ou Adulto).
+          </div>
+        ) : isMinorCandidate ? (
+          <div className="p-4 rounded-xl border-2 border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-slate-800/80 space-y-3 text-xs">
+            <div className="font-black text-blue-950 dark:text-blue-200 uppercase tracking-wide">
+              COMPROMISSO PESSOAL · Para Adolescentes (Menores de 18 anos)
+            </div>
+            <p className="text-slate-700 dark:text-slate-300 leading-relaxed italic bg-white dark:bg-slate-900 p-3 rounded-lg border border-blue-100 dark:border-slate-800">
+              &ldquo;Estou feliz em participar do clube dos Embaixadores, e assumo o compromisso de participar das reuniões, actividades, saídas e outras actividades que forem realizadas. Em tudo o que fizer vou demonstrar alegria, e partilhar a mensgem do Advento a todo o mundo em minha geração.&rdquo;
+            </p>
+            <label className="flex items-start gap-2.5 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={Boolean(formData.acceptedCommitment)}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    acceptedCommitment: e.target.checked,
+                    commitmentType: 'adolescente',
+                  })
+                }
+                className="w-4 h-4 mt-0.5 rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer"
+                required
+              />
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                Li e aceito os termos do Compromisso Pessoal para Adolescentes <span className="text-rose-500">*</span>
+              </span>
+            </label>
+          </div>
+        ) : (
+          <div className="p-4 rounded-xl border-2 border-indigo-200 dark:border-indigo-900 bg-indigo-50/60 dark:bg-slate-800/80 space-y-3 text-xs">
+            <div className="font-black text-indigo-950 dark:text-indigo-200 uppercase tracking-wide">
+              COMPROMISSO PESSOAL · Para Adultos (Maiores ou iguais a 18 anos)
+            </div>
+            <p className="text-slate-700 dark:text-slate-300 leading-relaxed italic bg-white dark:bg-slate-900 p-3 rounded-lg border border-indigo-100 dark:border-slate-800">
+              &ldquo;Estou feliz em participar do clube dos Embaixadores, e assumo o compromisso de participar das reuniões, actividades, saídas e outras actividades que forem realizadas. Em tudo o que fizer vou demonstrar alegria, e partilhar a mensgem do Advento a todo o mundo em minha geração. Como adulto, eu entendo que o Clube de Embaixadores é um programa que inclui muitas oportunidades para o serviço do Mestre, aventura, recreação e crescimento pessoal. Estou disposto(a) a participar do clube fazendo a minha contribuição física, mental e espiritual disponibilizando os meus recursos financeiros, tempo, intelectual e físicos, e participar activamente das actividades e reuniões. Assumo a responsabilidade por incidentes ou acidentes que possam ocorrer durante as actividades.&rdquo;
+            </p>
+            <label className="flex items-start gap-2.5 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={Boolean(formData.acceptedCommitment)}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    acceptedCommitment: e.target.checked,
+                    commitmentType: 'adulto',
+                  })
+                }
+                className="w-4 h-4 mt-0.5 rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer"
+                required
+              />
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                Li e aceito os termos do Compromisso Pessoal para Adultos <span className="text-rose-500">*</span>
+              </span>
+            </label>
+          </div>
+        )}
+      </div>
+
+      {/* SECÇÃO 7: DOCUMENTAÇÃO ANEXADA */}
       <div className="space-y-3">
         <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1">
           <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
@@ -1364,7 +1434,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
                       Método de Pagamento <span className="text-rose-500">*</span>
@@ -1385,25 +1455,6 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                       <option value="deposito">Depósito Bancário</option>
                       <option value="numerario">Numerário (Com Talão)</option>
                     </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-                      Referência / Nº Operação <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Ex: TRF-2026-88412"
-                      value={formData.enrollmentFeeReferenceCode || ''}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          enrollmentFeeReferenceCode: e.target.value,
-                        })
-                      }
-                      className={`${inputBaseClass} font-mono`}
-                      required
-                    />
                   </div>
 
                   <div>

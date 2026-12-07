@@ -34,7 +34,7 @@ import {
   hasApproveMemberAccountPermission,
   VICE_TREASURER_BLOCKED_TREASURY_ACTIONS,
 } from '../../services/permissionService';
-import { isPendingMemberAccountConfirmation } from '../../services/accountSyncService';
+import { isPendingMemberAccountConfirmation, isInstitutionalAccountRecord } from '../../services/accountSyncService';
 import { firebaseStatus } from '../../services/firebaseConfig';
 import { Modal } from '../common/Modal';
 import { IntegrityCheckResult } from '../../services/memberIntegrityService';
@@ -112,15 +112,7 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
   const [customManualNumber, setCustomManualNumber] = useState('');
 
   // Verificação de Conta Institucional Independente (não vinculável a membros)
-  const isInstitutionalAccount = (u: UserAccount) => {
-    return (
-      u.id === 'INST-001' ||
-      u.id === 'USR-ADMIN' ||
-      u.role === 'admin_tecnico' ||
-      u.email.toLowerCase() === 'institucional@clubedalvorada.ao' ||
-      u.name.toLowerCase().includes('institucional')
-    );
-  };
+  const isInstitutionalAccount = isInstitutionalAccountRecord;
 
   const openLinkMemberModal = (u: UserAccount) => {
     if (isInstitutionalAccount(u)) {

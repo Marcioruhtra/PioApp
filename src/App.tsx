@@ -270,7 +270,28 @@ const MainAppContent: React.FC = () => {
 
   React.useEffect(() => {
     if (isAuthenticated && !isCloudLoading && currentUser) {
-      setActiveModule(canAccessMemberPortal ? 'member_portal' : 'dashboard');
+      const fallbackModules: ModuleName[] = [
+        'members',
+        'treasury',
+        'activities',
+        'training',
+        'documents',
+        'my_team',
+        'requests',
+        'chaplaincy',
+        'suggestions',
+        'messaging',
+        'music',
+        'reports',
+        'settings',
+        'audit',
+      ];
+      const defaultModule: ModuleName = canAccessMemberPortal
+        ? 'member_portal'
+        : canAccessModule('dashboard')
+        ? 'dashboard'
+        : fallbackModules.find((m) => canAccessModule(m)) || 'dashboard';
+      setActiveModule(defaultModule);
       // Apenas regista subscrição de push se o utilizador já tiver concedido permissão expressa no navegador
       try {
         if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
@@ -285,9 +306,9 @@ const MainAppContent: React.FC = () => {
   // Se o utilizador estiver no Portal do Membro e perder a vinculação em tempo real, redireciona de imediato
   React.useEffect(() => {
     if (isAuthenticated && !isCloudLoading && activeModule === 'member_portal' && !canAccessMemberPortal) {
-      setActiveModule('dashboard');
+      setActiveModule(canAccessModule('dashboard') ? 'dashboard' : 'my_team');
     }
-  }, [isAuthenticated, isCloudLoading, activeModule, canAccessMemberPortal]);
+  }, [isAuthenticated, isCloudLoading, activeModule, canAccessMemberPortal, canAccessModule]);
 
   if (isCloudLoading) {
     return (

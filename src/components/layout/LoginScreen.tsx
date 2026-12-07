@@ -275,7 +275,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       }
 
       const syncedLoginUser =
-        resolvedMember && user.role !== 'admin_tecnico' && user.id !== 'INST-001' && user.id !== 'USR-ADMIN'
+        resolvedMember && !isInstitutionalAccountRecord(user) && user.id !== 'INST-001' && user.id !== 'USR-ADMIN'
           ? {
               ...user,
               linkedMemberId: resolvedMember.id,

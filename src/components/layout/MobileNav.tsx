@@ -19,23 +19,25 @@ export const MobileNav: React.FC<MobileNavProps> = ({
 
   return (
     <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 text-slate-300 flex items-center justify-around h-16 px-1 safe-area-pb shadow-lg print:hidden">
-      <button
-        onClick={() => onSelectModule('dashboard')}
-        className="flex flex-col items-center justify-center flex-1 h-full py-1 text-[10px] transition-colors"
-      >
-        <div
-          className={`flex items-center justify-center px-3 py-1 rounded-full transition-all ${
-            activeModule === 'dashboard'
-              ? 'bg-blue-600/25 text-blue-400 font-bold'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
+      {can('dashboard', 'VIEW') && (
+        <button
+          onClick={() => onSelectModule('dashboard')}
+          className="flex flex-col items-center justify-center flex-1 h-full py-1 text-[10px] transition-colors"
         >
-          <LayoutDashboard className="w-5 h-5" />
-        </div>
-        <span className={`mt-0.5 truncate ${activeModule === 'dashboard' ? 'text-blue-400 font-semibold' : ''}`}>
-          Painel
-        </span>
-      </button>
+          <div
+            className={`flex items-center justify-center px-3 py-1 rounded-full transition-all ${
+              activeModule === 'dashboard'
+                ? 'bg-blue-600/25 text-blue-400 font-bold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <LayoutDashboard className="w-5 h-5" />
+          </div>
+          <span className={`mt-0.5 truncate ${activeModule === 'dashboard' ? 'text-blue-400 font-semibold' : ''}`}>
+            Painel
+          </span>
+        </button>
+      )}
 
       {can('members', 'VIEW') && (
         <button
@@ -77,7 +79,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
         </button>
       )}
 
-      {currentUser.role === 'membro' && hasMemberPortalAccess(currentUser, state.members) && can('member_portal', 'VIEW') && (
+      {hasMemberPortalAccess(currentUser, state.members) && can('member_portal', 'VIEW') && (
         <button
           onClick={() => onSelectModule('member_portal')}
           className="flex flex-col items-center justify-center flex-1 h-full py-1 text-[10px] transition-colors"
@@ -92,7 +94,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
             <UserCheck className="w-5 h-5" />
           </div>
           <span className={`mt-0.5 truncate ${activeModule === 'member_portal' ? 'text-blue-400 font-semibold' : ''}`}>
-            Meu Portal
+            Portal do Membro
           </span>
         </button>
       )}
