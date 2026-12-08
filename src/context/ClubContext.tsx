@@ -55,6 +55,7 @@ import {
   ViceSecretaryAuthorizationRequest,
   ViceTreasurerDelegationConfig,
 } from '../types';
+import { offloadLargeBlobsFromCloudState } from '../services/cloudBlobService';
 import {
   ClubDatabaseState,
   loadInitialState,
@@ -178,9 +179,14 @@ import {
   approveReconfirmationReviewRequest as approveReconfirmationReviewRequestService,
   rejectReconfirmationReviewRequest as rejectReconfirmationReviewRequestService,
   buildEnrollmentFeeProofReport,
+  findLinkedEnrollmentPaymentProof,
   relinkEnrollmentPaymentRecordsOnApproval,
   buildReactivatedMemberFromEnrollment,
   reopenRejectedEnrollment,
+  isMemberBlockedByReconfirmationFee,
+  validateReconfirmationFeeInput,
+  buildReconfirmationFeeProofReport,
+  buildQuickUnchangedReconfirmationInput,
 } from '../services/enrollmentService';
 import { createAuditLog } from '../services/auditService';
 import { getAngolaCurrentYear, getNowISOString, formatDateAO, generateManualNumber } from '../utils/date';
@@ -321,7 +327,14 @@ interface ClubContextValue {
       documentationStatus?: MemberDocumentationStatus;
       missingDocumentsNote?: string;
     }
-  ) => { success: boolean; member?: Member; error?: string };
+  ) => {
+    success: boolean;
+    member?: Member;
+    request?: MemberEnrollmentRequest;
+    pendingTreasury?: boolean;
+    pendingDirector?: boolean;
+    error?: string;
+  };
   rejectEnrollmentRequest: (
     requestId: string,
     reason: string
@@ -340,7 +353,31 @@ interface ClubContextValue {
       documentationStatus?: MemberDocumentationStatus;
       missingDocumentsNote?: string;
     }
-  ) => { success: boolean; member?: Member; error?: string };
+  ) => {
+    success: boolean;
+    member?: Member;
+    request?: MemberEnrollmentRequest;
+    pendingTreasury?: boolean;
+    pendingDirector?: boolean;
+    error?: string;
+  };
+  directorDecideEnrollmentWithRejectedFee: (
+    requestId: string,
+    decision: 'aprovar' | 'recusar',
+    options?: {
+      reason?: string;
+      manualNumber?: string;
+      category?: MemberCategory;
+      unitOrTeam?: string;
+      documentationStatus?: MemberDocumentationStatus;
+      missingDocumentsNote?: string;
+    }
+  ) => {
+    success: boolean;
+    member?: Member;
+    request?: MemberEnrollmentRequest;
+    error?: string;
+  };
   batchMarkEnrollmentsUnderReview: (
     requestIds: string[]
   ) => { success: boolean; processedCount: number; skippedCount: number; error?: string };
@@ -355,6 +392,8 @@ interface ClubContextValue {
   ) => {
     success: boolean;
     approvedCount: number;
+    pendingTreasuryCount?: number;
+    pendingDirectorCount?: number;
     failedItems: Array<{ protocolNumber: string; fullName: string; reason: string }>;
     error?: string;
   };
@@ -407,6 +446,8 @@ interface ClubContextValue {
     member?: Member;
     pendingReview?: boolean;
     reviewRequest?: MemberReconfirmationReviewRequest;
+    feePendingTreasury?: boolean;
+    feePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
     error?: string;
   }>;
   approveMemberReconfirmationRequest: (
@@ -417,6 +458,27 @@ interface ClubContextValue {
     reviewRequestId: string,
     reason: string
   ) => { success: boolean; request?: MemberReconfirmationReviewRequest; error?: string };
+  directorDecideReconfirmationRejectedFee: (
+    memberId: string,
+    decision: 'solicitar_reenvio' | 'atenuar_isento',
+    note?: string
+  ) => { success: boolean; member?: Member; error?: string };
+  resubmitReconfirmationFeeFromLookup: (
+    memberId: string,
+    feeData: Pick<
+      MemberReconfirmationInput,
+      | 'enrollmentFeePaymentMode'
+      | 'enrollmentFeePaymentMethod'
+      | 'enrollmentFeePaymentDate'
+      | 'enrollmentFeeAccountId'
+      | 'enrollmentFeeAccountName'
+      | 'enrollmentFeeAttachmentFileName'
+      | 'enrollmentFeeAttachmentBase64'
+      | 'enrollmentFeeAttachmentQualityStatus'
+      | 'enrollmentFeeAttachmentQualityNote'
+      | 'enrollmentFeeNotes'
+    >
+  ) => Promise<{ success: boolean; member?: Member; error?: string }>;
   finalizeEnrollmentPeriodIfEnded: () => {
     finalized: boolean;
     summary?: EnrollmentScheduleConfig['finalizationSummary'];
@@ -627,7 +689,18 @@ interface ClubContextValue {
     resubmittedFromProofId?: string;
     notes?: string;
   }) => { success: boolean; error?: string };
-  verifyPaymentProof: (proofId: string, approve: boolean, rejectionReason?: string) => { success: boolean; error?: string };
+  verifyPaymentProof: (
+    proofId: string,
+    approve: boolean,
+    rejectionReason?: string
+  ) => {
+    success: boolean;
+    enrollmentApprovedName?: string;
+    escalatedToDirectorName?: string;
+    reconfirmationApprovedName?: string;
+    reconfirmationRejectedEscalatedName?: string;
+    error?: string;
+  };
   submitChaplaincyRequest: (data: { category: ChaplaincyCategory; subject: string; message: string; confidential: boolean }) => { success: boolean; error?: string };
   respondToChaplaincyRequest: (requestId: string, status: ChaplaincyStatus, responseNotes: string) => { success: boolean; error?: string };
 
@@ -1195,8 +1268,18 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         })
       ) as Record<string, unknown>;
 
+      const offloadRes = await offloadLargeBlobsFromCloudState(serializedPayload);
+      if (!offloadRes.success) {
+        return {
+          success: false,
+          code: offloadRes.code || 'blob-upload-error',
+          error: offloadRes.error || 'Erro ao enviar anexos para a nuvem.',
+        };
+      }
+      const payloadToSend = offloadRes.payload as Record<string, unknown>;
+
       const diffResult = computeDifferentialCloudUpdate({
-        nextPayload: serializedPayload,
+        nextPayload: payloadToSend,
         lastConfirmedFields: lastConfirmedCloudFieldsRef.current,
         canUsePartialUpdate:
           hasLoadedFromCloudRef.current &&
@@ -2453,11 +2536,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       hasApproveEnrollmentPermission(r, activeMatrix)
     );
 
+    const isCashFee = newRequest.enrollmentFeePaymentMode === 'numerario_presencial';
+
     const newNotification: ClubNotification = {
       id: `NOTIF-ENR-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: 'Nova Solicitação de Inscrição',
       message: `${newRequest.fullName} (${newRequest.category.toUpperCase()}) preencheu a ficha de inscrição (${newRequest.protocolNumber}) e aguarda autorização.${
-        feeProofResult ? ` Inclui comprovativo de ${feeProofResult.proof.feeTitle}.` : ''
+        feeProofResult
+          ? isCashFee
+            ? ` Declarou entrega de ${feeProofResult.proof.feeTitle} em NUMERÁRIO (pendente da Tesouraria).`
+            : ` Inclui comprovativo de ${feeProofResult.proof.feeTitle}.`
+          : ''
       }`,
       timestamp: newRequest.submittedAt,
       read: false,
@@ -2472,8 +2561,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (feeProofResult) {
       extraNotifications.push({
         id: `NOTIF-ENR-FEE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: 'Taxa de Inscrição Submetida para Validação',
-        message: `${newRequest.fullName} (Protocolo ${newRequest.protocolNumber}) submeteu o comprovativo de ${feeProofResult.proof.feeTitle} (${formatKz(feeProofResult.proof.amountInCents)}). Ref: ${feeProofResult.proof.referenceCode}.`,
+        title: isCashFee
+          ? 'Taxa de Inscrição em Numerário · Aguarda Recebimento'
+          : 'Taxa de Inscrição Submetida para Validação',
+        message: isCashFee
+          ? `${newRequest.fullName} (Protocolo ${newRequest.protocolNumber}) declarou entrega presencial em NUMERÁRIO de ${feeProofResult.proof.feeTitle} (${formatKz(feeProofResult.proof.amountInCents)}). Confirme apenas após receber o valor.`
+          : `${newRequest.fullName} (Protocolo ${newRequest.protocolNumber}) submeteu o comprovativo de ${feeProofResult.proof.feeTitle} (${formatKz(feeProofResult.proof.amountInCents)}). Ref: ${feeProofResult.proof.referenceCode}.`,
         timestamp: newRequest.submittedAt,
         read: false,
         category: 'financial',
@@ -2492,7 +2585,11 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       'members',
       'SOLICITACAO_INSCRICAO',
       `Submissão direta da ficha de inscrição de ${newRequest.fullName} (Protocolo: ${newRequest.protocolNumber}, Matrícula prevista: ${newRequest.manualNumber})${
-        feeProofResult ? ` · Comprovativo da Taxa de Inscrição (${feeProofResult.proof.id}) enviado à Tesouraria` : ''
+        feeProofResult
+          ? isCashFee
+            ? ` · Entrega em numerário (${feeProofResult.proof.id}) enviada à Tesouraria para confirmação`
+            : ` · Comprovativo da Taxa de Inscrição (${feeProofResult.proof.id}) enviado à Tesouraria`
+          : ''
       }`,
       newRequest.id,
       newRequest.fullName
@@ -2510,7 +2607,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     setState(newState);
     saveStateToStorage(newState);
-    await pushToFirestore(newState);
+    const pushRes = await pushToFirestore(newState);
+    if (!pushRes.success) {
+      return { success: false, error: pushRes.error || 'Erro ao guardar a solicitação de inscrição na nuvem.' };
+    }
 
     return { success: true, request: newRequest };
   };
@@ -2598,10 +2698,15 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let nextPaymentProofs = existingProofs;
     let createdNewProof: PaymentProofReport | undefined;
 
-    if (builtResubmitted.enrollmentFeePaymentMode === 'pagar_agora' && builtResubmitted.enrollmentFeeReported) {
+    if (
+      (builtResubmitted.enrollmentFeePaymentMode === 'pagar_agora' ||
+        builtResubmitted.enrollmentFeePaymentMode === 'numerario_presencial') &&
+      builtResubmitted.enrollmentFeeReported
+    ) {
       const sameAttachment =
         prevProof &&
         prevProof.status !== 'rejeitado' &&
+        prevProof.paymentMethod === builtResubmitted.enrollmentFeeReported.paymentMethod &&
         prevProof.referenceCode === builtResubmitted.enrollmentFeeReported.referenceCode &&
         (!builtResubmitted.enrollmentFeeReported.attachmentBase64 ||
           builtResubmitted.enrollmentFeeReported.attachmentBase64 === prevProof.attachmentBase64);
@@ -2665,10 +2770,15 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const notificationsToAdd: ClubNotification[] = [newNotification];
     if (createdNewProof) {
+      const isResubCash = createdNewProof.paymentMethod === 'numerario';
       notificationsToAdd.push({
         id: `NOTIF-RESUB-FEE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: 'Comprovativo da Taxa de Inscrição Submetido',
-        message: `${newRequest.fullName} (Protocolo ${newRequest.protocolNumber}) submeteu comprovativo de ${createdNewProof.feeTitle} (${formatKz(createdNewProof.amountInCents)}).`,
+        title: isResubCash
+          ? 'Taxa de Inscrição em Numerário · Aguarda Recebimento'
+          : 'Comprovativo da Taxa de Inscrição Submetido',
+        message: isResubCash
+          ? `${newRequest.fullName} (Protocolo ${newRequest.protocolNumber}) declarou entrega presencial em NUMERÁRIO de ${createdNewProof.feeTitle} (${formatKz(createdNewProof.amountInCents)}).`
+          : `${newRequest.fullName} (Protocolo ${newRequest.protocolNumber}) submeteu comprovativo de ${createdNewProof.feeTitle} (${formatKz(createdNewProof.amountInCents)}).`,
         timestamp: newRequest.submittedAt,
         read: false,
         category: 'financial',
@@ -3235,7 +3345,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       documentationStatus?: MemberDocumentationStatus;
       missingDocumentsNote?: string;
     }
-  ): { success: boolean; member?: Member; error?: string } => {
+  ): {
+    success: boolean;
+    member?: Member;
+    request?: MemberEnrollmentRequest;
+    pendingTreasury?: boolean;
+    pendingDirector?: boolean;
+    error?: string;
+  } => {
     if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
       return {
         success: false,
@@ -3264,6 +3381,126 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
     if (!built.success || !built.member) {
       return { success: false, error: built.error || 'Não foi possível criar a ficha do membro.' };
+    }
+
+    const now = getNowISOString();
+    const isFeeRequired = Boolean(
+      state.settings.enrollmentConfig?.enrollmentFeeEnabled &&
+        state.settings.enrollmentConfig?.enrollmentFeeRequired
+    );
+    const linkedProof = findLinkedEnrollmentPaymentProof(targetReq, state.paymentProofs || []);
+    const hasUnconfirmedSubmittedProof =
+      isFeeRequired &&
+      ((linkedProof && linkedProof.status === 'submetido') ||
+        (!linkedProof &&
+          (targetReq.enrollmentFeePaymentMode === 'pagar_agora' ||
+            targetReq.enrollmentFeePaymentMode === 'numerario_presencial')));
+    const hasRejectedProof = isFeeRequired && linkedProof?.status === 'rejeitado';
+    const isCashDeliveryPending =
+      targetReq.enrollmentFeePaymentMode === 'numerario_presencial' ||
+      linkedProof?.paymentMethod === 'numerario';
+
+    if (hasUnconfirmedSubmittedProof || hasRejectedProof) {
+      const nextStatus = hasRejectedProof ? 'aguardando_diretor' : 'aguardando_tesouraria';
+      const updatedRequest: MemberEnrollmentRequest = {
+        ...targetReq,
+        manualNumber: built.member.manualNumber,
+        category: built.member.category,
+        unitOrTeam: built.member.unitOrTeam,
+        status: nextStatus,
+        underReviewStartedByUserId: targetReq.underReviewStartedByUserId || currentUser.id,
+        underReviewStartedByName: targetReq.underReviewStartedByName || currentUser.name,
+        underReviewStartedByRole:
+          targetReq.underReviewStartedByRole || (currentUser.role as RoleType),
+        underReviewStartedAt: targetReq.underReviewStartedAt || now,
+        secretaryApprovedByUserId: currentUser.id,
+        secretaryApprovedByName: currentUser.name,
+        secretaryApprovedByRole: currentUser.role as RoleType,
+        secretaryApprovedAt: now,
+        secretaryApprovalData: {
+          manualNumber: built.member.manualNumber,
+          category: built.member.category,
+          unitOrTeam: built.member.unitOrTeam,
+          reason: options?.reason?.trim() || undefined,
+          documentationStatus:
+            options?.documentationStatus ?? built.member.documentationStatus,
+          missingDocumentsNote:
+            options?.missingDocumentsNote?.trim() || built.member.missingDocumentsNote,
+        },
+        treasuryValidationStatus: hasRejectedProof ? 'recusado' : 'pendente',
+        ...(hasRejectedProof && linkedProof
+          ? {
+              treasuryValidatedAt: linkedProof.verifiedAt || now,
+              treasuryValidatedByUserId: linkedProof.verifiedByTreasurerId,
+              treasuryRejectionReason:
+                linkedProof.rejectionReason || 'Comprovativo recusado pela Tesouraria.',
+            }
+          : {}),
+      };
+
+      const notif: ClubNotification = hasRejectedProof
+        ? {
+            id: `NOTIF-ENR-DIR-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title: 'Inscrição Aguardando Decisão do Diretor',
+            message: `${targetReq.fullName} (${targetReq.protocolNumber}) foi aprovado pela Secretaria, mas o pagamento/comprovativo da taxa foi recusado pela Tesouraria. Decide se valida definitivamente ou recusa a inscrição.`,
+            timestamp: now,
+            read: false,
+            category: 'member',
+            targetModule: 'members',
+            targetId: targetReq.id,
+            recipientRoles: ['diretor'],
+            priority: 'urgente',
+          }
+        : {
+            id: `NOTIF-ENR-TRS-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title: 'Inscrição Aprovada pela Secretaria · Aguarda Tesouraria',
+            message: isCashDeliveryPending
+              ? `A Secretaria aprovou a ficha de ${targetReq.fullName} (${targetReq.protocolNumber}). O candidato marcou entrega em NUMERÁRIO; aguarda confirmação presencial do recebimento em "Comprovativos Reportados".`
+              : `A Secretaria aprovou a ficha de ${targetReq.fullName} (${targetReq.protocolNumber}). A taxa de inscrição é obrigatória e aguarda conferência do comprovativo em "Comprovativos Reportados".`,
+            timestamp: now,
+            read: false,
+            category: 'financial',
+            targetModule: 'treasury',
+            targetId: linkedProof?.id || targetReq.id,
+            recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
+            isConfidential: true,
+            priority: 'alta',
+          };
+
+      const auditEntry = createAuditLog(
+        currentUser.id,
+        currentUser.name,
+        currentUser.role,
+        'members',
+        hasRejectedProof
+          ? 'APROVACAO_SECRETARIA_AGUARDANDO_DIRETOR'
+          : 'APROVACAO_SECRETARIA_AGUARDANDO_TESOURARIA',
+        hasRejectedProof
+          ? `Ficha de ${targetReq.fullName} (${targetReq.protocolNumber}) aprovada pela Secretaria e encaminhada ao Diretor devido à recusa do comprovativo pela Tesouraria.`
+          : `Ficha de ${targetReq.fullName} (${targetReq.protocolNumber}) aprovada pela Secretaria; aguarda validação obrigatória da taxa pela Tesouraria.`,
+        targetReq.id,
+        targetReq.fullName,
+        options?.reason
+      );
+
+      const newState: ClubDatabaseState = {
+        ...state,
+        enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+        notifications: [notif, ...(state.notifications || [])],
+        auditLogs: [auditEntry, ...state.auditLogs],
+        updatedAt: now,
+      };
+
+      setState(newState);
+      saveStateToStorage(newState);
+      pushToFirestore(newState);
+
+      return {
+        success: true,
+        request: updatedRequest,
+        pendingTreasury: !hasRejectedProof,
+        pendingDirector: hasRejectedProof,
+      };
     }
 
     const activePeriodCfg = state.settings.enrollmentConfig;
@@ -3302,7 +3539,6 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       options?.reason
     );
 
-    const now = getNowISOString();
     const newState: ClubDatabaseState = {
       ...state,
       members: [createdMember, ...state.members],
@@ -3318,7 +3554,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     saveStateToStorage(newState);
     pushToFirestore(newState);
 
-    return { success: true, member: createdMember };
+    return { success: true, member: createdMember, request: updatedRequest };
   };
 
   const rejectEnrollmentRequest = (
@@ -3440,7 +3676,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       documentationStatus?: MemberDocumentationStatus;
       missingDocumentsNote?: string;
     }
-  ): { success: boolean; member?: Member; error?: string } => {
+  ): {
+    success: boolean;
+    member?: Member;
+    request?: MemberEnrollmentRequest;
+    pendingTreasury?: boolean;
+    pendingDirector?: boolean;
+    error?: string;
+  } => {
     if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
       return {
         success: false,
@@ -3481,6 +3724,130 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: reactivated.error || 'Não foi possível reabilitar a ficha do membro.' };
     }
 
+    const now = getNowISOString();
+    const isFeeRequired = Boolean(
+      state.settings.enrollmentConfig?.enrollmentFeeEnabled &&
+        state.settings.enrollmentConfig?.enrollmentFeeRequired
+    );
+    const linkedProof = findLinkedEnrollmentPaymentProof(targetReq, state.paymentProofs || []);
+    const hasUnconfirmedSubmittedProof =
+      isFeeRequired &&
+      ((linkedProof && linkedProof.status === 'submetido') ||
+        (!linkedProof &&
+          (targetReq.enrollmentFeePaymentMode === 'pagar_agora' ||
+            targetReq.enrollmentFeePaymentMode === 'numerario_presencial')));
+    const hasRejectedProof = isFeeRequired && linkedProof?.status === 'rejeitado';
+    const isCashDeliveryPending =
+      targetReq.enrollmentFeePaymentMode === 'numerario_presencial' ||
+      linkedProof?.paymentMethod === 'numerario';
+
+    if (hasUnconfirmedSubmittedProof || hasRejectedProof) {
+      const nextStatus = hasRejectedProof ? 'aguardando_diretor' : 'aguardando_tesouraria';
+      const updatedRequest: MemberEnrollmentRequest = {
+        ...targetReq,
+        manualNumber: reactivated.member.manualNumber,
+        category: reactivated.member.category,
+        unitOrTeam: reactivated.member.unitOrTeam,
+        status: nextStatus,
+        reactivatedFromMemberId: existingMember.id,
+        underReviewStartedByUserId: targetReq.underReviewStartedByUserId || currentUser.id,
+        underReviewStartedByName: targetReq.underReviewStartedByName || currentUser.name,
+        underReviewStartedByRole:
+          targetReq.underReviewStartedByRole || (currentUser.role as RoleType),
+        underReviewStartedAt: targetReq.underReviewStartedAt || now,
+        secretaryApprovedByUserId: currentUser.id,
+        secretaryApprovedByName: currentUser.name,
+        secretaryApprovedByRole: currentUser.role as RoleType,
+        secretaryApprovedAt: now,
+        secretaryApprovalData: {
+          manualNumber: reactivated.member.manualNumber,
+          category: reactivated.member.category,
+          unitOrTeam: reactivated.member.unitOrTeam,
+          reason:
+            options?.reason?.trim() ||
+            `Reingresso aplicado na ficha existente ${existingMember.manualNumber}`,
+          documentationStatus:
+            options?.documentationStatus ?? reactivated.member.documentationStatus,
+          missingDocumentsNote:
+            options?.missingDocumentsNote?.trim() || reactivated.member.missingDocumentsNote,
+          reactivateMemberId: existingMember.id,
+        },
+        treasuryValidationStatus: hasRejectedProof ? 'recusado' : 'pendente',
+        ...(hasRejectedProof && linkedProof
+          ? {
+              treasuryValidatedAt: linkedProof.verifiedAt || now,
+              treasuryValidatedByUserId: linkedProof.verifiedByTreasurerId,
+              treasuryRejectionReason:
+                linkedProof.rejectionReason || 'Comprovativo recusado pela Tesouraria.',
+            }
+          : {}),
+      };
+
+      const notif: ClubNotification = hasRejectedProof
+        ? {
+            id: `NOTIF-ENR-DIR-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title: 'Reingresso Aguardando Decisão do Diretor',
+            message: `O reingresso de ${targetReq.fullName} (${targetReq.protocolNumber}) foi aprovado pela Secretaria, mas o pagamento/comprovativo da taxa foi recusado pela Tesouraria. Aguarda decisão definitiva do Diretor.`,
+            timestamp: now,
+            read: false,
+            category: 'member',
+            targetModule: 'members',
+            targetId: targetReq.id,
+            recipientRoles: ['diretor'],
+            priority: 'urgente',
+          }
+        : {
+            id: `NOTIF-ENR-TRS-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title: 'Reingresso Aprovado pela Secretaria · Aguarda Tesouraria',
+            message: isCashDeliveryPending
+              ? `A Secretaria aprovou o reingresso de ${targetReq.fullName} (${targetReq.protocolNumber}). O candidato marcou entrega em NUMERÁRIO; aguarda confirmação presencial em "Comprovativos Reportados".`
+              : `A Secretaria aprovou o reingresso de ${targetReq.fullName} (${targetReq.protocolNumber}). A taxa obrigatória aguarda conferência do comprovativo em "Comprovativos Reportados".`,
+            timestamp: now,
+            read: false,
+            category: 'financial',
+            targetModule: 'treasury',
+            targetId: linkedProof?.id || targetReq.id,
+            recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
+            isConfidential: true,
+            priority: 'alta',
+          };
+
+      const auditEntry = createAuditLog(
+        currentUser.id,
+        currentUser.name,
+        currentUser.role,
+        'members',
+        hasRejectedProof
+          ? 'REINGRESSO_SECRETARIA_AGUARDANDO_DIRETOR'
+          : 'REINGRESSO_SECRETARIA_AGUARDANDO_TESOURARIA',
+        `Reingresso de ${targetReq.fullName} (${targetReq.protocolNumber}) aprovado pela Secretaria e encaminhado para ${
+          hasRejectedProof ? 'decisão do Diretor' : 'validação financeira da Tesouraria'
+        }.`,
+        targetReq.id,
+        targetReq.fullName,
+        options?.reason
+      );
+
+      const newState: ClubDatabaseState = {
+        ...state,
+        enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+        notifications: [notif, ...(state.notifications || [])],
+        auditLogs: [auditEntry, ...state.auditLogs],
+        updatedAt: now,
+      };
+
+      setState(newState);
+      saveStateToStorage(newState);
+      pushToFirestore(newState);
+
+      return {
+        success: true,
+        request: updatedRequest,
+        pendingTreasury: !hasRejectedProof,
+        pendingDirector: hasRejectedProof,
+      };
+    }
+
     const updatedMember = reactivated.member;
     const updatedRequestBase = markEnrollmentReviewed(targetReq, 'aprovado', currentUser, {
       reason: options?.reason?.trim() || `Reingresso aplicado na ficha existente ${updatedMember.manualNumber}`,
@@ -3517,7 +3884,6 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       options?.reason
     );
 
-    const now = getNowISOString();
     const newState: ClubDatabaseState = {
       ...state,
       members: nextMembers,
@@ -3533,7 +3899,260 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     saveStateToStorage(newState);
     pushToFirestore(newState);
 
-    return { success: true, member: updatedMember };
+    return { success: true, member: updatedMember, request: updatedRequest };
+  };
+
+  const directorDecideEnrollmentWithRejectedFee = (
+    requestId: string,
+    decision: 'aprovar' | 'recusar',
+    options?: {
+      reason?: string;
+      manualNumber?: string;
+      category?: MemberCategory;
+      unitOrTeam?: string;
+      documentationStatus?: MemberDocumentationStatus;
+      missingDocumentsNote?: string;
+    }
+  ): {
+    success: boolean;
+    member?: Member;
+    request?: MemberEnrollmentRequest;
+    error?: string;
+  } => {
+    if (currentUser.role !== 'diretor' && currentUser.role !== 'admin_tecnico') {
+      return {
+        success: false,
+        error:
+          'Apenas o Diretor do Clube tem competência para decidir definitivamente sobre inscrições cujo comprovativo foi recusado pela Tesouraria.',
+      };
+    }
+
+    const existingRequests = state.enrollmentRequests || [];
+    const targetReq = existingRequests.find((r) => r.id === requestId);
+    if (!targetReq) {
+      return { success: false, error: 'Solicitação de inscrição não encontrada.' };
+    }
+    if (targetReq.status !== 'aguardando_diretor') {
+      return {
+        success: false,
+        error: 'Esta solicitação não se encontra a aguardar decisão definitiva do Diretor.',
+      };
+    }
+
+    const now = getNowISOString();
+    const treasuryDetail = (targetReq.treasuryRejectionReason || '').trim();
+
+    if (decision === 'aprovar') {
+      const savedApproval = targetReq.secretaryApprovalData;
+      const mergedManual = options?.manualNumber ?? savedApproval?.manualNumber ?? targetReq.manualNumber;
+      const mergedCategory = options?.category ?? savedApproval?.category ?? targetReq.category;
+      const mergedUnit =
+        options?.unitOrTeam !== undefined ? options.unitOrTeam : savedApproval?.unitOrTeam ?? targetReq.unitOrTeam;
+      const mergedDocStatus = options?.documentationStatus ?? savedApproval?.documentationStatus;
+      const mergedMissingNote = options?.missingDocumentsNote ?? savedApproval?.missingDocumentsNote;
+
+      const activePeriodCfg = state.settings.enrollmentConfig;
+      const activePeriodId =
+        activePeriodCfg?.isOpen && activePeriodCfg.periodId ? activePeriodCfg.periodId : undefined;
+      const currentYear = state.settings.currentYear || getAngolaCurrentYear();
+
+      let finalizedMember: Member | undefined;
+      let isReactivation = false;
+
+      if (savedApproval?.reactivateMemberId) {
+        const existingMember = state.members.find((m) => m.id === savedApproval.reactivateMemberId);
+        if (!existingMember) {
+          return { success: false, error: 'Ficha de membro para reingresso não encontrada.' };
+        }
+        const reactivated = buildReactivatedMemberFromEnrollment(
+          targetReq,
+          existingMember,
+          currentYear,
+          {
+            category: mergedCategory,
+            unitOrTeam: mergedUnit,
+            documentationStatus: mergedDocStatus,
+            missingDocumentsNote: mergedMissingNote,
+            updatedByName: currentUser.name,
+            updatedByRole: currentUser.role,
+            activePeriodId,
+          }
+        );
+        if (!reactivated.success || !reactivated.member) {
+          return {
+            success: false,
+            error: reactivated.error || 'Não foi possível concluir o reingresso pela Direção.',
+          };
+        }
+        finalizedMember = reactivated.member;
+        isReactivation = true;
+      } else {
+        const built = buildApprovedMemberFromEnrollment(targetReq, state.members, currentYear, {
+          manualNumber: mergedManual,
+          category: mergedCategory,
+          unitOrTeam: mergedUnit,
+          documentationStatus: mergedDocStatus,
+          missingDocumentsNote: mergedMissingNote,
+          updatedByName: currentUser.name,
+          updatedByRole: currentUser.role,
+        });
+        if (!built.success || !built.member) {
+          return {
+            success: false,
+            error: built.error || 'Não foi possível criar a ficha do membro.',
+          };
+        }
+        finalizedMember = {
+          ...built.member,
+          ...(activePeriodId ? { enrolledPeriodId: activePeriodId } : {}),
+        };
+      }
+
+      const finalReason =
+        (options?.reason || '').trim() ||
+        'Inscrição validada definitivamente pelo Diretor após apreciação da recusa do comprovativo pela Tesouraria.';
+
+      const updatedRequest: MemberEnrollmentRequest = {
+        ...targetReq,
+        manualNumber: finalizedMember.manualNumber,
+        category: finalizedMember.category,
+        unitOrTeam: finalizedMember.unitOrTeam,
+        status: 'aprovado',
+        createdMemberId: finalizedMember.id,
+        reviewedByUserId: currentUser.id,
+        reviewedByName: currentUser.name,
+        reviewedByRole: currentUser.role as RoleType,
+        reviewedAt: now,
+        decisionReason: finalReason,
+        directorDecision: 'aprovado',
+        directorDecisionByUserId: currentUser.id,
+        directorDecisionByName: currentUser.name,
+        directorDecisionByRole: currentUser.role as RoleType,
+        directorDecisionAt: now,
+        directorDecisionReason: finalReason,
+      };
+
+      const nextMembers = isReactivation
+        ? state.members.map((m) => (m.id === finalizedMember!.id ? finalizedMember! : m))
+        : [finalizedMember, ...state.members];
+      const baseUsers = isReactivation
+        ? reactivateLinkedAccountsForMember(state.users, finalizedMember).updatedUsers
+        : state.users;
+      const syncedUsers = syncMemberChangesToUsers(finalizedMember, baseUsers);
+      const relinked = relinkEnrollmentPaymentRecordsOnApproval({
+        protocolNumber: targetReq.protocolNumber,
+        linkedProofId: targetReq.enrollmentFeeReported?.linkedProofId,
+        createdMember: finalizedMember,
+        paymentProofs: state.paymentProofs || [],
+        receipts: state.receipts || [],
+      });
+
+      const auditEntry = createAuditLog(
+        currentUser.id,
+        currentUser.name,
+        currentUser.role,
+        'members',
+        'DECISAO_DIRETOR_VALIDAR_INSCRICAO',
+        `Diretor validou definitivamente a inscrição ${targetReq.protocolNumber} de ${finalizedMember.fullName} (Matrícula: ${finalizedMember.manualNumber}) após comprovativo recusado pela Tesouraria.`,
+        finalizedMember.id,
+        finalizedMember.fullName,
+        finalReason
+      );
+
+      const notif: ClubNotification = {
+        id: `NOTIF-DIR-APR-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: 'Inscrição Validada Definitivamente pelo Diretor',
+        message: `O Diretor validou definitivamente a inscrição de ${finalizedMember.fullName} (${targetReq.protocolNumber}). A ficha oficial foi adicionada aos Membros Registados.`,
+        timestamp: now,
+        read: false,
+        category: 'member',
+        targetModule: 'members',
+        targetId: finalizedMember.id,
+        recipientRoles: ['secretario', 'tesoureiro'],
+        priority: 'alta',
+      };
+
+      const newState: ClubDatabaseState = {
+        ...state,
+        members: nextMembers,
+        users: syncedUsers,
+        paymentProofs: relinked.paymentProofs,
+        receipts: relinked.receipts,
+        enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+        notifications: [notif, ...(state.notifications || [])],
+        auditLogs: [auditEntry, ...state.auditLogs],
+        updatedAt: now,
+      };
+
+      setState(newState);
+      saveStateToStorage(newState);
+      pushToFirestore(newState);
+
+      return { success: true, member: finalizedMember, request: updatedRequest };
+    }
+
+    const customNote = (options?.reason || '').trim();
+    const baseTreasuryRejectReason = `Comprovativo de pagamento não aprovado pela Tesouraria${
+      treasuryDetail ? ` (${treasuryDetail})` : ''
+    }.`;
+    const finalRejectReason = customNote
+      ? `${baseTreasuryRejectReason} ${customNote}`
+      : baseTreasuryRejectReason;
+
+    const updatedRequest: MemberEnrollmentRequest = {
+      ...targetReq,
+      status: 'rejeitado',
+      reviewedByUserId: currentUser.id,
+      reviewedByName: currentUser.name,
+      reviewedByRole: currentUser.role as RoleType,
+      reviewedAt: now,
+      decisionReason: finalRejectReason,
+      directorDecision: 'rejeitado',
+      directorDecisionByUserId: currentUser.id,
+      directorDecisionByName: currentUser.name,
+      directorDecisionByRole: currentUser.role as RoleType,
+      directorDecisionAt: now,
+      directorDecisionReason: finalRejectReason,
+    };
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'DECISAO_DIRETOR_RECUSAR_INSCRICAO',
+      `Diretor recusou a inscrição ${targetReq.protocolNumber} de ${targetReq.fullName} pelo motivo: ${finalRejectReason}`,
+      targetReq.id,
+      targetReq.fullName,
+      finalRejectReason
+    );
+
+    const notif: ClubNotification = {
+      id: `NOTIF-DIR-REJ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: 'Inscrição Recusada pelo Diretor (Comprovativo Não Aprovado)',
+      message: `O Diretor recusou a inscrição de ${targetReq.fullName} (${targetReq.protocolNumber}): ${finalRejectReason}`,
+      timestamp: now,
+      read: false,
+      category: 'member',
+      targetModule: 'members',
+      targetId: targetReq.id,
+      recipientRoles: ['secretario', 'tesoureiro'],
+      priority: 'normal',
+    };
+
+    const newState: ClubDatabaseState = {
+      ...state,
+      enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+      notifications: [notif, ...(state.notifications || [])],
+      auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, request: updatedRequest };
   };
 
   const batchMarkEnrollmentsUnderReview = (
@@ -3609,6 +4228,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ): {
     success: boolean;
     approvedCount: number;
+    pendingTreasuryCount?: number;
+    pendingDirectorCount?: number;
     failedItems: Array<{ protocolNumber: string; fullName: string; reason: string }>;
     error?: string;
   } => {
@@ -3643,10 +4264,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const activePeriodCfg = state.settings.enrollmentConfig;
     const activePeriodId =
       activePeriodCfg?.isOpen && activePeriodCfg.periodId ? activePeriodCfg.periodId : undefined;
+    const isFeeRequired = Boolean(
+      activePeriodCfg?.enrollmentFeeEnabled && activePeriodCfg?.enrollmentFeeRequired
+    );
+    const now = getNowISOString();
 
     let approvedCount = 0;
+    let pendingTreasuryCount = 0;
+    let pendingDirectorCount = 0;
     const failedItems: Array<{ protocolNumber: string; fullName: string; reason: string }> = [];
     const newMembersCreated: Member[] = [];
+    const batchNotifications: ClubNotification[] = [];
 
     const nextRequests = existingRequests.map((req) => {
       if (!idSet.has(req.id)) return req;
@@ -3685,6 +4313,55 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return req;
       }
 
+      const linkedProof = findLinkedEnrollmentPaymentProof(req, accProofs);
+      const hasUnconfirmedSubmittedProof =
+        isFeeRequired &&
+        ((linkedProof && linkedProof.status === 'submetido') ||
+          (!linkedProof &&
+            (req.enrollmentFeePaymentMode === 'pagar_agora' ||
+              req.enrollmentFeePaymentMode === 'numerario_presencial')));
+      const hasRejectedProof = isFeeRequired && linkedProof?.status === 'rejeitado';
+
+      if (hasUnconfirmedSubmittedProof || hasRejectedProof) {
+        if (hasRejectedProof) pendingDirectorCount++;
+        else pendingTreasuryCount++;
+
+        return {
+          ...req,
+          manualNumber: built.member.manualNumber,
+          category: built.member.category,
+          unitOrTeam: built.member.unitOrTeam,
+          status: hasRejectedProof ? ('aguardando_diretor' as const) : ('aguardando_tesouraria' as const),
+          underReviewStartedByUserId: req.underReviewStartedByUserId || currentUser.id,
+          underReviewStartedByName: req.underReviewStartedByName || currentUser.name,
+          underReviewStartedByRole: req.underReviewStartedByRole || (currentUser.role as RoleType),
+          underReviewStartedAt: req.underReviewStartedAt || now,
+          secretaryApprovedByUserId: currentUser.id,
+          secretaryApprovedByName: currentUser.name,
+          secretaryApprovedByRole: currentUser.role as RoleType,
+          secretaryApprovedAt: now,
+          secretaryApprovalData: {
+            manualNumber: built.member.manualNumber,
+            category: built.member.category,
+            unitOrTeam: built.member.unitOrTeam,
+            reason: options?.reason?.trim() || 'Aprovada pela Secretaria em lote',
+            documentationStatus:
+              docStatusOverride ?? built.member.documentationStatus,
+            missingDocumentsNote:
+              options?.missingDocumentsNote?.trim() || built.member.missingDocumentsNote,
+          },
+          treasuryValidationStatus: hasRejectedProof ? ('recusado' as const) : ('pendente' as const),
+          ...(hasRejectedProof && linkedProof
+            ? {
+                treasuryValidatedAt: linkedProof.verifiedAt || now,
+                treasuryValidatedByUserId: linkedProof.verifiedByTreasurerId,
+                treasuryRejectionReason:
+                  linkedProof.rejectionReason || 'Comprovativo recusado pela Tesouraria.',
+              }
+            : {}),
+        };
+      }
+
       const createdMember: Member = {
         ...built.member,
         ...(activePeriodId ? { enrolledPeriodId: activePeriodId } : {}),
@@ -3714,10 +4391,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     });
 
-    if (approvedCount === 0) {
+    if (approvedCount === 0 && pendingTreasuryCount === 0 && pendingDirectorCount === 0) {
       return {
         success: false,
         approvedCount: 0,
+        pendingTreasuryCount: 0,
+        pendingDirectorCount: 0,
         failedItems,
         error:
           failedItems[0]?.reason ||
@@ -3725,14 +4404,43 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    const now = getNowISOString();
+    if (pendingTreasuryCount > 0) {
+      batchNotifications.push({
+        id: `NOTIF-BATCH-TRS-${Date.now()}`,
+        title: `${pendingTreasuryCount} Inscrição(ões) Aguardam Tesouraria`,
+        message: `A Secretaria aprovou ${pendingTreasuryCount} inscrição(ões) em lote que aguardam validação do comprovativo da taxa obrigatória pela Tesouraria.`,
+        timestamp: now,
+        read: false,
+        category: 'financial',
+        targetModule: 'treasury',
+        recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
+        isConfidential: true,
+        priority: 'alta',
+      });
+    }
+    if (pendingDirectorCount > 0) {
+      batchNotifications.push({
+        id: `NOTIF-BATCH-DIR-${Date.now()}`,
+        title: `${pendingDirectorCount} Inscrição(ões) Aguardam Decisão do Diretor`,
+        message: `${pendingDirectorCount} inscrição(ões) aprovadas pela Secretaria possuem comprovativo recusado pela Tesouraria e aguardam decisão do Diretor.`,
+        timestamp: now,
+        read: false,
+        category: 'member',
+        targetModule: 'members',
+        recipientRoles: ['diretor'],
+        priority: 'urgente',
+      });
+    }
+
     const auditEntry = createAuditLog(
       currentUser.id,
       currentUser.name,
       currentUser.role,
       'members',
       'VALIDACAO_INSCRICAO_LOTE',
-      `${approvedCount} inscrição(ões) validada(s) em lote pela Secretaria (${newMembersCreated.map((m) => m.manualNumber).join(', ')}).`,
+      `Lote processado pela Secretaria: ${approvedCount} validada(s)${
+        pendingTreasuryCount > 0 ? `, ${pendingTreasuryCount} a aguardar Tesouraria` : ''
+      }${pendingDirectorCount > 0 ? `, ${pendingDirectorCount} a aguardar Diretor` : ''}.`,
       undefined,
       undefined,
       options?.reason
@@ -3745,6 +4453,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       paymentProofs: accProofs,
       receipts: accReceipts,
       enrollmentRequests: nextRequests,
+      notifications: [...batchNotifications, ...(state.notifications || [])],
       auditLogs: [auditEntry, ...state.auditLogs],
       updatedAt: now,
     };
@@ -3753,7 +4462,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     saveStateToStorage(newState);
     pushToFirestore(newState);
 
-    return { success: true, approvedCount, failedItems };
+    return {
+      success: true,
+      approvedCount,
+      pendingTreasuryCount,
+      pendingDirectorCount,
+      failedItems,
+    };
   };
 
   const batchRequestEnrollmentDocuments = (
@@ -4382,6 +5097,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     member?: Member;
     pendingReview?: boolean;
     reviewRequest?: MemberReconfirmationReviewRequest;
+    feePendingTreasury?: boolean;
+    feePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
     error?: string;
   }> => {
     let baseState = state;
@@ -4418,11 +5135,68 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Ficha de membro não encontrada para reconfirmação.' };
     }
 
+    const enrollmentCfg = baseState.settings.enrollmentConfig;
+    const activePeriodId = enrollmentCfg?.periodId;
+    const feeValidation = validateReconfirmationFeeInput({
+      data,
+      member: targetMember,
+      enrollmentConfig: enrollmentCfg,
+    });
+    if (!feeValidation.valid) {
+      return {
+        success: false,
+        error: feeValidation.error || 'Verifique os dados de pagamento da taxa de inscrição na reconfirmação.',
+      };
+    }
+
     const now = getNowISOString();
-    const changedFields = detectReconfirmationDataChanges(
-      targetMember,
-      data
-    );
+    const generatedFeeProof = !feeValidation.skipFeePayment
+      ? buildReconfirmationFeeProofReport({
+          member: targetMember,
+          periodId: activePeriodId,
+          feeInput: data,
+          enrollmentConfig: enrollmentCfg,
+          accounts: baseState.accounts || [],
+          nowISO: now,
+          resubmittedFromProofId: targetMember.reconfirmationFeeProofId,
+        })
+      : null;
+
+    const isFeeMandatory = Boolean(enrollmentCfg?.enrollmentFeeEnabled && enrollmentCfg?.enrollmentFeeRequired);
+    const feePendingTreasury = Boolean(generatedFeeProof);
+    const deferActivationForMandatoryFee = Boolean(isFeeMandatory && feePendingTreasury);
+
+    const buildUpdatedMemberWithFeeMeta = (baseMember: Member): Member => {
+      if (feeValidation.skipFeePayment) return baseMember;
+      if (generatedFeeProof) {
+        return {
+          ...baseMember,
+          reconfirmationFeePeriodId: activePeriodId || baseMember.reconfirmationFeePeriodId,
+          reconfirmationFeeStatus: 'pendente_tesouraria',
+          reconfirmationFeePaymentMode: feeValidation.resolvedMode,
+          reconfirmationFeeProofId: generatedFeeProof.id,
+          reconfirmationFeeAmountInCents: generatedFeeProof.amountInCents,
+          reconfirmationFeeRejectionReason: undefined,
+          reconfirmationFeeDirectorDecision: undefined,
+          reconfirmationFeeDirectorDecisionAt: undefined,
+          reconfirmationFeeDirectorDecisionByUserId: undefined,
+          reconfirmationFeeDirectorDecisionByName: undefined,
+          reconfirmationFeeDirectorNote: undefined,
+          updatedAt: now,
+        };
+      }
+      if (feeValidation.resolvedMode === 'pagar_depois') {
+        return {
+          ...baseMember,
+          reconfirmationFeePeriodId: activePeriodId || baseMember.reconfirmationFeePeriodId,
+          reconfirmationFeePaymentMode: 'pagar_depois',
+          updatedAt: now,
+        };
+      }
+      return baseMember;
+    };
+
+    const changedFields = detectReconfirmationDataChanges(targetMember, data);
 
     // Se o membro alterou qualquer dado ou documento, encaminha para análise da Secretaria
     if (changedFields.length > 0) {
@@ -4432,7 +5206,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         data,
         existingMembers: baseState.members,
         existingRequests: existingReviewRequests,
-        periodId: baseState.settings.enrollmentConfig?.periodId,
+        periodId: activePeriodId,
         nowISO: now,
       });
 
@@ -4443,13 +5217,45 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
-      const reviewReq = built.reviewRequest;
+      const reviewReq: MemberReconfirmationReviewRequest = {
+        ...built.reviewRequest,
+        ...(feeValidation.resolvedMode ? { enrollmentFeePaymentMode: feeValidation.resolvedMode } : {}),
+        ...(generatedFeeProof ? { linkedFeeProofId: generatedFeeProof.id } : {}),
+      };
+
       const nextReviewRequests = [
         reviewReq,
         ...existingReviewRequests.filter(
           (r) => !(r.memberId === targetMember.id && r.status === 'pendente')
         ),
       ];
+
+      const memberWithFeeMeta = buildUpdatedMemberWithFeeMeta(targetMember);
+      const nextMembers =
+        memberWithFeeMeta !== targetMember
+          ? baseState.members.map((m) => (m.id === targetMember.id ? memberWithFeeMeta : m))
+          : baseState.members;
+
+      const nextUsers = deferActivationForMandatoryFee
+        ? baseState.users.map((u) =>
+            u.linkedMemberId === targetMember.id && !isInstitutionalAccountRecord(u)
+              ? { ...u, active: false }
+              : u
+          )
+        : baseState.users;
+
+      const syncedCurrentUser =
+        baseState.currentUser &&
+        baseState.currentUser.id !== 'USR-GUEST' &&
+        baseState.currentUser.id !== 'INST-001'
+          ? nextUsers.find(
+              (u) => u.id === baseState.currentUser.id || u.linkedMemberId === targetMember.id
+            ) || baseState.currentUser
+          : baseState.currentUser;
+
+      if (syncedCurrentUser && syncedCurrentUser.id !== 'USR-GUEST' && syncedCurrentUser !== baseState.currentUser) {
+        syncStoredSessionUser(syncedCurrentUser);
+      }
 
       const activeMatrix = baseState.settings.permissionsMatrix || ROLE_PERMISSIONS_MATRIX;
       const approverRoles = (Object.keys(ROLE_LABELS) as RoleType[]).filter((r) =>
@@ -4459,18 +5265,41 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         new Set<RoleType>(['secretario', 'diretor', 'admin_tecnico', ...approverRoles])
       );
 
-      const newNotification: ClubNotification = {
-        id: `NOTIF-REC-REV-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: 'Reconfirmação com Alteração de Dados',
-        message: `${targetMember.fullName} (${targetMember.manualNumber}) submeteu reconfirmação com ${changedFields.length} alteração(ões) de dados para validação ou rejeição pela Secretaria.`,
-        timestamp: now,
-        read: false,
-        category: 'member',
-        targetModule: 'members',
-        targetId: reviewReq.id,
-        recipientRoles: recipients,
-        priority: 'alta',
-      };
+      const notificationsToAdd: ClubNotification[] = [
+        {
+          id: `NOTIF-REC-REV-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: 'Reconfirmação com Alteração de Dados',
+          message: `${targetMember.fullName} (${targetMember.manualNumber}) submeteu reconfirmação com ${changedFields.length} alteração(ões) de dados para validação ou rejeição pela Secretaria.`,
+          timestamp: now,
+          read: false,
+          category: 'member',
+          targetModule: 'members',
+          targetId: reviewReq.id,
+          recipientRoles: recipients,
+          priority: 'alta',
+        },
+      ];
+
+      if (generatedFeeProof) {
+        notificationsToAdd.push({
+          id: `NOTIF-REC-FEE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title:
+            feeValidation.resolvedMode === 'numerario_presencial'
+              ? 'Taxa de Reconfirmação Declarada em Numerário'
+              : 'Comprovativo de Taxa na Reconfirmação',
+          message:
+            feeValidation.resolvedMode === 'numerario_presencial'
+              ? `${targetMember.fullName} (${targetMember.manualNumber}) declarou entrega presencial em numerário (${formatKz(generatedFeeProof.amountInCents)}) na reconfirmação. Aguarda confirmação de entrega em Comprovativos Reportados.`
+              : `${targetMember.fullName} (${targetMember.manualNumber}) enviou o comprovativo da taxa de reconfirmação (${formatKz(generatedFeeProof.amountInCents)}) para validação da Tesouraria.`,
+          timestamp: now,
+          read: false,
+          category: 'financial',
+          targetModule: 'treasury',
+          targetId: generatedFeeProof.id,
+          recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
+          priority: isFeeMandatory ? 'alta' : 'normal',
+        });
+      }
 
       const auditEntry = createAuditLog(
         currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.id : targetMember.id,
@@ -4478,28 +5307,43 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.role : 'membro',
         'members',
         'RECONFIRMACAO_ALTERACAO_PENDENTE',
-        `Reconfirmação de ${targetMember.fullName} (${targetMember.manualNumber}) encaminhada à Secretaria com ${changedFields.length} alteração(ões) de dados para validação.`,
+        `Reconfirmação de ${targetMember.fullName} (${targetMember.manualNumber}) encaminhada à Secretaria com ${changedFields.length} alteração(ões) de dados${
+          generatedFeeProof
+            ? ` e pagamento da taxa (${feeValidation.resolvedMode === 'numerario_presencial' ? 'numerário presencial' : 'comprovativo digital'}) enviado à Tesouraria`
+            : ''
+        }.`,
         reviewReq.id,
         targetMember.fullName
       );
 
       const newState: ClubDatabaseState = {
         ...baseState,
+        members: nextMembers,
+        users: nextUsers,
+        currentUser: syncedCurrentUser,
+        paymentProofs: generatedFeeProof
+          ? [generatedFeeProof, ...(baseState.paymentProofs || [])]
+          : baseState.paymentProofs,
         reconfirmationRequests: nextReviewRequests,
-        notifications: [newNotification, ...(baseState.notifications || [])],
+        notifications: [...notificationsToAdd, ...(baseState.notifications || [])],
         auditLogs: [auditEntry, ...(baseState.auditLogs || [])],
         updatedAt: now,
       };
 
       setState(newState);
       saveStateToStorage(newState);
-      await pushToFirestore(newState);
+      const pushRes = await pushToFirestore(newState);
+      if (!pushRes.success) {
+        return { success: false, error: pushRes.error || 'Erro ao guardar a reconfirmação na nuvem.' };
+      }
 
       return {
         success: true,
-        member: targetMember,
+        member: memberWithFeeMeta,
         pendingReview: true,
         reviewRequest: reviewReq,
+        feePendingTreasury: deferActivationForMandatoryFee || feePendingTreasury,
+        feePaymentMode: feeValidation.resolvedMode,
       };
     }
 
@@ -4508,16 +5352,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       member: targetMember,
       existingMembers: baseState.members,
       data,
-      periodId: baseState.settings.enrollmentConfig?.periodId,
+      periodId: activePeriodId,
       users: baseState.users,
       nowISO: now,
+      deferUserActivation: deferActivationForMandatoryFee,
     });
 
     if (!applied.success || !applied.updatedMember) {
       return { success: false, error: applied.error || 'Não foi possível validar os dados de reconfirmação.' };
     }
 
-    const updatedMember = applied.updatedMember;
+    const updatedMember = buildUpdatedMemberWithFeeMeta(applied.updatedMember);
     const nextMembers = baseState.members.map((m) => (m.id === updatedMember.id ? updatedMember : m));
     const nextUsers = applied.updatedUsers || baseState.users;
 
@@ -4532,18 +5377,45 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       syncStoredSessionUser(syncedCurrentUser);
     }
 
-    const newNotification: ClubNotification = {
-      id: `NOTIF-REC-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title: 'Reconfirmação de Dados Concluída',
-      message: `${updatedMember.fullName} (${updatedMember.manualNumber}) reconfirmou a sua permanência sem alterações de dados.`,
-      timestamp: now,
-      read: false,
-      category: 'member',
-      targetModule: 'members',
-      targetId: updatedMember.id,
-      recipientRoles: ['diretor', 'secretario', 'admin_tecnico'],
-      priority: 'normal',
-    };
+    const notificationsToAdd: ClubNotification[] = [
+      {
+        id: `NOTIF-REC-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: deferActivationForMandatoryFee
+          ? 'Reconfirmação Submetida · Aguardando Tesouraria'
+          : 'Reconfirmação de Dados Concluída',
+        message: deferActivationForMandatoryFee
+          ? `${updatedMember.fullName} (${updatedMember.manualNumber}) concluiu a conferência de dados da reconfirmação. O acesso aguarda validação da taxa pela Tesouraria.`
+          : `${updatedMember.fullName} (${updatedMember.manualNumber}) reconfirmou a sua permanência sem alterações de dados.`,
+        timestamp: now,
+        read: false,
+        category: 'member',
+        targetModule: 'members',
+        targetId: updatedMember.id,
+        recipientRoles: ['diretor', 'secretario', 'admin_tecnico'],
+        priority: 'normal',
+      },
+    ];
+
+    if (generatedFeeProof) {
+      notificationsToAdd.push({
+        id: `NOTIF-REC-FEE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title:
+          feeValidation.resolvedMode === 'numerario_presencial'
+            ? 'Taxa de Reconfirmação Declarada em Numerário'
+            : 'Comprovativo de Taxa na Reconfirmação',
+        message:
+          feeValidation.resolvedMode === 'numerario_presencial'
+            ? `${updatedMember.fullName} (${updatedMember.manualNumber}) declarou entrega presencial em numerário (${formatKz(generatedFeeProof.amountInCents)}) na reconfirmação. Aguarda confirmação de entrega pelo Tesoureiro.`
+            : `${updatedMember.fullName} (${updatedMember.manualNumber}) enviou o comprovativo da taxa de reconfirmação (${formatKz(generatedFeeProof.amountInCents)}) para conferência da Tesouraria.`,
+        timestamp: now,
+        read: false,
+        category: 'financial',
+        targetModule: 'treasury',
+        targetId: generatedFeeProof.id,
+        recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
+        priority: isFeeMandatory ? 'alta' : 'normal',
+      });
+    }
 
     const auditEntry = createAuditLog(
       currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.id : updatedMember.id,
@@ -4551,7 +5423,11 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUser?.id && currentUser.id !== 'USR-GUEST' ? currentUser.role : 'membro',
       'members',
       'RECONFIRMACAO_MEMBRO',
-      `Reconfirmação de dados concluída por ${updatedMember.fullName} (Matrícula: ${updatedMember.manualNumber}).`,
+      `Reconfirmação de dados submetida por ${updatedMember.fullName} (Matrícula: ${updatedMember.manualNumber})${
+        generatedFeeProof
+          ? ` com ${feeValidation.resolvedMode === 'numerario_presencial' ? 'declaração de entrega em numerário' : 'comprovativo de pagamento'} (${generatedFeeProof.id})`
+          : ''
+      }.`,
       updatedMember.id,
       updatedMember.fullName
     );
@@ -4561,16 +5437,28 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       members: nextMembers,
       users: nextUsers,
       currentUser: syncedCurrentUser,
-      notifications: [newNotification, ...(baseState.notifications || [])],
+      paymentProofs: generatedFeeProof
+        ? [generatedFeeProof, ...(baseState.paymentProofs || [])]
+        : baseState.paymentProofs,
+      notifications: [...notificationsToAdd, ...(baseState.notifications || [])],
       auditLogs: [auditEntry, ...(baseState.auditLogs || [])],
       updatedAt: now,
     };
 
     setState(newState);
     saveStateToStorage(newState);
-    await pushToFirestore(newState);
+    const pushRes = await pushToFirestore(newState);
+    if (!pushRes.success) {
+      return { success: false, error: pushRes.error || 'Erro ao guardar a reconfirmação na nuvem.' };
+    }
 
-    return { success: true, member: updatedMember, pendingReview: false };
+    return {
+      success: true,
+      member: updatedMember,
+      pendingReview: false,
+      feePendingTreasury: deferActivationForMandatoryFee || feePendingTreasury,
+      feePaymentMode: feeValidation.resolvedMode,
+    };
   };
 
   const approveMemberReconfirmationRequest = (
@@ -4603,6 +5491,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       reviewer: currentUser,
       reason,
       nowISO: now,
+      enrollmentConfig: state.settings.enrollmentConfig,
     });
 
     if (!res.success || !res.updatedRequest || !res.updatedMember) {
@@ -4619,7 +5508,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const newNotification: ClubNotification = {
       id: `NOTIF-REC-VAL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: 'Alterações da Reconfirmação Validadas',
-      message: `A Secretaria validou as alterações de reconfirmação de ${updatedMember.fullName} (${updatedMember.manualNumber}). Dados e matrícula atualizados.`,
+      message: isMemberBlockedByReconfirmationFee(updatedMember, state.settings.enrollmentConfig).blocked
+        ? `A Secretaria validou as alterações de reconfirmação de ${updatedMember.fullName} (${updatedMember.manualNumber}). O acesso permanece bloqueado até à validação da taxa obrigatória pela Tesouraria.`
+        : `A Secretaria validou as alterações de reconfirmação de ${updatedMember.fullName} (${updatedMember.manualNumber}). Dados e matrícula atualizados.`,
       timestamp: now,
       read: false,
       category: 'member',
@@ -10752,7 +11643,18 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
-  const verifyPaymentProof = (proofId: string, approve: boolean, rejectionReason?: string) => {
+  const verifyPaymentProof = (
+    proofId: string,
+    approve: boolean,
+    rejectionReason?: string
+  ): {
+    success: boolean;
+    enrollmentApprovedName?: string;
+    escalatedToDirectorName?: string;
+    reconfirmationApprovedName?: string;
+    reconfirmationRejectedEscalatedName?: string;
+    error?: string;
+  } => {
     const liveState = stateRef.current;
     if (
       !canAnalyzeReportedReceipts(
@@ -10780,6 +11682,25 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const now = getNowISOString();
+    const matchingEnrollment = (liveState.enrollmentRequests || []).find((req) => {
+      if (!req || req.memberDeletedAt) return false;
+      if (req.enrollmentFeeReported?.linkedProofId === proof.id) return true;
+      const proto = String(req.protocolNumber || '').trim();
+      if (!proto) return false;
+      return (
+        proof.enrollmentProtocol === proto ||
+        proof.memberId === proto ||
+        proof.memberId === `INS-${proto}`
+      );
+    });
+    const matchingReconfMember = !matchingEnrollment
+      ? (liveState.members || []).find(
+          (m) =>
+            m.reconfirmationFeeProofId === proof.id ||
+            (Boolean(proof.isReconfirmationFee) &&
+              (m.id === proof.memberId || m.manualNumber === proof.memberId))
+        )
+      : undefined;
 
     if (approve) {
       const lockCheck = isDateInLockedFiscalPeriod(liveState.monthlyClosings, now);
@@ -10790,7 +11711,80 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
-      const currentYear = liveState.settings.currentYear;
+      const currentYear = liveState.settings.currentYear || getAngolaCurrentYear();
+      let finalizedMemberFromEnrollment: Member | undefined;
+      let isReactivationFromEnrollment = false;
+
+      if (matchingEnrollment && matchingEnrollment.status === 'aguardando_tesouraria') {
+        const savedApproval = matchingEnrollment.secretaryApprovalData;
+        const activePeriodCfg = liveState.settings.enrollmentConfig;
+        const activePeriodId =
+          activePeriodCfg?.isOpen && activePeriodCfg.periodId ? activePeriodCfg.periodId : undefined;
+
+        if (savedApproval?.reactivateMemberId) {
+          const existingMember = liveState.members.find(
+            (m) => m.id === savedApproval.reactivateMemberId
+          );
+          if (!existingMember) {
+            return {
+              success: false,
+              error: 'Ficha de membro de reingresso associada a esta inscrição não foi encontrada.',
+            };
+          }
+          const reactivated = buildReactivatedMemberFromEnrollment(
+            matchingEnrollment,
+            existingMember,
+            currentYear,
+            {
+              category: savedApproval.category,
+              unitOrTeam: savedApproval.unitOrTeam,
+              documentationStatus: savedApproval.documentationStatus,
+              missingDocumentsNote: savedApproval.missingDocumentsNote,
+              updatedByName: matchingEnrollment.secretaryApprovedByName || currentUser.name,
+              updatedByRole: matchingEnrollment.secretaryApprovedByRole || currentUser.role,
+              activePeriodId,
+            }
+          );
+          if (!reactivated.success || !reactivated.member) {
+            return {
+              success: false,
+              error:
+                reactivated.error ||
+                'Não foi possível concluir a reativação automática da inscrição.',
+            };
+          }
+          finalizedMemberFromEnrollment = reactivated.member;
+          isReactivationFromEnrollment = true;
+        } else {
+          const built = buildApprovedMemberFromEnrollment(
+            matchingEnrollment,
+            liveState.members,
+            currentYear,
+            {
+              manualNumber: savedApproval?.manualNumber,
+              category: savedApproval?.category,
+              unitOrTeam: savedApproval?.unitOrTeam,
+              documentationStatus: savedApproval?.documentationStatus,
+              missingDocumentsNote: savedApproval?.missingDocumentsNote,
+              updatedByName: matchingEnrollment.secretaryApprovedByName || currentUser.name,
+              updatedByRole: matchingEnrollment.secretaryApprovedByRole || currentUser.role,
+            }
+          );
+          if (!built.success || !built.member) {
+            return {
+              success: false,
+              error:
+                built.error ||
+                'Não foi possível concluir automaticamente o registo do membro após validação da taxa.',
+            };
+          }
+          finalizedMemberFromEnrollment = {
+            ...built.member,
+            ...(activePeriodId ? { enrolledPeriodId: activePeriodId } : {}),
+          };
+        }
+      }
+
       const existingRecNumbers = liveState.receipts.map((r) => r.receiptNumber);
       const receiptNumber = generateNextDocumentNumber('REC', currentYear, existingRecNumbers);
 
@@ -10800,14 +11794,15 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         liveState.accounts[0];
       const targetAccountId = targetAccount?.id || proof.accountId || '';
 
+      const isCashProof = proof.paymentMethod === 'numerario';
       const newReceipt: PaymentReceipt = {
         id: receiptNumber,
         receiptNumber,
-        memberId: proof.memberId,
-        memberName: proof.memberName,
+        memberId: finalizedMemberFromEnrollment?.id || matchingReconfMember?.id || proof.memberId,
+        memberName: finalizedMemberFromEnrollment?.fullName || matchingReconfMember?.fullName || proof.memberName,
         feeDefinitionId: proof.feeDefinitionId,
         feeTitle: proof.feeTitle,
-        periodLabel: `Ref: ${proof.referenceCode}`,
+        periodLabel: isCashProof ? `Numerário · ${proof.referenceCode}` : `Ref: ${proof.referenceCode}`,
         amountPaidInCents: proof.amountInCents,
         paymentMethod: proof.paymentMethod,
         referenceOrProof: proof.referenceCode,
@@ -10816,7 +11811,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         treasurerRole: currentUser.role,
         paidAt: now,
         status: 'confirmado',
-        notes: `Comprovativo validado por ${currentUser.name} (Conta: ${targetAccount?.name || proof.accountName || 'Geral'})`,
+        notes: isCashProof
+          ? `Recebimento em numerário confirmado presencialmente por ${currentUser.name} (Conta: ${targetAccount?.name || proof.accountName || 'Geral'})`
+          : `Comprovativo validado por ${currentUser.name} (Conta: ${targetAccount?.name || proof.accountName || 'Geral'})`,
         accountId: targetAccount?.id || targetAccountId,
         accountName: targetAccount?.name || proof.accountName,
       };
@@ -10844,55 +11841,703 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return a;
           });
 
+          let nextMembers = prev.members;
+          let nextUsers = prev.users;
+          let nextPaymentProofs = updatedProofs;
+          let nextReceipts = [newReceipt, ...prev.receipts];
+          let nextEnrollments = prev.enrollmentRequests || [];
+
+          if (matchingEnrollment) {
+            if (finalizedMemberFromEnrollment && matchingEnrollment.status === 'aguardando_tesouraria') {
+              nextMembers = isReactivationFromEnrollment
+                ? prev.members.map((m) =>
+                    m.id === finalizedMemberFromEnrollment!.id ? finalizedMemberFromEnrollment! : m
+                  )
+                : [finalizedMemberFromEnrollment, ...prev.members];
+              const baseUsers = isReactivationFromEnrollment
+                ? reactivateLinkedAccountsForMember(prev.users, finalizedMemberFromEnrollment)
+                    .updatedUsers
+                : prev.users;
+              nextUsers = syncMemberChangesToUsers(finalizedMemberFromEnrollment, baseUsers);
+
+              const relinked = relinkEnrollmentPaymentRecordsOnApproval({
+                protocolNumber: matchingEnrollment.protocolNumber,
+                linkedProofId: proofId,
+                createdMember: finalizedMemberFromEnrollment,
+                paymentProofs: updatedProofs,
+                receipts: nextReceipts,
+              });
+              nextPaymentProofs = relinked.paymentProofs;
+              nextReceipts = relinked.receipts;
+
+              nextEnrollments = nextEnrollments.map((req) =>
+                req.id === matchingEnrollment.id
+                  ? {
+                      ...req,
+                      manualNumber: finalizedMemberFromEnrollment!.manualNumber,
+                      category: finalizedMemberFromEnrollment!.category,
+                      unitOrTeam: finalizedMemberFromEnrollment!.unitOrTeam,
+                      status: 'aprovado' as const,
+                      createdMemberId: finalizedMemberFromEnrollment!.id,
+                      reviewedByUserId: req.secretaryApprovedByUserId || currentUser.id,
+                      reviewedByName: req.secretaryApprovedByName || currentUser.name,
+                      reviewedByRole:
+                        req.secretaryApprovedByRole || (currentUser.role as RoleType),
+                      reviewedAt: now,
+                      decisionReason:
+                        req.secretaryApprovalData?.reason ||
+                        'Inscrição validada após aprovação da Secretaria e confirmação da taxa pela Tesouraria.',
+                      treasuryValidationStatus: 'validado' as const,
+                      treasuryValidatedAt: now,
+                      treasuryValidatedByUserId: currentUser.id,
+                      treasuryValidatedByName: currentUser.name,
+                      treasuryRejectionReason: undefined,
+                    }
+                  : req
+              );
+            } else if (
+              matchingEnrollment.status === 'pendente' ||
+              matchingEnrollment.status === 'em_analise'
+            ) {
+              nextEnrollments = nextEnrollments.map((req) =>
+                req.id === matchingEnrollment.id
+                  ? {
+                      ...req,
+                      treasuryValidationStatus: 'validado' as const,
+                      treasuryValidatedAt: now,
+                      treasuryValidatedByUserId: currentUser.id,
+                      treasuryValidatedByName: currentUser.name,
+                      treasuryRejectionReason: undefined,
+                    }
+                  : req
+              );
+            }
+          } else if (matchingReconfMember) {
+            const hasPendingDataReview = (prev.reconfirmationRequests || []).some(
+              (r) => r.memberId === matchingReconfMember.id && r.status === 'pendente'
+            );
+            const activePeriodId =
+              proof.reconfirmationPeriodId || prev.settings.enrollmentConfig?.periodId;
+            nextMembers = prev.members.map((m) => {
+              if (m.id !== matchingReconfMember.id) return m;
+              return {
+                ...m,
+                ...(hasPendingDataReview
+                  ? {}
+                  : {
+                      status: 'ativo' as const,
+                      archiveReason: undefined,
+                      archivedAt: undefined,
+                      lastReconfirmedPeriodId: activePeriodId || m.lastReconfirmedPeriodId,
+                      lastReconfirmedAt: m.lastReconfirmedAt || now,
+                    }),
+                reconfirmationFeePeriodId: activePeriodId || m.reconfirmationFeePeriodId,
+                reconfirmationFeeStatus: 'confirmado' as const,
+                reconfirmationFeeRejectionReason: undefined,
+                reconfirmationFeeDirectorDecision: undefined,
+                reconfirmationFeeDirectorDecisionAt: undefined,
+                reconfirmationFeeDirectorDecisionByUserId: undefined,
+                reconfirmationFeeDirectorDecisionByName: undefined,
+                reconfirmationFeeDirectorNote: undefined,
+                updatedAt: now,
+              };
+            });
+
+            if (!hasPendingDataReview) {
+              nextUsers = prev.users.map((u) => {
+                if (
+                  u.linkedMemberId === matchingReconfMember.id &&
+                  !isInstitutionalAccountRecord(u) &&
+                  !isPendingMemberAccountConfirmation(u) &&
+                  u.accountApprovalStatus !== 'rejeitada'
+                ) {
+                  const { deactivatedByArchive: _removedFlag, ...rest } = u;
+                  return { ...rest, active: true };
+                }
+                return u;
+              });
+            }
+          }
+
           return {
             ...prev,
             updatedAt: now,
-            paymentProofs: updatedProofs,
-            receipts: [newReceipt, ...prev.receipts],
+            members: nextMembers,
+            users: nextUsers,
+            paymentProofs: nextPaymentProofs,
+            receipts: nextReceipts,
             accounts: updatedAccounts,
+            enrollmentRequests: nextEnrollments,
           };
         },
         { saveLocal: true, pushCloud: true }
       );
 
-      logAction('treasury', 'VALIDACAO_COMPROVATIVO', `Comprovativo aprovado, recibo ${receiptNumber} gerado e creditado na conta ${proof.accountName || 'Geral'}`, proofId, receiptNumber);
-    } else {
-      commitState(
-        (prev) => ({
-          ...prev,
-          updatedAt: now,
-          paymentProofs: prev.paymentProofs.map((p) =>
-            p.id === proofId
-              ? {
-                  ...p,
-                  status: 'rejeitado' as const,
-                  isVerifiedByTreasurer: false,
-                  rejectionReason: rejectionReason || 'Comprovativo ilegível ou montante divergente.',
-                  verifiedByTreasurerId: currentUser.id,
-                  verifiedAt: now,
-                }
-              : p
-          ),
-        }),
-        { saveLocal: true, pushCloud: true }
+      logAction(
+        'treasury',
+        'VALIDACAO_COMPROVATIVO',
+        `${isCashProof ? 'Recebimento em numerário confirmado' : 'Comprovativo aprovado'}, recibo ${receiptNumber} gerado e creditado na conta ${proof.accountName || 'Geral'}${
+          finalizedMemberFromEnrollment
+            ? ` · Inscrição ${matchingEnrollment?.protocolNumber} concluída para ${finalizedMemberFromEnrollment.fullName}`
+            : matchingReconfMember
+            ? ` · Taxa de reconfirmação confirmada para ${matchingReconfMember.fullName}`
+            : ''
+        }`,
+        proofId,
+        receiptNumber
       );
 
-      logAction('treasury', 'REJEICAO_COMPROVATIVO', `Comprovativo rejeitado: ${rejectionReason}`, proofId, proofId, rejectionReason);
+      if (finalizedMemberFromEnrollment) {
+        addNotification({
+          title: 'Inscrição Concluída após Validação da Tesouraria',
+          message: `${isCashProof ? 'O recebimento em numerário' : 'O comprovativo'} da taxa de inscrição de ${finalizedMemberFromEnrollment.fullName} (${matchingEnrollment?.protocolNumber}) foi confirmado pela Tesouraria e o membro foi registado oficialmente (${finalizedMemberFromEnrollment.manualNumber}).`,
+          category: 'member',
+          targetModule: 'members',
+          targetId: finalizedMemberFromEnrollment.id,
+          recipientRoles: ['secretario', 'diretor'],
+          priority: 'alta',
+        });
+      } else if (matchingReconfMember) {
+        addNotification({
+          title: isCashProof
+            ? 'Taxa de Reconfirmação em Numerário Confirmada'
+            : 'Taxa de Reconfirmação Confirmada pela Tesouraria',
+          message: `${isCashProof ? 'O recebimento presencial em numerário' : 'O comprovativo da taxa de reconfirmação'} de ${matchingReconfMember.fullName} (${matchingReconfMember.manualNumber}) foi aprovado pela Tesouraria e o acesso às credenciais foi desbloqueado.`,
+          category: 'member',
+          targetModule: 'members',
+          targetId: matchingReconfMember.id,
+          recipientRoles: ['secretario', 'diretor'],
+          priority: 'normal',
+        });
+      } else if (
+        matchingEnrollment &&
+        (matchingEnrollment.status === 'pendente' || matchingEnrollment.status === 'em_analise')
+      ) {
+        addNotification({
+          title: isCashProof
+            ? 'Taxa em Numerário Confirmada pela Tesouraria'
+            : 'Taxa de Inscrição Validada pela Tesouraria',
+          message: `${isCashProof ? 'O recebimento em numerário' : 'O comprovativo de pagamento'} da taxa de inscrição de ${matchingEnrollment.fullName} (${matchingEnrollment.protocolNumber}) foi confirmado pela Tesouraria enquanto a ficha está em análise pela Secretaria.`,
+          category: 'member',
+          targetModule: 'members',
+          targetId: matchingEnrollment.id,
+          recipientRoles: ['secretario'],
+          priority: 'normal',
+        });
+      }
+
+      addNotification({
+        title: isCashProof
+          ? 'Entrega em Numerário Confirmada'
+          : 'Comprovativo de Pagamento Validado',
+        message: matchingReconfMember
+          ? isCashProof
+            ? 'A Tesouraria confirmou o recebimento presencial da sua taxa de reconfirmação, emitiu o recibo oficial e liberou o seu acesso ao sistema.'
+            : 'O seu comprovativo da taxa de reconfirmação foi aprovado pela Tesouraria e o acesso às suas credenciais foi desbloqueado.'
+          : isCashProof
+          ? `A Tesouraria confirmou o recebimento presencial de ${proof.feeTitle} em numerário e emitiu o recibo oficial.`
+          : `O seu comprovativo de ${proof.feeTitle} foi conferido com sucesso e o recibo oficial emitido.`,
+        category: 'financial',
+        targetModule: 'member_portal',
+        recipientUserId: finalizedMemberFromEnrollment?.id || matchingReconfMember?.id || proof.memberId,
+        isConfidential: true,
+        priority: 'normal',
+      });
+
+      return {
+        success: true,
+        enrollmentApprovedName: finalizedMemberFromEnrollment?.fullName,
+        reconfirmationApprovedName: matchingReconfMember?.fullName,
+      };
+    }
+
+    const cleanRejectReason =
+      (rejectionReason || '').trim() || 'Comprovativo ilegível ou montante divergente.';
+    const shouldEscalateToDirector = matchingEnrollment?.status === 'aguardando_tesouraria';
+
+    commitState(
+      (prev) => {
+        const updatedProofs = prev.paymentProofs.map((p) =>
+          p.id === proofId
+            ? {
+                ...p,
+                status: 'rejeitado' as const,
+                isVerifiedByTreasurer: false,
+                rejectionReason: cleanRejectReason,
+                verifiedByTreasurerId: currentUser.id,
+                verifiedAt: now,
+              }
+            : p
+        );
+
+        const nextEnrollments = (prev.enrollmentRequests || []).map((req) => {
+          if (!matchingEnrollment || req.id !== matchingEnrollment.id) return req;
+          if (req.status === 'aguardando_tesouraria') {
+            return {
+              ...req,
+              status: 'aguardando_diretor' as const,
+              treasuryValidationStatus: 'recusado' as const,
+              treasuryValidatedAt: now,
+              treasuryValidatedByUserId: currentUser.id,
+              treasuryValidatedByName: currentUser.name,
+              treasuryRejectionReason: cleanRejectReason,
+            };
+          }
+          if (req.status === 'pendente' || req.status === 'em_analise') {
+            return {
+              ...req,
+              treasuryValidationStatus: 'recusado' as const,
+              treasuryValidatedAt: now,
+              treasuryValidatedByUserId: currentUser.id,
+              treasuryValidatedByName: currentUser.name,
+              treasuryRejectionReason: cleanRejectReason,
+            };
+          }
+          return req;
+        });
+
+        const nextMembers = matchingReconfMember
+          ? prev.members.map((m) =>
+              m.id === matchingReconfMember.id
+                ? {
+                    ...m,
+                    reconfirmationFeeStatus: 'recusado_tesouraria' as const,
+                    reconfirmationFeeRejectionReason: cleanRejectReason,
+                    reconfirmationFeeDirectorDecision: undefined,
+                    reconfirmationFeeDirectorDecisionAt: undefined,
+                    reconfirmationFeeDirectorDecisionByUserId: undefined,
+                    reconfirmationFeeDirectorDecisionByName: undefined,
+                    reconfirmationFeeDirectorNote: undefined,
+                    updatedAt: now,
+                  }
+                : m
+            )
+          : prev.members;
+
+        const nextUsers = matchingReconfMember
+          ? prev.users.map((u) =>
+              u.linkedMemberId === matchingReconfMember.id && !isInstitutionalAccountRecord(u)
+                ? { ...u, active: false }
+                : u
+            )
+          : prev.users;
+
+        return {
+          ...prev,
+          updatedAt: now,
+          members: nextMembers,
+          users: nextUsers,
+          paymentProofs: updatedProofs,
+          enrollmentRequests: nextEnrollments,
+        };
+      },
+      { saveLocal: true, pushCloud: true }
+    );
+
+    logAction(
+      'treasury',
+      'REJEICAO_COMPROVATIVO',
+      `Comprovativo rejeitado: ${cleanRejectReason}${
+        shouldEscalateToDirector && matchingEnrollment
+          ? ` · Inscrição ${matchingEnrollment.protocolNumber} encaminhada para decisão do Diretor`
+          : matchingReconfMember
+          ? ` · Taxa de reconfirmação de ${matchingReconfMember.fullName} recusada e encaminhada para decisão do Diretor`
+          : ''
+      }`,
+      proofId,
+      proofId,
+      cleanRejectReason
+    );
+
+    if (shouldEscalateToDirector && matchingEnrollment) {
+      addNotification({
+        title: 'Comprovativo Recusado · Decisão Definitiva do Diretor',
+        message: `O comprovativo da taxa de inscrição de ${matchingEnrollment.fullName} (${matchingEnrollment.protocolNumber}) foi recusado pela Tesouraria ("${cleanRejectReason}"). Aguarda decisão definitiva do Diretor (validar ou recusar inscrição).`,
+        category: 'member',
+        targetModule: 'members',
+        targetId: matchingEnrollment.id,
+        recipientRoles: ['diretor'],
+        priority: 'urgente',
+      });
+    } else if (matchingReconfMember) {
+      addNotification({
+        title: 'Taxa de Reconfirmação Recusada · Decisão do Diretor',
+        message: `O pagamento/comprovativo da taxa de reconfirmação de ${matchingReconfMember.fullName} (${matchingReconfMember.manualNumber}) foi recusado pela Tesouraria ("${cleanRejectReason}"). Aguarda decisão do Diretor para solicitar reenvio/numerário ou atenuar (liberar acesso).`,
+        category: 'member',
+        targetModule: 'members',
+        targetId: matchingReconfMember.id,
+        recipientRoles: ['diretor'],
+        priority: 'urgente',
+      });
+    } else if (
+      matchingEnrollment &&
+      (matchingEnrollment.status === 'pendente' || matchingEnrollment.status === 'em_analise')
+    ) {
+      addNotification({
+        title: 'Comprovativo de Inscrição Recusado pela Tesouraria',
+        message: `O comprovativo da taxa de inscrição de ${matchingEnrollment.fullName} (${matchingEnrollment.protocolNumber}) foi recusado pela Tesouraria: ${cleanRejectReason}`,
+        category: 'member',
+        targetModule: 'members',
+        targetId: matchingEnrollment.id,
+        recipientRoles: ['secretario', 'diretor'],
+        priority: 'alta',
+      });
     }
 
     addNotification({
-      title: approve ? 'Comprovativo de Pagamento Validado' : 'Comprovativo Rejeitado pela Tesouraria',
-      message: approve
-        ? `O seu comprovativo de ${proof.feeTitle} foi conferido com sucesso e o recibo oficial emitido.`
-        : `O seu comprovativo de ${proof.feeTitle} foi rejeitado pela Tesouraria: ${rejectionReason || 'Ilegível ou divergente'}.`,
+      title: 'Comprovativo Rejeitado pela Tesouraria',
+      message: matchingReconfMember
+        ? `O seu comprovativo/pagamento da taxa de reconfirmação foi recusado pela Tesouraria: ${cleanRejectReason}. A Direção irá analisar se solicita reenvio/pagamento presencial ou dispensa o pagamento.`
+        : `O seu comprovativo de ${proof.feeTitle} foi rejeitado pela Tesouraria: ${cleanRejectReason}.`,
       category: 'financial',
       targetModule: 'member_portal',
-      recipientUserId: proof.memberId,
+      recipientUserId: matchingReconfMember?.id || proof.memberId,
       isConfidential: true,
-      priority: approve ? 'normal' : 'urgente',
+      priority: 'urgente',
     });
 
-    return { success: true };
+    return {
+      success: true,
+      escalatedToDirectorName: shouldEscalateToDirector ? matchingEnrollment?.fullName : undefined,
+      reconfirmationRejectedEscalatedName: matchingReconfMember?.fullName,
+    };
+  };
+
+  const directorDecideReconfirmationRejectedFee = (
+    memberId: string,
+    decision: 'solicitar_reenvio' | 'atenuar_isento',
+    note?: string
+  ): { success: boolean; member?: Member; error?: string } => {
+    if (currentUser.role !== 'diretor' && currentUser.role !== 'admin_tecnico') {
+      return {
+        success: false,
+        error:
+          'Apenas o Diretor do Clube tem competência para decidir sobre taxas de reconfirmação recusadas pela Tesouraria.',
+      };
+    }
+
+    const liveState = stateRef.current;
+    const targetMember = (liveState.members || []).find((m) => m.id === memberId);
+    if (!targetMember) {
+      return { success: false, error: 'Ficha de membro não encontrada.' };
+    }
+
+    if (
+      targetMember.reconfirmationFeeStatus !== 'recusado_tesouraria' &&
+      targetMember.reconfirmationFeeStatus !== 'aguardando_reenvio' &&
+      targetMember.reconfirmationFeeStatus !== 'pendente_tesouraria'
+    ) {
+      return {
+        success: false,
+        error: 'Este membro não possui uma taxa de reconfirmação pendente de decisão do Diretor.',
+      };
+    }
+
+    const now = getNowISOString();
+    const cleanNote = (note || '').trim();
+    const activePeriodId =
+      targetMember.reconfirmationFeePeriodId || liveState.settings.enrollmentConfig?.periodId;
+
+    if (decision === 'solicitar_reenvio') {
+      const resolvedNote =
+        cleanNote ||
+        'O Diretor solicitou que envie um novo comprovativo de pagamento ou realize a entrega presencial em numerário ao Tesoureiro através da aba "Consulta de estado de inscrição".';
+
+      const updatedMember: Member = {
+        ...targetMember,
+        reconfirmationFeeStatus: 'aguardando_reenvio',
+        reconfirmationFeeDirectorDecision: 'solicitar_reenvio',
+        reconfirmationFeeDirectorDecisionAt: now,
+        reconfirmationFeeDirectorDecisionByUserId: currentUser.id,
+        reconfirmationFeeDirectorDecisionByName: currentUser.name,
+        reconfirmationFeeDirectorNote: resolvedNote,
+        updatedAt: now,
+      };
+
+      const nextMembers = liveState.members.map((m) => (m.id === memberId ? updatedMember : m));
+      const nextUsers = liveState.users.map((u) =>
+        u.linkedMemberId === memberId && !isInstitutionalAccountRecord(u)
+          ? { ...u, active: false }
+          : u
+      );
+
+      const auditEntry = createAuditLog(
+        currentUser.id,
+        currentUser.name,
+        currentUser.role,
+        'members',
+        'DECISAO_DIRETOR_RECONFIRMACAO_REENVIO',
+        `Diretor solicitou reenvio de comprovativo ou pagamento presencial da taxa de reconfirmação para ${updatedMember.fullName} (${updatedMember.manualNumber}).`,
+        updatedMember.id,
+        updatedMember.fullName,
+        resolvedNote
+      );
+
+      const notif: ClubNotification = {
+        id: `NOTIF-DIR-REENV-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: 'Reenvio de Taxa de Reconfirmação Solicitado',
+        message: `${updatedMember.fullName} (${updatedMember.manualNumber}): O Diretor solicitou o reenvio do comprovativo ou entrega presencial ao Tesoureiro na aba "Consulta de estado de inscrição".`,
+        timestamp: now,
+        read: false,
+        category: 'member',
+        targetModule: 'members',
+        targetId: updatedMember.id,
+        recipientRoles: ['secretario', 'tesoureiro', 'membro'],
+        recipientUserId: updatedMember.id,
+        priority: 'alta',
+      };
+
+      const nextState: ClubDatabaseState = {
+        ...liveState,
+        members: nextMembers,
+        users: nextUsers,
+        notifications: [notif, ...(liveState.notifications || [])],
+        auditLogs: [auditEntry, ...liveState.auditLogs],
+        updatedAt: now,
+      };
+
+      setState(nextState);
+      saveStateToStorage(nextState);
+      pushToFirestore(nextState);
+      return { success: true, member: updatedMember };
+    }
+
+    // decision === 'atenuar_isento'
+    const hasPendingDataReview = (liveState.reconfirmationRequests || []).some(
+      (r) => r.memberId === memberId && r.status === 'pendente'
+    );
+    const resolvedNote =
+      cleanNote ||
+      'Taxa de inscrição na reconfirmação atenuada (dispensada) pelo Diretor, liberando acesso imediato às credenciais do membro.';
+
+    const updatedMember: Member = {
+      ...targetMember,
+      ...(hasPendingDataReview
+        ? {}
+        : {
+            status: 'ativo' as const,
+            archiveReason: undefined,
+            archivedAt: undefined,
+            lastReconfirmedPeriodId: activePeriodId || targetMember.lastReconfirmedPeriodId,
+            lastReconfirmedAt: targetMember.lastReconfirmedAt || now,
+          }),
+      reconfirmationFeeStatus: 'isento_diretor',
+      reconfirmationFeeDirectorDecision: 'atenuar_isento',
+      reconfirmationFeeDirectorDecisionAt: now,
+      reconfirmationFeeDirectorDecisionByUserId: currentUser.id,
+      reconfirmationFeeDirectorDecisionByName: currentUser.name,
+      reconfirmationFeeDirectorNote: resolvedNote,
+      reconfirmationFeeRejectionReason: undefined,
+      updatedAt: now,
+    };
+
+    const nextMembers = liveState.members.map((m) => (m.id === memberId ? updatedMember : m));
+    const nextUsers = liveState.users.map((u) => {
+      if (
+        u.linkedMemberId === memberId &&
+        !isInstitutionalAccountRecord(u) &&
+        !isPendingMemberAccountConfirmation(u) &&
+        u.accountApprovalStatus !== 'rejeitada'
+      ) {
+        const { deactivatedByArchive: _removedFlag, ...rest } = u;
+        return { ...rest, active: true };
+      }
+      return u;
+    });
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'DECISAO_DIRETOR_RECONFIRMACAO_ATENUAR',
+      `Diretor atenuou (dispensou) o pagamento da taxa de reconfirmação de ${updatedMember.fullName} (${updatedMember.manualNumber}) e liberou o acesso de login.`,
+      updatedMember.id,
+      updatedMember.fullName,
+      resolvedNote
+    );
+
+    const notif: ClubNotification = {
+      id: `NOTIF-DIR-ATEN-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: 'Taxa de Reconfirmação Atenuada · Acesso Liberado',
+      message: `O Diretor dispensou o pagamento da taxa de reconfirmação de ${updatedMember.fullName} (${updatedMember.manualNumber}). O acesso com as credenciais foi liberado.`,
+      timestamp: now,
+      read: false,
+      category: 'member',
+      targetModule: 'member_portal',
+      targetId: updatedMember.id,
+      recipientRoles: ['secretario', 'tesoureiro', 'membro'],
+      recipientUserId: updatedMember.id,
+      priority: 'alta',
+    };
+
+    const nextState: ClubDatabaseState = {
+      ...liveState,
+      members: nextMembers,
+      users: nextUsers,
+      notifications: [notif, ...(liveState.notifications || [])],
+      auditLogs: [auditEntry, ...liveState.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(nextState);
+    saveStateToStorage(nextState);
+    pushToFirestore(nextState);
+    return { success: true, member: updatedMember };
+  };
+
+  const resubmitReconfirmationFeeFromLookup = async (
+    memberId: string,
+    feeData: Pick<
+      MemberReconfirmationInput,
+      | 'enrollmentFeePaymentMode'
+      | 'enrollmentFeePaymentMethod'
+      | 'enrollmentFeePaymentDate'
+      | 'enrollmentFeeAccountId'
+      | 'enrollmentFeeAccountName'
+      | 'enrollmentFeeAttachmentFileName'
+      | 'enrollmentFeeAttachmentBase64'
+      | 'enrollmentFeeAttachmentQualityStatus'
+      | 'enrollmentFeeAttachmentQualityNote'
+      | 'enrollmentFeeNotes'
+    >
+  ): Promise<{ success: boolean; member?: Member; error?: string }> => {
+    let baseState = state;
+    if (db && (db as any).app) {
+      try {
+        let snap: any = null;
+        try {
+          snap = await getDocFromServer(doc(db, 'club_data', 'main_state'));
+        } catch {
+          snap = await getDoc(doc(db, 'club_data', 'main_state')).catch(() => null);
+        }
+        if (snap && snap.exists()) {
+          const cloudData = snap.data() as ClubDatabaseState;
+          if (cloudData) {
+            baseState = normalizeCloudState(cloudData, state);
+          }
+        }
+      } catch {
+        // Continua com baseState local caso offline
+      }
+    }
+
+    const targetMember = (baseState.members || []).find((m) => m.id === memberId);
+    if (!targetMember) {
+      return { success: false, error: 'Ficha de membro não encontrada.' };
+    }
+    if (targetMember.reconfirmationFeeStatus !== 'aguardando_reenvio') {
+      return {
+        success: false,
+        error: 'O reenvio ou pagamento presencial da taxa só está disponível após solicitação do Diretor.',
+      };
+    }
+
+    const mode = feeData.enrollmentFeePaymentMode;
+    if (mode !== 'pagar_agora' && mode !== 'numerario_presencial') {
+      return {
+        success: false,
+        error: 'Selecione enviar um novo comprovativo digital ou declarar entrega em numerário ao Tesoureiro.',
+      };
+    }
+
+    if (
+      mode === 'pagar_agora' &&
+      (!String(feeData.enrollmentFeeAttachmentBase64 || '').trim() ||
+        !String(feeData.enrollmentFeeAttachmentFileName || '').trim())
+    ) {
+      return {
+        success: false,
+        error: 'Anexe o novo comprovativo de pagamento antes de submeter.',
+      };
+    }
+
+    const enrollmentCfg = baseState.settings.enrollmentConfig;
+    const now = getNowISOString();
+    const resolvedPeriodId = targetMember.reconfirmationFeePeriodId || enrollmentCfg?.periodId;
+    const amountInCents =
+      targetMember.reconfirmationFeeAmountInCents ||
+      enrollmentCfg?.enrollmentFeeAmountInCents ||
+      0;
+
+    const fullFeeInput: MemberReconfirmationInput = {
+      ...buildQuickUnchangedReconfirmationInput(targetMember),
+      ...feeData,
+      enrollmentFeeAmountInCents: amountInCents,
+    };
+
+    const newProof = buildReconfirmationFeeProofReport({
+      member: targetMember,
+      periodId: resolvedPeriodId,
+      feeInput: fullFeeInput,
+      enrollmentConfig: enrollmentCfg,
+      accounts: baseState.accounts || [],
+      nowISO: now,
+      resubmittedFromProofId: targetMember.reconfirmationFeeProofId,
+    });
+
+    if (!newProof) {
+      return {
+        success: false,
+        error: 'Não foi possível gerar o comprovativo para conferência da Tesouraria.',
+      };
+    }
+
+    const updatedMember: Member = {
+      ...targetMember,
+      reconfirmationFeePeriodId: resolvedPeriodId,
+      reconfirmationFeeStatus: 'pendente_tesouraria',
+      reconfirmationFeePaymentMode: mode,
+      reconfirmationFeeProofId: newProof.id,
+      reconfirmationFeeRejectionReason: undefined,
+      updatedAt: now,
+    };
+
+    const nextMembers = baseState.members.map((m) => (m.id === memberId ? updatedMember : m));
+    const notif: ClubNotification = {
+      id: `NOTIF-REC-RESUB-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title:
+        mode === 'numerario_presencial'
+          ? 'Reconfirmação: Entrega Presencial em Numerário Reportada'
+          : 'Reconfirmação: Novo Comprovativo Reenviado',
+      message:
+        mode === 'numerario_presencial'
+          ? `${updatedMember.fullName} (${updatedMember.manualNumber}) registou que entregará a taxa de reconfirmação (${formatKz(newProof.amountInCents)}) em numerário ao Tesoureiro após orientação do Diretor.`
+          : `${updatedMember.fullName} (${updatedMember.manualNumber}) reenviou um novo comprovativo da taxa de reconfirmação (${formatKz(newProof.amountInCents)}) para conferência da Tesouraria.`,
+      timestamp: now,
+      read: false,
+      category: 'financial',
+      targetModule: 'treasury',
+      targetId: newProof.id,
+      recipientRoles: ['tesoureiro', 'vice_tesoureiro', 'diretor'],
+      priority: 'alta',
+    };
+
+    const auditEntry = createAuditLog(
+      updatedMember.id,
+      updatedMember.fullName,
+      'membro',
+      'treasury',
+      'REENVIO_TAXA_RECONFIRMACAO',
+      `Membro submeteu ${mode === 'numerario_presencial' ? 'declaração de entrega presencial em numerário' : 'novo comprovativo digital'} (${newProof.id}) após solicitação do Diretor.`,
+      newProof.id,
+      updatedMember.fullName
+    );
+
+    const newState: ClubDatabaseState = {
+      ...baseState,
+      members: nextMembers,
+      paymentProofs: [newProof, ...(baseState.paymentProofs || [])],
+      notifications: [notif, ...(baseState.notifications || [])],
+      auditLogs: [auditEntry, ...(baseState.auditLogs || [])],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    await pushToFirestore(newState);
+
+    return { success: true, member: updatedMember };
   };
 
 
@@ -13373,6 +15018,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         rejectEnrollmentRequest,
         reopenRejectedEnrollmentRequest,
         reactivateMemberFromEnrollment,
+        directorDecideEnrollmentWithRejectedFee,
         batchMarkEnrollmentsUnderReview,
         batchApproveEnrollments,
         batchRequestEnrollmentDocuments,
@@ -13383,6 +15029,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         submitMemberReconfirmation,
         approveMemberReconfirmationRequest,
         rejectMemberReconfirmationRequest,
+        directorDecideReconfirmationRejectedFee,
+        resubmitReconfirmationFeeFromLookup,
         finalizeEnrollmentPeriodIfEnded,
         exportEnrollmentReconfirmationList,
         createReceipt,

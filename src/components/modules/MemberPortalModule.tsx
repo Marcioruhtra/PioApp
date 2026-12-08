@@ -3706,9 +3706,13 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
               const res = await submitMemberReconfirmation(member.id, formData);
               if (res.success) {
                 setIsReconfirmationModalOpen(false);
+                const isMandatoryFeePending =
+                  res.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired;
                 setPortalActionSuccess(
                   res.pendingReview
-                    ? `Reconfirmação enviada para análise da Secretaria (${formatDateTimeAO(new Date().toISOString())})! Como houve alteração nos dados, a Secretaria irá validar ou rejeitar as alterações antes de atualizar a sua ficha.`
+                    ? `Reconfirmação enviada para análise da Secretaria (${formatDateTimeAO(new Date().toISOString())})! Como houve alteração nos dados, a Secretaria irá validar ou rejeitar as alterações antes de atualizar a sua ficha.${isMandatoryFeePending ? ' A taxa de reconfirmação aguarda ainda validação da Tesouraria.' : ''}`
+                    : isMandatoryFeePending
+                    ? `Reconfirmação registada (${formatDateTimeAO(new Date().toISOString())})! O pagamento da taxa foi reportado à Tesouraria e o acesso às credenciais aguarda confirmação do Tesoureiro.`
                     : `Reconfirmação de dados concluída com sucesso (${formatDateTimeAO(new Date().toISOString())})! O seu estado encontra-se Ativo.`
                 );
                 setTimeout(() => setPortalActionSuccess(null), 8000);

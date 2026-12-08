@@ -1,30 +1,47 @@
 import React, { useState } from 'react';
-import { Member } from '../../types';
+import { AttachmentQualityStatus, Member, PaymentMethod } from '../../types';
 import {
   buildQuickUnchangedReconfirmationInput,
+  ENROLLMENT_PAYMENT_METHOD_OPTIONS,
   evaluateQuickReconfirmationEligibility,
   isAutoArchivedForNonReconfirmation,
   MemberReconfirmationInput,
   MemberRegistrationFormData,
+  normalizeEnrollmentPaymentMethod,
 } from '../../services/enrollmentService';
 import { useClub } from '../../context/ClubContext';
 import { MemberRegistrationForm } from './MemberRegistrationForm';
 import {
   AlertTriangle,
   ArrowLeft,
+  Banknote,
+  Building2,
   CheckCircle2,
   Clock,
+  CreditCard,
   Edit3,
   FileCheck,
+  FileText,
   HeartPulse,
   Loader2,
   MapPin,
   Phone,
   ShieldCheck,
+  Trash2,
+  Upload,
   User,
   Zap,
 } from 'lucide-react';
-import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO } from '../../utils/date';
+import {
+  evaluateIdentityCardValidity,
+  formatDateAO,
+  formatDateTimeAO,
+  getTodayISODate,
+} from '../../utils/date';
+import { formatKz } from '../../utils/currency';
+import { processProofFile } from '../../utils/fileUpload';
+import { analyzeFileQuality, AttachmentQualityReport } from '../../utils/attachmentQuality';
+import { AttachmentQualityBadge } from '../common/AttachmentQualityBadge';
 
 interface MemberReconfirmationFormProps {
   member: Member;
@@ -51,6 +68,43 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
   const [viewMode, setViewMode] = useState<'summary' | 'edit'>('summary');
   const [isQuickSubmitting, setIsQuickSubmitting] = useState(false);
   const [quickError, setQuickError] = useState<string | null>(null);
+
+  const enrollmentFeeConfig = state.settings.enrollmentConfig;
+  const activeAccounts = (state.accounts || []).filter((a) => a.active);
+  const defaultAccount =
+    (enrollmentFeeConfig?.enrollmentFeeAccountId &&
+      activeAccounts.find((a) => a.id === enrollmentFeeConfig.enrollmentFeeAccountId)) ||
+    activeAccounts[0];
+
+  const isFeeEnabled = Boolean(enrollmentFeeConfig?.enrollmentFeeEnabled);
+  const isFeeRequired = Boolean(isFeeEnabled && enrollmentFeeConfig?.enrollmentFeeRequired);
+  const alreadyFeeSettledThisPeriod = Boolean(
+    isFeeEnabled &&
+      (!currentPeriodId || member.reconfirmationFeePeriodId === currentPeriodId) &&
+      (member.reconfirmationFeeStatus === 'confirmado' ||
+        member.reconfirmationFeeStatus === 'isento_diretor')
+  );
+  const showFeeInSummary = isFeeEnabled && !alreadyFeeSettledThisPeriod;
+
+  const [feeMode, setFeeMode] = useState<'pagar_agora' | 'numerario_presencial' | 'pagar_depois'>(
+    'pagar_agora'
+  );
+  const [feeMethod, setFeeMethod] = useState<PaymentMethod>('transferencia_bancaria');
+  const [feeDate, setFeeDate] = useState<string>(getTodayISODate());
+  const [feeAccountId, setFeeAccountId] = useState<string>(defaultAccount?.id || '');
+  const [feeAccountName, setFeeAccountName] = useState<string>(defaultAccount?.name || '');
+  const [feeAttachmentFileName, setFeeAttachmentFileName] = useState<string>('');
+  const [feeAttachmentBase64, setFeeAttachmentBase64] = useState<string>('');
+  const [feeAttachmentQualityStatus, setFeeAttachmentQualityStatus] = useState<
+    AttachmentQualityStatus | undefined
+  >(undefined);
+  const [feeAttachmentQualityNote, setFeeAttachmentQualityNote] = useState<string | undefined>(
+    undefined
+  );
+  const [feeQualityReport, setFeeQualityReport] = useState<AttachmentQualityReport | null>(null);
+  const [isProcessingFeeAttachment, setIsProcessingFeeAttachment] = useState(false);
+  const [feeAttachmentError, setFeeAttachmentError] = useState<string | null>(null);
+  const [feeNotes, setFeeNotes] = useState<string>('');
 
   const alreadyReconfirmedThisPeriod = Boolean(
     currentPeriodId && member.lastReconfirmedPeriodId === currentPeriodId
@@ -89,18 +143,98 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
     photoDocumentFileName: member.photoDocumentFileName,
     photoDocumentBase64: member.photoDocumentBase64,
     documentDeliveryMethod: 'anexar_digital',
+    acceptedCommitment: member.acceptedCommitment,
+    commitmentType: member.commitmentType,
+  };
+
+  const handleSummaryFeeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setFeeAttachmentError(null);
+    setIsProcessingFeeAttachment(true);
+    try {
+      const quality = await analyzeFileQuality(file, 'comprovativo');
+      setFeeQualityReport(quality);
+      if (quality.status === 'rejeitado') {
+        setFeeAttachmentError(
+          quality.blockingReason ||
+            quality.summaryMessage ||
+            'O ficheiro do comprovativo não tem legibilidade suficiente.'
+        );
+        setFeeAttachmentFileName('');
+        setFeeAttachmentBase64('');
+        setFeeAttachmentQualityStatus('rejeitado');
+        setFeeAttachmentQualityNote(quality.summaryMessage);
+        return;
+      }
+      const processed = await processProofFile(file);
+      setFeeAttachmentFileName(processed.fileName || file.name);
+      setFeeAttachmentBase64(processed.base64);
+      setFeeAttachmentQualityStatus(quality.status);
+      setFeeAttachmentQualityNote(quality.summaryMessage);
+    } catch (err: any) {
+      setFeeAttachmentError(err?.message || 'Erro ao processar o ficheiro do comprovativo.');
+    } finally {
+      setIsProcessingFeeAttachment(false);
+    }
   };
 
   const handleQuickConfirm = async () => {
     if (!eligibility.canQuickReconfirm || isQuickSubmitting) return;
     setQuickError(null);
+
+    if (showFeeInSummary) {
+      if (isFeeRequired && feeMode !== 'pagar_agora' && feeMode !== 'numerario_presencial') {
+        setQuickError(
+          'A taxa de inscrição é obrigatória no ato da reconfirmação. Escolha pagamento digital com comprovativo ou entrega em numerário na Tesouraria.'
+        );
+        return;
+      }
+      if (feeMode === 'pagar_agora' && (!feeAttachmentBase64 || !feeAttachmentFileName)) {
+        setQuickError(
+          'Anexe o comprovativo de pagamento da taxa de inscrição para concluir a reconfirmação.'
+        );
+        return;
+      }
+    }
+
     setIsQuickSubmitting(true);
     try {
-      const payload = buildQuickUnchangedReconfirmationInput(member);
+      const basePayload = buildQuickUnchangedReconfirmationInput(member);
+      const payload: MemberReconfirmationInput = showFeeInSummary
+        ? {
+            ...basePayload,
+            enrollmentFeePaymentMode: feeMode,
+            enrollmentFeeDefinitionId: enrollmentFeeConfig?.enrollmentFeeDefinitionId,
+            enrollmentFeeTitle:
+              enrollmentFeeConfig?.enrollmentFeeTitle || 'Taxa de Inscrição (Reconfirmação)',
+            enrollmentFeeAmountInCents: enrollmentFeeConfig?.enrollmentFeeAmountInCents || 0,
+            enrollmentFeePaymentMethod:
+              feeMode === 'numerario_presencial'
+                ? 'numerario'
+                : normalizeEnrollmentPaymentMethod(feeMethod),
+            enrollmentFeePaymentDate: feeDate || getTodayISODate(),
+            enrollmentFeeAccountId: feeAccountId || defaultAccount?.id || '',
+            enrollmentFeeAccountName: feeAccountName || defaultAccount?.name || '',
+            enrollmentFeeAttachmentFileName:
+              feeMode === 'pagar_agora' ? feeAttachmentFileName : undefined,
+            enrollmentFeeAttachmentBase64:
+              feeMode === 'pagar_agora' ? feeAttachmentBase64 : undefined,
+            enrollmentFeeAttachmentQualityStatus:
+              feeMode === 'pagar_agora' ? feeAttachmentQualityStatus : undefined,
+            enrollmentFeeAttachmentQualityNote:
+              feeMode === 'pagar_agora' ? feeAttachmentQualityNote : undefined,
+            enrollmentFeeNotes: feeNotes.trim() || undefined,
+          }
+        : basePayload;
+
       const res = await onSubmit(payload);
       if (!res.success) {
         setQuickError(
-          res.error || 'Não foi possível concluir a reconfirmação rápida. Tente atualizar pelo formulário.'
+          res.error ||
+            'Não foi possível concluir a reconfirmação rápida. Tente atualizar pelo formulário.'
         );
       }
     } catch (err: any) {
@@ -134,6 +268,26 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
       photoDocumentFileName: data.photoDocumentFileName,
       photoDocumentBase64: data.photoDocumentBase64,
       newAttachedDocuments: [],
+      acceptedCommitment: data.acceptedCommitment,
+      commitmentType: data.commitmentType,
+      enrollmentFeePaymentMode: data.enrollmentFeePaymentMode,
+      enrollmentFeeDefinitionId:
+        data.enrollmentFeeDefinitionId || enrollmentFeeConfig?.enrollmentFeeDefinitionId,
+      enrollmentFeeTitle:
+        data.enrollmentFeeTitle ||
+        enrollmentFeeConfig?.enrollmentFeeTitle ||
+        'Taxa de Inscrição (Reconfirmação)',
+      enrollmentFeeAmountInCents:
+        data.enrollmentFeeAmountInCents || enrollmentFeeConfig?.enrollmentFeeAmountInCents,
+      enrollmentFeePaymentMethod: data.enrollmentFeePaymentMethod,
+      enrollmentFeePaymentDate: data.enrollmentFeePaymentDate,
+      enrollmentFeeAccountId: data.enrollmentFeeAccountId,
+      enrollmentFeeAccountName: data.enrollmentFeeAccountName,
+      enrollmentFeeAttachmentFileName: data.enrollmentFeeAttachmentFileName,
+      enrollmentFeeAttachmentBase64: data.enrollmentFeeAttachmentBase64,
+      enrollmentFeeAttachmentQualityStatus: data.enrollmentFeeAttachmentQualityStatus,
+      enrollmentFeeAttachmentQualityNote: data.enrollmentFeeAttachmentQualityNote,
+      enrollmentFeeNotes: data.enrollmentFeeNotes,
     };
     return await onSubmit(reconfInput);
   };
@@ -183,12 +337,26 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
         </div>
         <p className="text-[11px] text-blue-950/90 dark:text-blue-200/90 leading-relaxed">
           {isAutoArchivedForNonReconfirmation(member)
-            ? 'A sua ficha encontra-se arquivada automaticamente por falta de reconfirmação no período anterior. Confirme os seus dados em 1 clique (se nada mudou) ou atualize o formulário para voltar imediatamente ao estado Ativo.'
+            ? 'A sua ficha encontra-se arquivada automaticamente por falta de reconfirmação no período anterior. Confirme os seus dados em 1 clique (se nada mudou) ou atualize o formulário para iniciar a reativação.'
             : viewMode === 'summary'
-            ? 'Confira o resumo dos seus dados abaixo. Se tudo estiver correto, conclua a reconfirmação em apenas 1 clique sem precisar preencher o formulário.'
+            ? 'Confira o resumo dos seus dados abaixo. Se tudo estiver correto, conclua a reconfirmação em 1 clique.'
             : 'Utilize o formulário oficial abaixo para atualizar apenas os dados ou documentos que mudaram.'}
         </p>
       </div>
+
+      {alreadyFeeSettledThisPeriod && (
+        <div className="p-3 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200 text-xs flex items-start gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-bold">
+              {member.reconfirmationFeeStatus === 'isento_diretor'
+                ? 'Taxa de Inscrição na Reconfirmação Atenuada (Dispensada pelo Diretor):'
+                : 'Taxa de Inscrição na Reconfirmação Confirmada pela Tesouraria:'}
+            </span>{' '}
+            Já não é necessário efetuar novo pagamento da taxa neste período de reconfirmação.
+          </div>
+        </div>
+      )}
 
       {pendingReviewRequest && (
         <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 text-xs flex items-start gap-2">
@@ -196,7 +364,7 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
           <div>
             <span className="font-bold">Pedido de Alteração em Análise ({pendingReviewRequest.id}):</span>{' '}
             Já submeteu {pendingReviewRequest.changedFields.length} alteração(ões) para validação da Secretaria em{' '}
-            <strong>{formatDateTimeAO(pendingReviewRequest.submittedAt)}</strong>. Se confirmar sem alterações agora, mantém a sua permanência ativa com os dados atuais; ou pode editar novamente para atualizar o pedido pendente.
+            <strong>{formatDateTimeAO(pendingReviewRequest.submittedAt)}</strong>. Se confirmar sem alterações agora, mantém os dados atuais; ou pode editar novamente para atualizar o pedido pendente.
           </div>
         </div>
       )}
@@ -395,6 +563,306 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
               </div>
             </div>
 
+            {/* SECÇÃO DE TAXA DE INSCRIÇÃO NA RECONFIRMAÇÃO (1 CLIQUE) */}
+            {showFeeInSummary && enrollmentFeeConfig && (
+              <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-slate-800/70 space-y-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <Banknote className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>Taxa de Inscrição na Reconfirmação</span>
+                  </div>
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                      isFeeRequired
+                        ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700'
+                        : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700'
+                    }`}
+                  >
+                    {isFeeRequired
+                      ? 'Pagamento Obrigatório no Ato (Libera Login após Tesouraria)'
+                      : 'Opcional no Ato (Ou Regularizar Depois)'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-start justify-between gap-3 bg-white dark:bg-slate-900/70 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800/50">
+                  <div>
+                    <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                      {enrollmentFeeConfig.enrollmentFeeTitle || 'Taxa de Inscrição'}
+                    </div>
+                    <div className="text-lg font-black text-emerald-800 dark:text-emerald-300 font-mono">
+                      {formatKz(enrollmentFeeConfig.enrollmentFeeAmountInCents || 0)}
+                    </div>
+                  </div>
+                  {(enrollmentFeeConfig.enrollmentFeeAccountName ||
+                    enrollmentFeeConfig.enrollmentFeeAccountNumber) && (
+                    <div className="text-left sm:text-right">
+                      <div className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        <Building2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                        <span>{enrollmentFeeConfig.enrollmentFeeAccountName || 'Conta do Clube'}</span>
+                      </div>
+                      {enrollmentFeeConfig.enrollmentFeeAccountNumber && (
+                        <div className="font-mono text-[11px] font-bold text-blue-900 dark:text-blue-300 mt-0.5">
+                          {enrollmentFeeConfig.enrollmentFeeAccountNumber}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {enrollmentFeeConfig.enrollmentFeeInstructions && (
+                  <p className="text-[11px] text-slate-700 dark:text-slate-300 bg-white/80 dark:bg-slate-900/50 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 leading-relaxed">
+                    <strong>Instruções da Tesouraria:</strong>{' '}
+                    {enrollmentFeeConfig.enrollmentFeeInstructions}
+                  </p>
+                )}
+
+                {isFeeRequired && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-[11px]">
+                    <strong>Atenção ao Login:</strong> Como a taxa é obrigatória neste período, o seu acesso ao sistema com as suas credenciais permanecerá bloqueado até que o Tesoureiro aprove o comprovativo ou confirme o recebimento em numerário (ou o Diretor dispense o pagamento).
+                  </div>
+                )}
+
+                {isFeeRequired ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFeeAttachmentError(null);
+                        setFeeMode('pagar_agora');
+                      }}
+                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                        feeMode === 'pagar_agora'
+                          ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                        <span>Pagar agora e anexar comprovativo</span>
+                      </div>
+                      <p className="text-[11px] opacity-80 mt-0.5">
+                        Transferência Bancária, Depósito ou Multicaixa Express com envio de talão.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFeeAttachmentError(null);
+                        setFeeMode('numerario_presencial');
+                      }}
+                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                        feeMode === 'numerario_presencial'
+                          ? 'border-amber-600 bg-amber-50 dark:bg-amber-900/30 text-amber-950 dark:text-amber-200 ring-1 ring-amber-500'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-amber-400'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        <Banknote className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                        <span>Entregar em Numerário na Tesouraria</span>
+                      </div>
+                      <p className="text-[11px] opacity-80 mt-0.5">
+                        Ficará pendente de confirmação presencial de entrega pelo Tesoureiro.
+                      </p>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFeeAttachmentError(null);
+                        setFeeMode('pagar_agora');
+                      }}
+                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                        feeMode === 'pagar_agora'
+                          ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                        <span>Pagar agora e enviar comprovativo</span>
+                      </div>
+                      <p className="text-[11px] opacity-80 mt-0.5">
+                        Segue diretamente para conferência em Comprovativos Reportados.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFeeAttachmentError(null);
+                        setFeeMode('pagar_depois');
+                      }}
+                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                        feeMode === 'pagar_depois'
+                          ? 'border-blue-700 bg-blue-50 dark:bg-blue-900/30 text-blue-950 dark:text-blue-200 ring-1 ring-blue-600'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-400'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        <Banknote className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                        <span>Regularizar depois na Tesouraria</span>
+                      </div>
+                      <p className="text-[11px] opacity-80 mt-0.5">
+                        Conclua a reconfirmação agora e regularize a taxa posteriormente.
+                      </p>
+                    </button>
+                  </div>
+                )}
+
+                {feeMode === 'numerario_presencial' && (
+                  <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-lg space-y-2.5 text-amber-950 dark:text-amber-200">
+                    <p className="text-[11px] leading-relaxed">
+                      Ao marcar esta opção, declara que entregará{' '}
+                      <strong>{formatKz(enrollmentFeeConfig.enrollmentFeeAmountInCents || 0)}</strong>{' '}
+                      em numerário diretamente ao Tesoureiro. A sua ficha reconfirmada aguardará a confirmação presencial pelo Tesoureiro para liberar o login.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                          Data Prevista de Entrega
+                        </label>
+                        <input
+                          type="date"
+                          value={feeDate}
+                          onChange={(e) => setFeeDate(e.target.value)}
+                          className="w-full p-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                          Observação para o Tesoureiro (Opcional)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Ex: Entregarei na reunião de sábado"
+                          value={feeNotes}
+                          onChange={(e) => setFeeNotes(e.target.value)}
+                          className="w-full p-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {feeMode === 'pagar_agora' && (
+                  <div className="space-y-3 pt-1">
+                    {feeAttachmentError && (
+                      <div className="p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-lg text-[11px] flex items-center gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                        <span>{feeAttachmentError}</span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                          Método de Pagamento <span className="text-rose-500">*</span>
+                        </label>
+                        <select
+                          value={normalizeEnrollmentPaymentMethod(feeMethod)}
+                          onChange={(e) => setFeeMethod(e.target.value as PaymentMethod)}
+                          className="w-full p-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg"
+                        >
+                          {ENROLLMENT_PAYMENT_METHOD_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                          Data do Pagamento <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          type="date"
+                          value={feeDate}
+                          onChange={(e) => setFeeDate(e.target.value)}
+                          className="w-full p-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    {activeAccounts.length > 0 && (
+                      <div>
+                        <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                          Conta de Destino
+                        </label>
+                        <select
+                          value={feeAccountId}
+                          onChange={(e) => {
+                            const acc = activeAccounts.find((a) => a.id === e.target.value);
+                            setFeeAccountId(e.target.value);
+                            setFeeAccountName(acc?.name || '');
+                          }}
+                          className="w-full p-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg"
+                        >
+                          {activeAccounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                        Comprovativo de Pagamento (Imagem ou PDF) <span className="text-rose-500">*</span>
+                      </label>
+                      {feeAttachmentBase64 ? (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[11px] text-emerald-900 dark:text-emerald-200">
+                            <span className="flex items-center gap-1.5 truncate font-semibold">
+                              <FileText className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">{feeAttachmentFileName}</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFeeAttachmentFileName('');
+                                setFeeAttachmentBase64('');
+                                setFeeAttachmentQualityStatus(undefined);
+                                setFeeAttachmentQualityNote(undefined);
+                                setFeeQualityReport(null);
+                              }}
+                              className="p-1 text-rose-600 hover:text-rose-800 dark:text-rose-400"
+                              title="Remover comprovativo"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          {feeQualityReport && <AttachmentQualityBadge report={feeQualityReport} />}
+                        </div>
+                      ) : (
+                        <label className="flex flex-col items-center justify-center p-3 border border-dashed border-slate-300 dark:border-slate-600 rounded-lg text-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-700/50 cursor-pointer bg-white dark:bg-slate-900/50">
+                          {isProcessingFeeAttachment ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-emerald-700 dark:text-emerald-400" />
+                          ) : (
+                            <Upload className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                          )}
+                          <span className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-300">
+                            {isProcessingFeeAttachment
+                              ? 'A processar comprovativo...'
+                              : 'Anexar Comprovativo da Taxa (PDF, JPG, PNG)'}
+                          </span>
+                          <input
+                            type="file"
+                            accept=".pdf,image/*"
+                            onChange={handleSummaryFeeUpload}
+                            className="hidden"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {!eligibility.canQuickReconfirm && eligibility.reason && (
               <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-[11px] flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
@@ -455,7 +923,15 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
                   ) : (
                     <>
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Sim, os meus dados continuam iguais</span>
+                      <span>
+                        {showFeeInSummary
+                          ? feeMode === 'numerario_presencial'
+                            ? 'Confirmar Dados e Declarar Numerário'
+                            : feeMode === 'pagar_agora'
+                            ? 'Confirmar Dados e Enviar Taxa'
+                            : 'Sim, os meus dados continuam iguais'
+                          : 'Sim, os meus dados continuam iguais'}
+                      </span>
                     </>
                   )}
                 </button>
@@ -484,6 +960,10 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
             units={state.settings.units || []}
             initialData={initialData}
             initialCategory={member.category}
+            enrollmentFeeConfig={enrollmentFeeConfig}
+            accounts={state.accounts || []}
+            fees={state.fees || []}
+            hideEnrollmentFeeSection={alreadyFeeSettledThisPeriod}
             onSubmit={handleFormSubmit}
             onCancel={onCancel}
             submitLabel="Submeter Reconfirmação Atualizada"
@@ -493,3 +973,4 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
     </div>
   );
 };
+

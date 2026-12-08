@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, FileText, ZoomIn, ZoomOut, RotateCw } from 'lucide-react';
+import { Download, FileText, ZoomIn, ZoomOut, RotateCw, Loader2 } from 'lucide-react';
 import { Modal } from './Modal';
 import {
   dataUrlToBlob,
@@ -7,6 +7,7 @@ import {
   downloadDocumentFile,
   getDocumentPreviewKind,
 } from '../../utils/fileUpload';
+import { useCloudBlobSrc } from './CloudImage';
 
 export interface ViewingDocumentPayload {
   title: string;
@@ -28,23 +29,26 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
   const [rotation, setRotation] = useState(0);
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
 
+  const { resolvedSrc, isLoading: isBlobLoading } = useCloudBlobSrc(documentItem?.base64);
+
   const previewKind = useMemo(() => {
     if (!documentItem) return 'other';
-    return getDocumentPreviewKind(documentItem.base64, documentItem.fileName);
-  }, [documentItem]);
+    return getDocumentPreviewKind(resolvedSrc || documentItem.base64, documentItem.fileName);
+  }, [documentItem, resolvedSrc]);
 
   useEffect(() => {
     setZoom(1);
     setRotation(0);
 
-    if (!documentItem || previewKind !== 'pdf') {
+    const activeSrc = resolvedSrc || documentItem?.base64;
+    if (!documentItem || previewKind !== 'pdf' || !activeSrc) {
       setPdfBlobUrl(null);
       return;
     }
 
-    const blob = dataUrlToBlob(documentItem.base64);
+    const blob = dataUrlToBlob(activeSrc);
     if (!blob) {
-      setPdfBlobUrl(documentItem.base64);
+      setPdfBlobUrl(activeSrc);
       return;
     }
 
@@ -54,17 +58,19 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
     return () => {
       URL.revokeObjectURL(objectUrl);
     };
-  }, [documentItem, previewKind]);
+  }, [documentItem, previewKind, resolvedSrc]);
 
   const textPreviewContent = useMemo(() => {
-    if (!documentItem || previewKind !== 'text') return '';
-    return decodeDataUrlText(documentItem.base64);
-  }, [documentItem, previewKind]);
+    const activeSrc = resolvedSrc || documentItem?.base64;
+    if (!documentItem || previewKind !== 'text' || !activeSrc) return '';
+    return decodeDataUrlText(activeSrc);
+  }, [documentItem, previewKind, resolvedSrc]);
 
   if (!documentItem) return null;
 
   const handleDownload = () => {
-    downloadDocumentFile(documentItem.base64, documentItem.fileName);
+    const activeSrc = resolvedSrc || documentItem.base64;
+    downloadDocumentFile(activeSrc, documentItem.fileName);
   };
 
   return (

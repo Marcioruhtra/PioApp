@@ -40,6 +40,7 @@ import { formatKz } from '../../utils/currency';
 import { downloadDocumentFile, processProofFile } from '../../utils/fileUpload';
 import { buildMemberDossierData } from '../../utils/memberDossier';
 import { getMemberTeamLabel, isDirectionMember } from '../../services/accountSyncService';
+import { resolveMemberCommitmentDetails } from '../../services/enrollmentService';
 import {
   hasApproveMemberAccountPermission,
   hasDeleteMemberUploadsPermission,
@@ -589,21 +590,38 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
                 <FileText className="w-3.5 h-3.5 text-blue-900 dark:text-blue-400" />
                 <span>Termo de Compromisso Pessoal (Inscrição)</span>
               </div>
-              <div className="p-3.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-1.5 text-xs">
-                <div className="flex items-center gap-2">
-                  <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${member.acceptedCommitment ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200'}`}>
-                    {member.acceptedCommitment ? 'Compromisso Aceite e Assinado' : 'Compromisso Pendente'}
-                  </span>
-                  <span className="font-semibold text-slate-700 dark:text-slate-300">
-                    Tipo: {member.commitmentType === 'adulto' ? 'Para Adultos (Maior de 18 anos)' : 'Para Adolescentes (Menor de 18 anos)'}
-                  </span>
-                </div>
-                {member.commitmentAcceptedAt && (
-                  <p className="text-[11px] text-slate-500">
-                    Aceite em: {formatDateTimeAO(member.commitmentAcceptedAt)}
-                  </p>
-                )}
-              </div>
+              {(() => {
+                const commitmentInfo = resolveMemberCommitmentDetails(
+                  member.birthDate,
+                  member.commitmentType
+                );
+                return (
+                  <div className="p-3.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                          member.acceptedCommitment
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200'
+                        }`}
+                      >
+                        {member.acceptedCommitment ? 'Compromisso Aceite' : 'Compromisso Pendente'}
+                      </span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        {commitmentInfo.heading}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed italic bg-white dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                      &ldquo;{commitmentInfo.text}&rdquo;
+                    </p>
+                    {member.commitmentAcceptedAt && (
+                      <p className="text-[11px] text-slate-500">
+                        Aceite em: {formatDateTimeAO(member.commitmentAcceptedAt)}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Documentos Anexados na Ficha do Membro */}

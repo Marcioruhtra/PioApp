@@ -14,6 +14,7 @@ import {
   EnrollmentFeeReport,
   EnrollmentRequestedDocItem,
   EnrollmentScheduleConfig,
+  EnrollmentStatus,
   Member,
   MemberAttachedDocument,
   MemberCategory,
@@ -86,7 +87,7 @@ export interface MemberRegistrationFormData {
   photoDocumentBase64?: string;
   photoQualityStatus?: AttachmentQualityStatus;
   photoQualityNote?: string;
-  enrollmentFeePaymentMode?: 'pagar_agora' | 'pagar_depois';
+  enrollmentFeePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
   enrollmentFeeDefinitionId?: string;
   enrollmentFeeTitle?: string;
   enrollmentFeeAmountInCents?: number;
@@ -103,6 +104,73 @@ export interface MemberRegistrationFormData {
   enrollmentFeeLinkedProofId?: string;
   acceptedCommitment?: boolean;
   commitmentType?: 'adolescente' | 'adulto';
+}
+
+export const PERSONAL_COMMITMENT_TEXTS = {
+  adolescente: {
+    type: 'adolescente' as const,
+    heading: 'COMPROMISSO PESSOAL · Para Adolescentes (Menores de 18 anos)',
+    shortLabel: 'Para Adolescentes (Menor de 18 anos)',
+    text: 'Estou feliz em participar do clube dos Embaixadores, e assumo o compromisso de participar das reuniões, actividades, saídas e outras actividades que forem realizadas. Em tudo o que fizer vou demonstrar alegria, e partilhar a mensgem do Advento a todo o mundo em minha geração.',
+  },
+  adulto: {
+    type: 'adulto' as const,
+    heading: 'COMPROMISSO PESSOAL · Para Adultos (Maiores ou iguais a 18 anos)',
+    shortLabel: 'Para Adultos (Maior de 18 anos)',
+    text: 'Estou feliz em participar do clube dos Embaixadores, e assumo o compromisso de participar das reuniões, actividades, saídas e outras actividades que forem realizadas. Em tudo o que fizer vou demonstrar alegria, e partilhar a mensgem do Advento a todo o mundo em minha geração. Como adulto, eu entendo que o Clube de Embaixadores é um programa que inclui muitas oportunidades para o serviço do Mestre, aventura, recreação e crescimento pessoal. Estou disposto(a) a participar do clube fazendo a minha contribuição física, mental e espiritual disponibilizando os meus recursos financeiros, tempo, intelectual e físicos, e participar activamente das actividades e reuniões. Assumo a responsabilidade por incidentes ou acidentes que possam ocorrer durante as actividades.',
+  },
+};
+
+export function resolveMemberCommitmentType(
+  birthDate?: string,
+  explicitType?: 'adolescente' | 'adulto'
+): 'adolescente' | 'adulto' {
+  if (explicitType === 'adolescente' || explicitType === 'adulto') {
+    return explicitType;
+  }
+  const age = calculateAgeYears(birthDate || '');
+  if (age !== null && age >= 18) {
+    return 'adulto';
+  }
+  return 'adolescente';
+}
+
+export function resolveMemberCommitmentDetails(
+  birthDate?: string,
+  explicitType?: 'adolescente' | 'adulto'
+) {
+  const type = resolveMemberCommitmentType(birthDate, explicitType);
+  return PERSONAL_COMMITMENT_TEXTS[type];
+}
+
+export const ENROLLMENT_PAYMENT_METHOD_OPTIONS: Array<{ value: PaymentMethod; label: string }> = [
+  { value: 'transferencia_bancaria', label: 'Transferência Bancária' },
+  { value: 'deposito_bancario', label: 'Depósito' },
+  { value: 'multicaixa_express', label: 'Multicaixa Express' },
+];
+
+export function normalizeEnrollmentPaymentMethod(method?: string): PaymentMethod {
+  if (method === 'transferencia_bancaria' || method === 'transferencia') {
+    return 'transferencia_bancaria';
+  }
+  if (method === 'deposito_bancario' || method === 'deposito') {
+    return 'deposito_bancario';
+  }
+  if (method === 'multicaixa_express' || method === 'multicaixa') {
+    return 'multicaixa_express';
+  }
+  return 'transferencia_bancaria';
+}
+
+export function isAllowedEnrollmentPaymentMethod(method?: string): boolean {
+  return (
+    method === 'transferencia_bancaria' ||
+    method === 'transferencia' ||
+    method === 'deposito_bancario' ||
+    method === 'deposito' ||
+    method === 'multicaixa_express' ||
+    method === 'multicaixa'
+  );
 }
 
 export interface EnrollmentValidationOptions {
@@ -298,20 +366,42 @@ export function validateRegistrationFields(
         data.enrollmentFeePaymentMode ||
         (feeCfg.enrollmentFeeRequired ? 'pagar_agora' : undefined);
 
-      if (feeCfg.enrollmentFeeRequired && paymentMode !== 'pagar_agora') {
+      if (
+        feeCfg.enrollmentFeeRequired &&
+        paymentMode !== 'pagar_agora' &&
+        paymentMode !== 'numerario_presencial'
+      ) {
         return {
           valid: false,
           error:
-            'Neste período, o pagamento da Taxa de Inscrição com envio de comprovativo no ato da inscrição é obrigatório.',
+            'Neste período, a Taxa de Inscrição é obrigatória: escolha pagar agora com comprovativo ou marque que vai entregar em numerário na Tesouraria.',
         };
       }
 
-      if (!feeCfg.enrollmentFeeRequired && paymentMode !== 'pagar_agora' && paymentMode !== 'pagar_depois') {
+      if (
+        !feeCfg.enrollmentFeeRequired &&
+        paymentMode !== 'pagar_agora' &&
+        paymentMode !== 'numerario_presencial' &&
+        paymentMode !== 'pagar_depois'
+      ) {
         return {
           valid: false,
           error:
             'Indique se deseja pagar a Taxa de Inscrição agora (com envio de comprovativo) ou regularizar depois junto da Tesouraria.',
         };
+      }
+
+      if (paymentMode === 'numerario_presencial') {
+        const resolvedAmount =
+          typeof data.enrollmentFeeAmountInCents === 'number' && data.enrollmentFeeAmountInCents > 0
+            ? data.enrollmentFeeAmountInCents
+            : feeCfg.enrollmentFeeAmountInCents || 0;
+        if (!Number.isFinite(resolvedAmount) || resolvedAmount <= 0) {
+          return {
+            valid: false,
+            error: 'Informe um valor válido superior a 0 Kz para a Taxa de Inscrição.',
+          };
+        }
       }
 
       if (paymentMode === 'pagar_agora') {
@@ -325,10 +415,10 @@ export function validateRegistrationFields(
             error: 'Informe um valor válido superior a 0 Kz para a Taxa de Inscrição.',
           };
         }
-        if (!data.enrollmentFeePaymentMethod) {
+        if (!data.enrollmentFeePaymentMethod || !isAllowedEnrollmentPaymentMethod(data.enrollmentFeePaymentMethod)) {
           return {
             valid: false,
-            error: 'Selecione o método utilizado para pagar a Taxa de Inscrição.',
+            error: 'Selecione um método de pagamento válido (Transferência Bancária, Depósito ou Multicaixa Express).',
           };
         }
 
@@ -401,13 +491,21 @@ export function findDuplicateEnrollmentByBI(
   const existingRequestWithBI = existingRequests.find(
     (r) =>
       !r.memberDeletedAt &&
-      (r.status === 'pendente' || r.status === 'em_analise' || r.status === 'aprovado') &&
+      (r.status === 'pendente' ||
+        r.status === 'em_analise' ||
+        r.status === 'aguardando_tesouraria' ||
+        r.status === 'aguardando_diretor' ||
+        r.status === 'aprovado') &&
       normalizeIdentityCardNumber(r.identityCardNumber) === cleanBI
   );
   if (existingRequestWithBI) {
     const statusDesc =
       existingRequestWithBI.status === 'aprovado'
         ? 'já inscrito e validado no clube'
+        : existingRequestWithBI.status === 'aguardando_tesouraria'
+        ? 'aprovado pela Secretaria e a aguardar validação da Tesouraria'
+        : existingRequestWithBI.status === 'aguardando_diretor'
+        ? 'a aguardar decisão definitiva do Diretor'
         : existingRequestWithBI.status === 'em_analise'
         ? 'com inscrição em análise pela Secretaria'
         : 'com solicitação de inscrição pendente';
@@ -474,7 +572,11 @@ export function validateEnrollmentSubmission(
   const enrolledOrPendingRequests = existingRequests.filter(
     (r) =>
       !r.memberDeletedAt &&
-      (r.status === 'pendente' || r.status === 'em_analise' || r.status === 'aprovado')
+      (r.status === 'pendente' ||
+        r.status === 'em_analise' ||
+        r.status === 'aguardando_tesouraria' ||
+        r.status === 'aguardando_diretor' ||
+        r.status === 'aprovado')
   );
   const dupRequest = enrolledOrPendingRequests.find((r) => {
     const rBI = normalizeIdentityCardNumber(r.identityCardNumber);
@@ -496,6 +598,10 @@ export function validateEnrollmentSubmission(
     const faseTexto =
       dupRequest.status === 'aprovado'
         ? 'já validada no clube'
+        : dupRequest.status === 'aguardando_tesouraria'
+        ? 'aprovada pela Secretaria e a aguardar validação da Tesouraria'
+        : dupRequest.status === 'aguardando_diretor'
+        ? 'a aguardar decisão definitiva do Diretor'
         : dupRequest.status === 'em_analise'
         ? 'em análise pela Secretaria'
         : 'pendente de visualização';
@@ -506,6 +612,32 @@ export function validateEnrollmentSubmission(
   }
 
   return { valid: true, resolvedManualNumber: manualNum };
+}
+
+export function isEnrollmentInProgressStatus(status?: EnrollmentStatus): boolean {
+  return (
+    status === 'pendente' ||
+    status === 'em_analise' ||
+    status === 'aguardando_tesouraria' ||
+    status === 'aguardando_diretor'
+  );
+}
+
+export function findLinkedEnrollmentPaymentProof(
+  req: Pick<MemberEnrollmentRequest, 'protocolNumber' | 'enrollmentFeeReported'>,
+  paymentProofs: PaymentProofReport[]
+): PaymentProofReport | undefined {
+  const linkedProofId = req.enrollmentFeeReported?.linkedProofId;
+  const proto = String(req.protocolNumber || '').trim();
+  return (
+    (linkedProofId ? paymentProofs.find((p) => p.id === linkedProofId) : undefined) ||
+    paymentProofs.find(
+      (p) =>
+        p.enrollmentProtocol === proto ||
+        p.memberId === proto ||
+        p.memberId === `INS-${proto}`
+    )
+  );
 }
 
 export function getEnrollmentPhaseInfo(status: MemberEnrollmentRequest['status']): {
@@ -528,6 +660,22 @@ export function getEnrollmentPhaseInfo(status: MemberEnrollmentRequest['status']
         label: 'Em análise',
         shortLabel: 'Em análise',
         description: 'A inscrição está a ser analisada pela Secretaria para decidir se é válida ou não.',
+      };
+    case 'aguardando_tesouraria':
+      return {
+        phaseNumber: 2,
+        label: 'Aguardando Tesouraria',
+        shortLabel: 'Aguard. Tesouraria',
+        description:
+          'Ficha aprovada pela Secretaria. Como a taxa de inscrição é obrigatória, aguarda a validação do comprovativo pela Tesouraria.',
+      };
+    case 'aguardando_diretor':
+      return {
+        phaseNumber: 2,
+        label: 'Aguardando Decisão do Diretor',
+        shortLabel: 'Decisão Diretor',
+        description:
+          'O comprovativo de pagamento da taxa foi recusado pela Tesouraria. A inscrição aguarda decisão definitiva do Diretor do Clube.',
       };
     case 'aprovado':
       return {
@@ -813,13 +961,44 @@ function buildEnrollmentFeeReportFromData(
   data: MemberRegistrationFormData,
   fallbackFee?: EnrollmentFeeReport
 ): EnrollmentFeeReport | undefined {
-  if (data.enrollmentFeePaymentMode !== 'pagar_agora') {
+  if (
+    data.enrollmentFeePaymentMode !== 'pagar_agora' &&
+    data.enrollmentFeePaymentMode !== 'numerario_presencial'
+  ) {
     return undefined;
   }
   const amount =
     typeof data.enrollmentFeeAmountInCents === 'number' && data.enrollmentFeeAmountInCents > 0
       ? Math.round(data.enrollmentFeeAmountInCents)
       : fallbackFee?.amountInCents || 0;
+
+  if (data.enrollmentFeePaymentMode === 'numerario_presencial') {
+    if (amount <= 0) {
+      return undefined;
+    }
+    return {
+      feeDefinitionId:
+        (data.enrollmentFeeDefinitionId || '').trim() ||
+        fallbackFee?.feeDefinitionId ||
+        'FEE-INSCRICAO',
+      feeTitle:
+        (data.enrollmentFeeTitle || '').trim() || fallbackFee?.feeTitle || 'Taxa de Inscrição',
+      amountInCents: amount,
+      paymentMethod: 'numerario',
+      referenceCode: 'NUMERARIO-PRESENCIAL',
+      paymentDate:
+        (data.enrollmentFeePaymentDate || '').trim() ||
+        fallbackFee?.paymentDate ||
+        getTodayISODate(),
+      accountId: (data.enrollmentFeeAccountId || '').trim() || fallbackFee?.accountId,
+      accountName: (data.enrollmentFeeAccountName || '').trim() || fallbackFee?.accountName,
+      notes:
+        (data.enrollmentFeeNotes || '').trim() ||
+        'Entrega presencial em numerário declarada no ato da inscrição — aguarda verificação e confirmação de recebimento pelo Tesoureiro.',
+      linkedProofId: (data.enrollmentFeeLinkedProofId || '').trim() || undefined,
+    };
+  }
+
   const attachmentBase64 =
     (data.enrollmentFeeAttachmentBase64 || '').trim() || fallbackFee?.attachmentBase64;
   const attachmentFileName =
@@ -837,7 +1016,7 @@ function buildEnrollmentFeeReportFromData(
     feeTitle:
       (data.enrollmentFeeTitle || '').trim() || fallbackFee?.feeTitle || 'Taxa de Inscrição',
     amountInCents: amount,
-    paymentMethod: data.enrollmentFeePaymentMethod || fallbackFee?.paymentMethod || 'transferencia',
+    paymentMethod: normalizeEnrollmentPaymentMethod(data.enrollmentFeePaymentMethod || fallbackFee?.paymentMethod),
     referenceCode: fallbackFee?.referenceCode || 'N/A',
     paymentDate:
       (data.enrollmentFeePaymentDate || '').trim() ||
@@ -906,7 +1085,7 @@ export function buildEnrollmentRequest(
         : undefined,
     professionalCourse: (data.professionalCourse || '').trim() || undefined,
     acceptedCommitment: Boolean(data.acceptedCommitment),
-    commitmentType: data.commitmentType || 'adolescente',
+    commitmentType: resolveMemberCommitmentType(data.birthDate, data.commitmentType),
     commitmentAcceptedAt: now,
     joinedDate: undefined,
     documentDeliveryMethod:
@@ -1748,6 +1927,253 @@ export interface MemberReconfirmationInput {
     fileName: string;
     base64: string;
   }>;
+  acceptedCommitment?: boolean;
+  commitmentType?: 'adolescente' | 'adulto';
+  enrollmentFeePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
+  enrollmentFeeDefinitionId?: string;
+  enrollmentFeeTitle?: string;
+  enrollmentFeeAmountInCents?: number;
+  enrollmentFeePaymentMethod?: PaymentMethod;
+  enrollmentFeePaymentDate?: string;
+  enrollmentFeeAccountId?: string;
+  enrollmentFeeAccountName?: string;
+  enrollmentFeeAttachmentFileName?: string;
+  enrollmentFeeAttachmentBase64?: string;
+  enrollmentFeeAttachmentQualityStatus?: AttachmentQualityStatus;
+  enrollmentFeeAttachmentQualityNote?: string;
+  enrollmentFeeNotes?: string;
+}
+
+export function isMemberBlockedByReconfirmationFee(
+  member?: Pick<
+    Member,
+    'reconfirmationFeePeriodId' | 'reconfirmationFeeStatus'
+  > | null,
+  enrollmentConfig?: EnrollmentScheduleConfig
+): {
+  blocked: boolean;
+  status?: Member['reconfirmationFeeStatus'];
+} {
+  if (
+    !member ||
+    !enrollmentConfig?.enrollmentFeeEnabled ||
+    !enrollmentConfig?.enrollmentFeeRequired
+  ) {
+    return { blocked: false };
+  }
+
+  const activePeriodId = String(enrollmentConfig.periodId || '').trim();
+  const memberFeePeriodId = String(member.reconfirmationFeePeriodId || '').trim();
+  if (activePeriodId && memberFeePeriodId && memberFeePeriodId !== activePeriodId) {
+    return { blocked: false };
+  }
+  if (activePeriodId && !memberFeePeriodId) {
+    return { blocked: false };
+  }
+
+  const status = member.reconfirmationFeeStatus;
+  if (
+    status === 'pendente_tesouraria' ||
+    status === 'recusado_tesouraria' ||
+    status === 'aguardando_reenvio'
+  ) {
+    return { blocked: true, status };
+  }
+
+  return { blocked: false, status };
+}
+
+export function validateReconfirmationFeeInput(params: {
+  data: MemberReconfirmationInput;
+  member: Member;
+  enrollmentConfig?: EnrollmentScheduleConfig;
+}): {
+  valid: boolean;
+  skipFeePayment?: boolean;
+  requiresTreasuryValidation: boolean;
+  resolvedMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
+  error?: string;
+} {
+  const { data, member, enrollmentConfig } = params;
+  if (!enrollmentConfig?.enrollmentFeeEnabled) {
+    return { valid: true, skipFeePayment: true, requiresTreasuryValidation: false };
+  }
+
+  const periodId = String(enrollmentConfig.periodId || '').trim();
+  const alreadySettledThisPeriod = Boolean(
+    (!periodId || member.reconfirmationFeePeriodId === periodId) &&
+      (member.reconfirmationFeeStatus === 'confirmado' ||
+        member.reconfirmationFeeStatus === 'isento_diretor')
+  );
+  if (alreadySettledThisPeriod) {
+    return { valid: true, skipFeePayment: true, requiresTreasuryValidation: false };
+  }
+
+  const feeAmount = Math.round(
+    data.enrollmentFeeAmountInCents || enrollmentConfig.enrollmentFeeAmountInCents || 0
+  );
+  const mode = data.enrollmentFeePaymentMode;
+
+  if (enrollmentConfig.enrollmentFeeRequired) {
+    if (mode !== 'pagar_agora' && mode !== 'numerario_presencial') {
+      return {
+        valid: false,
+        requiresTreasuryValidation: false,
+        error:
+          'A taxa de inscrição é obrigatória no ato da reconfirmação. Selecione «Pagar agora e anexar comprovativo» ou «Entregar em Numerário na Tesouraria».',
+      };
+    }
+  }
+
+  const effectiveMode: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois' =
+    mode === 'pagar_agora' || mode === 'numerario_presencial'
+      ? mode
+      : 'pagar_depois';
+
+  if (effectiveMode === 'pagar_agora') {
+    if (feeAmount <= 0) {
+      return {
+        valid: false,
+        requiresTreasuryValidation: false,
+        error: 'O montante da taxa de inscrição para reconfirmação não está configurado corretamente.',
+      };
+    }
+    const cleanAttachment = String(data.enrollmentFeeAttachmentBase64 || '').trim();
+    const cleanFileName = String(data.enrollmentFeeAttachmentFileName || '').trim();
+    if (!cleanAttachment || !cleanFileName) {
+      return {
+        valid: false,
+        requiresTreasuryValidation: false,
+        error:
+          'Anexe o comprovativo de pagamento da taxa de inscrição para concluir a reconfirmação.',
+      };
+    }
+    return {
+      valid: true,
+      requiresTreasuryValidation: true,
+      resolvedMode: 'pagar_agora',
+    };
+  }
+
+  if (effectiveMode === 'numerario_presencial') {
+    if (feeAmount <= 0) {
+      return {
+        valid: false,
+        requiresTreasuryValidation: false,
+        error: 'O montante da taxa de inscrição em numerário não está configurado corretamente.',
+      };
+    }
+    return {
+      valid: true,
+      requiresTreasuryValidation: true,
+      resolvedMode: 'numerario_presencial',
+    };
+  }
+
+  return {
+    valid: true,
+    requiresTreasuryValidation: false,
+    resolvedMode: 'pagar_depois',
+  };
+}
+
+export function buildReconfirmationFeeProofReport(params: {
+  member: Member;
+  periodId?: string;
+  feeInput: MemberReconfirmationInput;
+  enrollmentConfig?: EnrollmentScheduleConfig;
+  accounts: TreasuryAccount[];
+  nowISO?: string;
+  resubmittedFromProofId?: string;
+}): PaymentProofReport | null {
+  const { member, periodId, feeInput, enrollmentConfig, accounts, nowISO, resubmittedFromProofId } = params;
+  const mode = feeInput.enrollmentFeePaymentMode;
+  const isCashDelivery = mode === 'numerario_presencial';
+  if (mode !== 'pagar_agora' && !isCashDelivery) {
+    return null;
+  }
+
+  const amountInCents = Math.round(
+    feeInput.enrollmentFeeAmountInCents || enrollmentConfig?.enrollmentFeeAmountInCents || 0
+  );
+  if (amountInCents <= 0) {
+    return null;
+  }
+
+  const now = nowISO || getNowISOString();
+  const resolvedPeriodId = periodId || enrollmentConfig?.periodId || '';
+  const proofId = `PRF-REC-${Date.now().toString().slice(-6)}-${Math.random()
+    .toString(36)
+    .slice(2, 5)
+    .toUpperCase()}`;
+
+  const cashAccount = isCashDelivery
+    ? accounts.find(
+        (a) =>
+          a.active &&
+          (a.type === 'caixa' || /caixa|numer[aá]rio|dinheiro/i.test(a.name))
+      )
+    : undefined;
+
+  const preferredAccountId =
+    feeInput.enrollmentFeeAccountId || enrollmentConfig?.enrollmentFeeAccountId;
+  const selectedAccount =
+    cashAccount ||
+    (preferredAccountId && accounts.find((a) => a.id === preferredAccountId)) ||
+    accounts.find((a) => a.active) ||
+    accounts[0];
+
+  const expiresDate = new Date();
+  expiresDate.setDate(expiresDate.getDate() + 14);
+
+  const memberTag = (member.manualNumber || member.id).replace(/[^A-Za-z0-9]/g, '').slice(-6);
+  const cleanRef = isCashDelivery
+    ? `NUM-REC-${memberTag || '001'}`
+    : `REC-${memberTag || '001'}`;
+
+  return {
+    id: proofId,
+    memberId: member.id,
+    memberName: member.fullName,
+    feeDefinitionId:
+      feeInput.enrollmentFeeDefinitionId ||
+      enrollmentConfig?.enrollmentFeeDefinitionId ||
+      'FEE-INSCRICAO',
+    feeTitle:
+      feeInput.enrollmentFeeTitle ||
+      enrollmentConfig?.enrollmentFeeTitle ||
+      'Taxa de Inscrição (Reconfirmação)',
+    amountInCents,
+    paymentMethod: isCashDelivery
+      ? 'numerario'
+      : normalizeEnrollmentPaymentMethod(feeInput.enrollmentFeePaymentMethod),
+    referenceCode: cleanRef,
+    paymentDate: feeInput.enrollmentFeePaymentDate || getTodayISODate(),
+    attachmentFileName: isCashDelivery
+      ? ''
+      : feeInput.enrollmentFeeAttachmentFileName || `comprovativo-reconfirmacao-${member.manualNumber || member.id}.png`,
+    ...(!isCashDelivery && feeInput.enrollmentFeeAttachmentBase64
+      ? { attachmentBase64: feeInput.enrollmentFeeAttachmentBase64 }
+      : {}),
+    expiresAt: expiresDate.toISOString(),
+    accountId: selectedAccount?.id || preferredAccountId || '',
+    accountName:
+      selectedAccount?.name ||
+      feeInput.enrollmentFeeAccountName ||
+      enrollmentConfig?.enrollmentFeeAccountName ||
+      'Conta Geral',
+    isVerifiedByTreasurer: false,
+    status: 'submetido',
+    isReconfirmationFee: true,
+    ...(resolvedPeriodId ? { reconfirmationPeriodId: resolvedPeriodId } : {}),
+    ...(resubmittedFromProofId ? { resubmittedFromProofId } : {}),
+    notes:
+      (feeInput.enrollmentFeeNotes || '').trim() ||
+      (isCashDelivery
+        ? `Entrega presencial em numerário declarada na reconfirmação (${member.manualNumber || member.id}). Aguarda verificação e confirmação de entrega pelo Tesoureiro.`
+        : `Taxa submetida no ato da reconfirmação de dados (${member.manualNumber || member.id}).`),
+    createdAt: now,
+  };
 }
 
 export const AUTO_ARCHIVE_NO_RECONFIRMATION_REASON =
@@ -1930,6 +2356,8 @@ export function buildQuickUnchangedReconfirmationInput(member: Member): MemberRe
     photoDocumentFileName: member.photoDocumentFileName,
     photoDocumentBase64: member.photoDocumentBase64,
     newAttachedDocuments: [],
+    acceptedCommitment: member.acceptedCommitment,
+    commitmentType: member.commitmentType,
   };
 }
 
@@ -1940,13 +2368,14 @@ export function applyMemberReconfirmation(params: {
   periodId?: string;
   users: UserAccount[];
   nowISO?: string;
+  deferUserActivation?: boolean;
 }): {
   success: boolean;
   error?: string;
   updatedMember?: Member;
   updatedUsers?: UserAccount[];
 } {
-  const { member, existingMembers, data, periodId, users } = params;
+  const { member, existingMembers, data, periodId, users, deferUserActivation } = params;
   const nowISO = params.nowISO || getNowISOString();
 
   const isAutoArchived = isAutoArchivedForNonReconfirmation(member);
@@ -2085,13 +2514,21 @@ export function applyMemberReconfirmation(params: {
     photoDocumentBase64: nextPhotoBase64,
     photoUrl: nextPhotoUrl,
     attachedDocuments: mergedAttachments,
-    status: 'ativo',
-    archiveReason: undefined,
-    archivedAt: undefined,
+    status: deferUserActivation
+      ? member.status === 'arquivado'
+        ? 'arquivado'
+        : 'inativo'
+      : 'ativo',
+    archiveReason: deferUserActivation ? member.archiveReason : undefined,
+    archivedAt: deferUserActivation ? member.archivedAt : undefined,
     annualRenewalYear: Math.max(member.annualRenewalYear || 0, Number.isFinite(currentYear) ? currentYear : 2026),
     lastReconfirmedPeriodId: periodId || member.lastReconfirmedPeriodId,
     lastReconfirmedAt: nowISO,
     reconfirmationCount: (member.reconfirmationCount || 0) + (isAlreadyReconfirmedThisPeriod ? 0 : 1),
+    acceptedCommitment: data.acceptedCommitment ?? member.acceptedCommitment,
+    commitmentType: data.commitmentType ?? member.commitmentType ?? resolveMemberCommitmentType(cleanBirth),
+    commitmentAcceptedAt:
+      member.commitmentAcceptedAt ?? (data.acceptedCommitment ? nowISO : undefined),
     updatedAt: nowISO,
   };
 
@@ -2103,6 +2540,9 @@ export function applyMemberReconfirmation(params: {
       !isPendingMemberAccountConfirmation(u) &&
       u.accountApprovalStatus !== 'rejeitada'
     ) {
+      if (deferUserActivation) {
+        return { ...u, active: false };
+      }
       const { deactivatedByArchive: _removed, ...rest } = u;
       return { ...rest, active: true };
     }
@@ -2205,6 +2645,12 @@ export function finalizeEndedEnrollmentPeriod(params: {
       (Number.isFinite(openedAtMs) && Number.isFinite(createdMs) && createdMs >= openedAtMs);
 
     const reconfirmedInThisPeriod = m.lastReconfirmedPeriodId === config.periodId;
+    const blockedByReconfirmationFee = isMemberBlockedByReconfirmationFee(m, config).blocked;
+
+    if (blockedByReconfirmationFee) {
+      exemptedCount++;
+      return m;
+    }
 
     if (validFicha && (reconfirmedInThisPeriod || enrolledInThisPeriod)) {
       if (m.status !== 'ativo') {
@@ -2299,6 +2745,14 @@ export function buildResubmittedEnrollmentRequest(
         ? (data.investitureDate || '').trim() || undefined
         : undefined,
     professionalCourse: (data.professionalCourse || '').trim() || undefined,
+    acceptedCommitment: Boolean(data.acceptedCommitment ?? rejectedReq.acceptedCommitment),
+    commitmentType: resolveMemberCommitmentType(
+      data.birthDate,
+      data.commitmentType ?? rejectedReq.commitmentType
+    ),
+    commitmentAcceptedAt: data.acceptedCommitment
+      ? now
+      : rejectedReq.commitmentAcceptedAt,
     joinedDate: undefined,
     documentDeliveryMethod:
       data.documentDeliveryMethod === 'anexar_digital' ? 'anexar_digital' : 'presencial',
@@ -2413,6 +2867,8 @@ function formatCategoryLabel(category?: MemberCategory): string {
 
 function formatEnrollmentStatusLabel(status: MemberEnrollmentRequest['status']): string {
   if (status === 'aprovado') return 'Inscrição validada';
+  if (status === 'aguardando_tesouraria') return 'Aguardando Tesouraria';
+  if (status === 'aguardando_diretor') return 'Aguardando Decisão do Diretor';
   if (status === 'em_analise') return 'Em análise';
   if (status === 'rejeitado') return 'Inscrição recusada';
   return 'Pendente';
@@ -3070,6 +3526,19 @@ export function getAccountLoginBlockReason(params: {
 
   const availability = evaluateEnrollmentAvailability(enrollmentConfig, now);
   const isReconfCurrentlyOpen = availability.isReconfirmationOpen;
+  const reconfFeeBlock = isMemberBlockedByReconfirmationFee(resolvedMember, enrollmentConfig);
+
+  if (reconfFeeBlock.blocked) {
+    if (reconfFeeBlock.status === 'recusado_tesouraria') {
+      return 'O seu comprovativo da taxa de reconfirmação foi recusado pela Tesouraria. O acesso ao sistema está suspenso enquanto o Diretor decide se solicita reenvio/pagamento presencial ou dispensa o pagamento. Consulte a aba "Consulta de estado de inscrição".';
+    }
+    if (reconfFeeBlock.status === 'aguardando_reenvio') {
+      return 'O Diretor solicitou o reenvio do comprovativo ou pagamento presencial ao Tesoureiro para a taxa de reconfirmação. Regularize na aba "Consulta de estado de inscrição" (nesta tela de login) para liberar o seu acesso.';
+    }
+    return resolvedMember?.reconfirmationFeePaymentMode === 'numerario_presencial'
+      ? 'A sua entrega presencial em numerário da taxa de reconfirmação ainda aguarda confirmação de recepção pelo Tesoureiro. O acesso às credenciais será liberado automaticamente após aprovação da Tesouraria.'
+      : 'O seu comprovativo de pagamento da taxa de reconfirmação aguarda verificação e aprovação do Tesoureiro. O acesso às credenciais será liberado automaticamente após confirmação.';
+  }
 
   if (user.active === false) {
     if (isPendingMemberAccountConfirmation(user)) {
@@ -3275,6 +3744,11 @@ export function applyCandidateEnrollmentUpdate(
     photoQualityNote: canEdit('documentos')
       ? rawSubmission.photoQualityNote
       : req.photoQualityNote,
+    acceptedCommitment: rawSubmission.acceptedCommitment ?? req.acceptedCommitment,
+    commitmentType: resolveMemberCommitmentType(
+      canEdit('identificacao') ? rawSubmission.birthDate : req.birthDate,
+      rawSubmission.commitmentType ?? req.commitmentType
+    ),
   };
 
   const fieldsCheck = validateRegistrationFields(mergedSubmission, 'self_enrollment', {
@@ -3378,6 +3852,9 @@ export function applyCandidateEnrollmentUpdate(
       mergedSubmission.documentDeliveryMethod === 'anexar_digital'
         ? (mergedSubmission.photoQualityNote || '').trim() || undefined
         : undefined,
+    acceptedCommitment: Boolean(mergedSubmission.acceptedCommitment),
+    commitmentType: mergedSubmission.commitmentType,
+    commitmentAcceptedAt: req.commitmentAcceptedAt || now,
     status: 'em_analise',
     allowCandidateEdit: false,
     candidateEditAllowedScopes: undefined,
@@ -3400,7 +3877,12 @@ export function buildEnrollmentFeeProofReport(params: {
 }): { proof: PaymentProofReport; updatedRequest: MemberEnrollmentRequest } | null {
   const { request, accounts, nowISO, resubmittedFromProofId } = params;
   const reported = request.enrollmentFeeReported;
-  if (request.enrollmentFeePaymentMode !== 'pagar_agora' || !reported || reported.amountInCents <= 0) {
+  const isCashDelivery = request.enrollmentFeePaymentMode === 'numerario_presencial';
+  if (
+    (request.enrollmentFeePaymentMode !== 'pagar_agora' && !isCashDelivery) ||
+    !reported ||
+    reported.amountInCents <= 0
+  ) {
     return null;
   }
 
@@ -3410,7 +3892,16 @@ export function buildEnrollmentFeeProofReport(params: {
     .slice(2, 5)
     .toUpperCase()}`;
 
+  const cashAccount = isCashDelivery
+    ? accounts.find(
+        (a) =>
+          a.active &&
+          (a.type === 'caixa' || /caixa|numer[aá]rio|dinheiro/i.test(a.name))
+      )
+    : undefined;
+
   const selectedAccount =
+    cashAccount ||
     (reported.accountId && accounts.find((a) => a.id === reported.accountId)) ||
     accounts.find((a) => a.active) ||
     accounts[0];
@@ -3418,8 +3909,9 @@ export function buildEnrollmentFeeProofReport(params: {
   const expiresDate = new Date();
   expiresDate.setDate(expiresDate.getDate() + 14);
 
-  const cleanRef =
-    (reported.referenceCode || '').trim() || `INS-${request.protocolNumber.slice(-6)}`;
+  const cleanRef = isCashDelivery
+    ? `NUM-${request.protocolNumber.slice(-6)}`
+    : (reported.referenceCode || '').trim() || `INS-${request.protocolNumber.slice(-6)}`;
 
   const proof: PaymentProofReport = {
     id: proofId,
@@ -3429,11 +3921,15 @@ export function buildEnrollmentFeeProofReport(params: {
     feeDefinitionId: reported.feeDefinitionId || 'FEE-INSCRICAO',
     feeTitle: reported.feeTitle || 'Taxa de Inscrição',
     amountInCents: Math.round(reported.amountInCents),
-    paymentMethod: reported.paymentMethod || 'transferencia',
+    paymentMethod: isCashDelivery ? 'numerario' : reported.paymentMethod || 'transferencia_bancaria',
     referenceCode: cleanRef,
     paymentDate: reported.paymentDate || getTodayISODate(),
-    attachmentFileName: reported.attachmentFileName || `comprovativo-${request.protocolNumber}.png`,
-    ...(reported.attachmentBase64 ? { attachmentBase64: reported.attachmentBase64 } : {}),
+    attachmentFileName: isCashDelivery
+      ? ''
+      : reported.attachmentFileName || `comprovativo-${request.protocolNumber}.png`,
+    ...(!isCashDelivery && reported.attachmentBase64
+      ? { attachmentBase64: reported.attachmentBase64 }
+      : {}),
     expiresAt: expiresDate.toISOString(),
     accountId: selectedAccount?.id || reported.accountId || '',
     accountName: selectedAccount?.name || reported.accountName || 'Conta Geral',
@@ -3442,7 +3938,9 @@ export function buildEnrollmentFeeProofReport(params: {
     ...(resubmittedFromProofId ? { resubmittedFromProofId } : {}),
     notes:
       (reported.notes || '').trim() ||
-      `Taxa de inscrição submetida no ato da inscrição (${request.protocolNumber}).`,
+      (isCashDelivery
+        ? `Entrega presencial em numerário declarada no ato da inscrição (${request.protocolNumber}). Aguarda verificação e confirmação de entrega pelo Tesoureiro.`
+        : `Taxa de inscrição submetida no ato da inscrição (${request.protocolNumber}).`),
     createdAt: now,
   };
 
@@ -3649,6 +4147,12 @@ export function buildReconfirmationReviewRequest(params: {
   const year = getAngolaCurrentYear(new Date(nowISO));
   const newId = generateNextReconfirmationReviewId(year, existingRequests || []);
 
+  const {
+    enrollmentFeeAttachmentBase64: _omitFeeBase64,
+    enrollmentFeePaymentMode,
+    ...cleanProposedData
+  } = data;
+
   const reviewRequest: MemberReconfirmationReviewRequest = {
     id: newId,
     memberId: member.id,
@@ -3659,6 +4163,7 @@ export function buildReconfirmationReviewRequest(params: {
     status: 'pendente',
     submittedAt: nowISO,
     changedFields,
+    ...(enrollmentFeePaymentMode ? { enrollmentFeePaymentMode } : {}),
     previousSnapshot: {
       fullName: member.fullName,
       birthDate: member.birthDate,
@@ -3681,7 +4186,7 @@ export function buildReconfirmationReviewRequest(params: {
       photoDocumentFileName: member.photoDocumentFileName,
     },
     proposedData: {
-      ...data,
+      ...cleanProposedData,
       identityCardNumber: normalizeIdentityCardNumber(data.identityCardNumber),
       email: (data.email || '').trim().toLowerCase(),
     },
@@ -3697,6 +4202,7 @@ export function approveReconfirmationReviewRequest(params: {
   reviewer: Pick<UserAccount, 'id' | 'name' | 'role'>;
   reason?: string;
   nowISO?: string;
+  enrollmentConfig?: EnrollmentScheduleConfig;
 }): {
   success: boolean;
   error?: string;
@@ -3704,7 +4210,7 @@ export function approveReconfirmationReviewRequest(params: {
   updatedMember?: Member;
   updatedUsers?: UserAccount[];
 } {
-  const { request, members, users, reviewer, reason } = params;
+  const { request, members, users, reviewer, reason, enrollmentConfig } = params;
   const nowISO = params.nowISO || getNowISOString();
 
   if (request.status !== 'pendente') {
@@ -3722,6 +4228,8 @@ export function approveReconfirmationReviewRequest(params: {
     };
   }
 
+  const feeStillBlocked = isMemberBlockedByReconfirmationFee(targetMember, enrollmentConfig).blocked;
+
   const applied = applyMemberReconfirmation({
     member: targetMember,
     existingMembers: members,
@@ -3729,6 +4237,7 @@ export function approveReconfirmationReviewRequest(params: {
     periodId: request.periodId,
     users,
     nowISO,
+    deferUserActivation: feeStillBlocked,
   });
 
   if (!applied.success || !applied.updatedMember) {
@@ -3920,7 +4429,12 @@ export function detectEnrollmentDuplicatesAndReentry(
   const hasActiveMemberConflict = memberMatches.some((mm) => mm.member.status === 'ativo');
   const hasReentryCandidate = memberMatches.some((mm) => mm.isReentryCandidate);
   const hasOtherRequestConflict = requestMatches.some(
-    (rm) => rm.request.status === 'pendente' || rm.request.status === 'em_analise' || rm.request.status === 'aprovado'
+    (rm) =>
+      rm.request.status === 'pendente' ||
+      rm.request.status === 'em_analise' ||
+      rm.request.status === 'aguardando_tesouraria' ||
+      rm.request.status === 'aguardando_diretor' ||
+      rm.request.status === 'aprovado'
   );
 
   return {
@@ -4103,6 +4617,22 @@ export function reopenRejectedEnrollment(
       reviewedByRole: undefined,
       reviewedAt: undefined,
       decisionReason: undefined,
+      secretaryApprovedByUserId: undefined,
+      secretaryApprovedByName: undefined,
+      secretaryApprovedByRole: undefined,
+      secretaryApprovedAt: undefined,
+      secretaryApprovalData: undefined,
+      treasuryValidationStatus: undefined,
+      treasuryValidatedAt: undefined,
+      treasuryValidatedByUserId: undefined,
+      treasuryValidatedByName: undefined,
+      treasuryRejectionReason: undefined,
+      directorDecision: undefined,
+      directorDecisionByUserId: undefined,
+      directorDecisionByName: undefined,
+      directorDecisionByRole: undefined,
+      directorDecisionAt: undefined,
+      directorDecisionReason: undefined,
       reviewMessage: cleanReason
         ? `Inscrição reaberta para reanálise pela Secretaria: ${cleanReason}`
         : req.reviewMessage || 'Inscrição reaberta para reanálise pela Secretaria.',

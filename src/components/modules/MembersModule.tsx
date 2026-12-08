@@ -70,6 +70,7 @@ import {
   getCurrentWeekWindow,
   getExpiredIdentityCardMembers,
   getExpiringIdentityCardMembers,
+  getNowISOString,
   getTodayISODate,
   getWeeklyBirthdayMembers,
 } from '../../utils/date';
@@ -106,6 +107,7 @@ import {
   detectEnrollmentDuplicatesAndReentry,
   EnrollmentDuplicateInspectionResult,
   isAutoArchivedForNonReconfirmation,
+  resolveMemberCommitmentType,
 } from '../../services/enrollmentService';
 import { formatKz, parseKzToCents } from '../../utils/currency';
 import {
@@ -176,6 +178,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     rejectEnrollmentRequest,
     reopenRejectedEnrollmentRequest,
     reactivateMemberFromEnrollment,
+    directorDecideEnrollmentWithRejectedFee,
+    directorDecideReconfirmationRejectedFee,
     batchMarkEnrollmentsUnderReview,
     batchApproveEnrollments,
     batchRequestEnrollmentDocuments,
@@ -267,7 +271,9 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     authorize: boolean;
   } | null>(null);
   const [viceDecisionReason, setViceDecisionReason] = useState('');
-  const [enrollmentFilter, setEnrollmentFilter] = useState<'todos' | 'pendente' | 'em_analise' | 'rejeitado'>('todos');
+  const [enrollmentFilter, setEnrollmentFilter] = useState<
+    'todos' | 'pendente' | 'em_analise' | 'aguardando_tesouraria' | 'aguardando_diretor' | 'rejeitado'
+  >('todos');
   const [authFilter, setAuthFilter] = useState<'todos' | 'pendente' | 'aprovado' | 'rejeitado' | 'executado'>('todos');
   const [updatesFilter, setUpdatesFilter] = useState<'todos' | 'pendente' | 'em_analise' | 'concluidos' | 'rejeitado'>('todos');
   const [updatesSearch, setUpdatesSearch] = useState('');
@@ -369,6 +375,16 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
   const [rejectEnrollmentReason, setRejectEnrollmentReason] = useState('');
   const [reopeningEnrollment, setReopeningEnrollment] = useState<MemberEnrollmentRequest | null>(null);
   const [reopenEnrollmentReason, setReopenEnrollmentReason] = useState('');
+  const [directorDecisionModal, setDirectorDecisionModal] = useState<{
+    request: MemberEnrollmentRequest;
+    decision: 'aprovar' | 'recusar';
+  } | null>(null);
+  const [directorDecisionNote, setDirectorDecisionNote] = useState('');
+  const [reconfFeeDecisionModal, setReconfFeeDecisionModal] = useState<{
+    member: Member;
+    decision: 'solicitar_reenvio' | 'atenuar_isento';
+  } | null>(null);
+  const [reconfFeeDecisionNote, setReconfFeeDecisionNote] = useState('');
   const [selectedEnrollmentIds, setSelectedEnrollmentIds] = useState<string[]>([]);
   const [batchApproveModalOpen, setBatchApproveModalOpen] = useState(false);
   const [batchApproveUnit, setBatchApproveUnit] = useState<string>('');
@@ -865,10 +881,18 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
   }, [state.deletionRequests, authFilter]);
 
   const pendingEnrollmentsCount = useMemo(() => {
-    return (state.enrollmentRequests || []).filter(
-      (r) => r.status === 'pendente' || r.status === 'em_analise'
+    const reqCount = (state.enrollmentRequests || []).filter(
+      (r) =>
+        r.status === 'pendente' ||
+        r.status === 'em_analise' ||
+        r.status === 'aguardando_tesouraria' ||
+        r.status === 'aguardando_diretor'
     ).length;
-  }, [state.enrollmentRequests]);
+    const reconfRejectedFeeCount = (state.members || []).filter(
+      (m) => m.reconfirmationFeeStatus === 'recusado_tesouraria'
+    ).length;
+    return reqCount + reconfRejectedFeeCount;
+  }, [state.enrollmentRequests, state.members]);
 
   const pendingMemberAccounts = useMemo(() => {
     return (state.users || []).filter((u) => isPendingMemberAccountConfirmation(u));
@@ -921,6 +945,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
           : undefined) ||
         proofs.find(
           (p) =>
+            p.memberId === req.protocolNumber ||
             p.memberId === `INS-${req.protocolNumber}` ||
             p.enrollmentProtocol === req.protocolNumber
         );
@@ -1057,6 +1082,9 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       joinedDate: formData.category === 'aspirante' ? getTodayISODate() : formData.joinedDate,
       annualRenewalYear: state.settings.currentYear,
       status: 'ativo',
+      acceptedCommitment: Boolean(formData.acceptedCommitment),
+      commitmentType: resolveMemberCommitmentType(formData.birthDate, formData.commitmentType),
+      commitmentAcceptedAt: formData.acceptedCommitment ? getNowISOString() : undefined,
       biDocumentFileName: (formData.biDocumentFileName || '').trim() || undefined,
       biDocumentBase64: (formData.biDocumentBase64 || '').trim() || undefined,
       photoDocumentFileName: (formData.photoDocumentFileName || '').trim() || undefined,
@@ -1192,7 +1220,21 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       missingDocumentsNote: approveEnrollmentForm.missingDocumentsNote,
     });
 
-    if (res.success && res.member) {
+    if (res.success && res.pendingTreasury) {
+      setApprovingEnrollment(null);
+      setViewingEnrollment(null);
+      showFeedback(
+        'success',
+        `Ficha de "${approvingEnrollment.fullName}" aprovada pela Secretaria! Como a taxa de inscrição é obrigatória, aguarda agora a validação do comprovativo pela Tesouraria.`
+      );
+    } else if (res.success && res.pendingDirector) {
+      setApprovingEnrollment(null);
+      setViewingEnrollment(null);
+      showFeedback(
+        'success',
+        `Ficha de "${approvingEnrollment.fullName}" aprovada pela Secretaria, mas o comprovativo foi recusado pela Tesouraria. Encaminhada para decisão definitiva do Diretor.`
+      );
+    } else if (res.success && res.member) {
       setApprovingEnrollment(null);
       setViewingEnrollment(null);
       showFeedback(
@@ -2220,7 +2262,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                 <span>Solicitação de Inscrição de Novos Membros</span>
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Fluxo: <strong>1. Pendente</strong> (aguarda visualização) → <strong>2. Em análise</strong> → <strong>3. Validada</strong> (passa automaticamente para Membros Registados e sai desta lista) ou <strong>Inscrição Recusada</strong>.
+                Fluxo: <strong>1. Pendente</strong> → <strong>2. Em análise</strong> (→ <strong>Tesouraria</strong> se taxa obrigatória → <strong>Decisão do Diretor</strong> se comprovativo recusado) → <strong>3. Validada</strong> ou <strong>Recusada</strong>.
               </p>
             </div>
 
@@ -2230,6 +2272,16 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                   { key: 'todos', label: 'Todas', count: activeEnrollmentQueue.length },
                   { key: 'pendente', label: 'Pendentes', count: activeEnrollmentQueue.filter((r) => r.status === 'pendente').length },
                   { key: 'em_analise', label: 'Em análise', count: activeEnrollmentQueue.filter((r) => r.status === 'em_analise').length },
+                  {
+                    key: 'aguardando_tesouraria',
+                    label: 'Aguard. Tesouraria',
+                    count: activeEnrollmentQueue.filter((r) => r.status === 'aguardando_tesouraria').length,
+                  },
+                  {
+                    key: 'aguardando_diretor',
+                    label: 'Decisão Diretor',
+                    count: activeEnrollmentQueue.filter((r) => r.status === 'aguardando_diretor').length,
+                  },
                   { key: 'rejeitado', label: 'Inscrição Recusada', count: activeEnrollmentQueue.filter((r) => r.status === 'rejeitado').length },
                 ] as const
               ).map((tab) => (
@@ -2240,6 +2292,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                   className={`px-3 py-1.5 rounded-lg font-semibold transition-all border ${
                     enrollmentFilter === tab.key
                       ? 'bg-blue-900 text-white border-blue-900 shadow-xs'
+                      : tab.key === 'aguardando_diretor' && tab.count > 0
+                      ? 'bg-purple-50 text-purple-900 border-purple-300 hover:bg-purple-100'
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
@@ -2831,17 +2885,30 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                             {req.category}
                           </span>
                           <div className="text-[11px] text-slate-500 mt-1">{req.unitOrTeam || 'Definida na validação'}</div>
-                          {(feeReported || linkedProof || req.enrollmentFeePaymentMode === 'pagar_depois') && (
+                          {(feeReported || linkedProof || req.enrollmentFeePaymentMode === 'pagar_depois' || req.enrollmentFeePaymentMode === 'numerario_presencial') && (
                             <div className="mt-1.5">
                               {proofStatus === 'confirmado' ? (
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300">
                                   <Banknote className="w-2.5 h-2.5" />
-                                  <span>Taxa Confirmada</span>
+                                  <span>
+                                    {req.enrollmentFeePaymentMode === 'numerario_presencial' || linkedProof?.paymentMethod === 'numerario'
+                                      ? 'Numerário Confirmado'
+                                      : 'Taxa Confirmada'}
+                                  </span>
                                 </span>
                               ) : proofStatus === 'rejeitado' ? (
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-900 border border-rose-300">
                                   <AlertTriangle className="w-2.5 h-2.5" />
-                                  <span>Comprovativo Rejeitado</span>
+                                  <span>
+                                    {req.enrollmentFeePaymentMode === 'numerario_presencial' || linkedProof?.paymentMethod === 'numerario'
+                                      ? 'Numerário Recusado'
+                                      : 'Comprovativo Rejeitado'}
+                                  </span>
+                                </span>
+                              ) : req.enrollmentFeePaymentMode === 'numerario_presencial' ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                  <Banknote className="w-2.5 h-2.5" />
+                                  <span>Numerário (Aguarda Tesouraria)</span>
                                 </span>
                               ) : req.enrollmentFeePaymentMode === 'pagar_depois' && !linkedProof ? (
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 text-slate-700 border border-slate-300">
@@ -2926,6 +2993,28 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                                   Analista: <strong>{req.underReviewStartedByName}</strong>
                                 </div>
                               )}
+                            </div>
+                          )}
+                          {req.status === 'aguardando_tesouraria' && (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-950 border border-amber-300">
+                                <Banknote className="w-3 h-3" />
+                                <span>Aguard. Tesouraria</span>
+                              </span>
+                              <div className="text-[10px] text-slate-600 leading-tight">
+                                Secretaria aprovou{req.secretaryApprovedByName ? ` (${req.secretaryApprovedByName})` : ''}. Aguarda validação da taxa.
+                              </div>
+                            </div>
+                          )}
+                          {req.status === 'aguardando_diretor' && (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-950 border border-purple-300">
+                                <ShieldCheck className="w-3 h-3" />
+                                <span>Decisão do Diretor</span>
+                              </span>
+                              <div className="text-[10px] text-rose-700 leading-tight">
+                                Taxa recusada pela Tesouraria. Aguarda decisão definitiva do Diretor.
+                              </div>
                             </div>
                           )}
                           {req.status === 'aprovado' && (
@@ -3040,6 +3129,21 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                               </>
                             )}
 
+                            {req.status === 'aguardando_diretor' && (isDirector || isAdmin) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDirectorDecisionNote('');
+                                  setDirectorDecisionModal({ request: req, decision: 'aprovar' });
+                                }}
+                                className="px-2.5 py-1.5 text-[11px] font-bold bg-purple-700 hover:bg-purple-800 text-white rounded shadow-xs flex items-center gap-1 transition-colors cursor-pointer"
+                                title="Decidir definitivamente sobre inscrição com comprovativo recusado pela Tesouraria"
+                              >
+                                <ShieldCheck className="w-3 h-3" />
+                                <span>Decidir (Diretor)</span>
+                              </button>
+                            )}
+
                             {req.status === 'rejeitado' && canApproveEnrollments && (
                               <button
                                 type="button"
@@ -3088,6 +3192,122 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               </div>
             )}
           </div>
+
+          {/* Taxas de Reconfirmação Recusadas pela Tesouraria (Decisão do Diretor) */}
+          {(() => {
+            const rejectedReconfFeeMembers = state.members.filter(
+              (m) =>
+                m.reconfirmationFeeStatus === 'recusado_tesouraria' ||
+                m.reconfirmationFeeStatus === 'aguardando_reenvio'
+            );
+            if (rejectedReconfFeeMembers.length === 0) return null;
+            const pendingDirectorCount = rejectedReconfFeeMembers.filter(
+              (m) => m.reconfirmationFeeStatus === 'recusado_tesouraria'
+            ).length;
+
+            return (
+              <div className="bg-white rounded-xl border border-purple-200 shadow-xs overflow-hidden w-full max-w-full min-w-0">
+                <div className="p-4 border-b border-purple-100 bg-purple-50/70 flex flex-col md:flex-row md:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-purple-950 flex items-center gap-2">
+                      <Banknote className="w-4 h-4 text-purple-800 shrink-0" />
+                      <span>Taxas de Reconfirmação Recusadas pela Tesouraria (Decisão do Diretor)</span>
+                      {pendingDirectorCount > 0 && (
+                        <span className="px-2 py-0.5 text-[10px] font-black rounded-full bg-rose-700 text-white">
+                          {pendingDirectorCount} a aguardar Diretor
+                        </span>
+                      )}
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Quando o Tesoureiro recusa o comprovativo ou entrega em numerário da taxa de reconfirmação, o acesso às credenciais fica bloqueado até o Diretor solicitar reenvio/entrega presencial ou atenuar (dispensar) o pagamento.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-slate-100">
+                  {rejectedReconfFeeMembers.map((m) => (
+                    <div
+                      key={m.id}
+                      className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors text-xs"
+                    >
+                      <div className="space-y-1 flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-slate-900">{m.fullName}</span>
+                          <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                            {m.manualNumber}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              m.reconfirmationFeeStatus === 'recusado_tesouraria'
+                                ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                            }`}
+                          >
+                            {m.reconfirmationFeeStatus === 'recusado_tesouraria'
+                              ? 'Recusado pela Tesouraria · Aguarda Diretor'
+                              : 'Aguarda Reenvio / Numerário Presencial pelo Membro'}
+                          </span>
+                          {m.reconfirmationFeeAmountInCents ? (
+                            <span className="text-[10px] font-semibold text-slate-600">
+                              Taxa: {formatKz(m.reconfirmationFeeAmountInCents)}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {m.reconfirmationFeeRejectionReason && (
+                          <div className="text-[11px] text-rose-800 bg-rose-50/70 px-2.5 py-1 rounded border border-rose-200">
+                            <strong>Motivo da Tesouraria:</strong> {m.reconfirmationFeeRejectionReason}
+                          </div>
+                        )}
+                        {m.reconfirmationFeeDirectorNote && (
+                          <div className="text-[11px] text-indigo-900 bg-indigo-50/70 px-2.5 py-1 rounded border border-indigo-200">
+                            <strong>Orientação do Diretor:</strong> {m.reconfirmationFeeDirectorNote}
+                          </div>
+                        )}
+                      </div>
+
+                      {(isDirector || isAdmin) && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReconfFeeDecisionModal({
+                                member: m,
+                                decision: 'solicitar_reenvio',
+                              });
+                              setReconfFeeDecisionNote(m.reconfirmationFeeDirectorNote || '');
+                            }}
+                            className="px-3 py-1.5 text-[11px] font-bold bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>
+                              {m.reconfirmationFeeStatus === 'aguardando_reenvio'
+                                ? 'Atualizar Pedido de Reenvio'
+                                : 'Solicitar Reenvio / Presencial'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReconfFeeDecisionModal({
+                                member: m,
+                                decision: 'atenuar_isento',
+                              });
+                              setReconfFeeDecisionNote('');
+                            }}
+                            className="px-3 py-1.5 text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>Atenuar e Liberar Login</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Reconfirmações com Alteração de Dados (Análise da Secretaria) */}
           {sortedReconfReviewRequests.length > 0 && (
@@ -4324,6 +4544,18 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                                           'success',
                                           `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada e vinculada ao comprovativo.`
                                         );
+                                      } else if (res.success && res.pendingTreasury) {
+                                        setViewingEnrollment(null);
+                                        showFeedback(
+                                          'success',
+                                          'Reingresso aprovado pela Secretaria! A inscrição aguarda agora a validação do comprovativo de pagamento pela Tesouraria.'
+                                        );
+                                      } else if (res.success && res.pendingDirector) {
+                                        setViewingEnrollment(null);
+                                        showFeedback(
+                                          'error',
+                                          'Reingresso aprovado pela Secretaria, mas o comprovativo foi recusado pela Tesouraria. Encaminhado para decisão definitiva do Diretor.'
+                                        );
                                       } else {
                                         showFeedback('error', res.error || 'Não foi possível reabilitar a ficha.');
                                       }
@@ -4357,14 +4589,14 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                     </div>
                   )}
 
-                  {(feeReported || linkedProof || liveViewingEnrollment.enrollmentFeePaymentMode === 'pagar_depois') && (
+                  {(feeReported || linkedProof || liveViewingEnrollment.enrollmentFeePaymentMode === 'pagar_depois' || liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial') && (
                     <div
                       className={`p-3.5 rounded-xl border space-y-2 ${
                         linkedProof?.status === 'confirmado'
                           ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
                           : linkedProof?.status === 'rejeitado'
                           ? 'bg-rose-50 border-rose-300 text-rose-950'
-                          : linkedProof?.status === 'submetido' || Boolean(feeReported)
+                          : linkedProof?.status === 'submetido' || Boolean(feeReported) || liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial'
                           ? 'bg-amber-50 border-amber-300 text-amber-950'
                           : 'bg-slate-50 border-slate-200 text-slate-800'
                       }`}
@@ -4380,9 +4612,15 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                         </div>
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-white/80 border border-current/20">
                           {linkedProof?.status === 'confirmado'
-                            ? 'Confirmada pela Tesouraria'
+                            ? linkedProof.paymentMethod === 'numerario' || liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial'
+                              ? 'Numerário Recebido pela Tesouraria'
+                              : 'Confirmada pela Tesouraria'
                             : linkedProof?.status === 'rejeitado'
-                            ? 'Comprovativo Rejeitado'
+                            ? linkedProof.paymentMethod === 'numerario' || liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial'
+                              ? 'Entrega em Numerário Recusada'
+                              : 'Comprovativo Rejeitado'
+                            : liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial' || linkedProof?.paymentMethod === 'numerario'
+                            ? 'Numerário · Aguarda Confirmação Presencial'
                             : liveViewingEnrollment.enrollmentFeePaymentMode === 'pagar_depois' && !linkedProof
                             ? 'Pagar Depois'
                             : 'Comprovativo Pendente de Conferência'}
@@ -4390,12 +4628,19 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                       </div>
                       <div className="text-[11px] flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          {linkedProof?.status === 'submetido' && (
-                            <span>A Tesouraria ainda não confirmou este comprovativo. Confirme antes ou depois de validar conforme procedimento do clube.</span>
+                          {(linkedProof?.status === 'submetido' || (!linkedProof && liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial')) && (
+                            <span>
+                              {liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial' || linkedProof?.paymentMethod === 'numerario'
+                                ? 'Candidato declarou que vai entregar o valor em NUMERÁRIO diretamente ao Tesoureiro. Caso a Secretaria valide a ficha antes da confirmação presencial, a inscrição aguardará a Tesouraria confirmar o recebimento.'
+                                : state.settings.enrollmentConfig?.enrollmentFeeEnabled &&
+                                  state.settings.enrollmentConfig?.enrollmentFeeRequired
+                                ? 'O Tesoureiro pode verificar este comprovativo em "Comprovativos Reportados". Como a taxa é obrigatória, após a aprovação da Secretaria a inscrição aguardará a validação da Tesouraria.'
+                                : 'A Tesouraria ainda não confirmou este comprovativo. Confirme antes ou depois de validar conforme procedimento do clube.'}
+                            </span>
                           )}
                           {linkedProof?.status === 'rejeitado' && (
                             <span>
-                              A Tesouraria rejeitou o comprovativo
+                              A Tesouraria recusou {linkedProof.paymentMethod === 'numerario' ? 'a entrega em numerário' : 'o comprovativo'}
                               {linkedProof.rejectionReason ? `: "${linkedProof.rejectionReason}"` : '.'}
                             </span>
                           )}
@@ -4403,7 +4648,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                             const matchedReceipt = (state.receipts || []).find(
                               (rc) =>
                                 !rc.isCancelled &&
-                                (rc.memberId === `INS-${liveViewingEnrollment.protocolNumber}` ||
+                                (rc.memberId === liveViewingEnrollment.protocolNumber ||
+                                  rc.memberId === `INS-${liveViewingEnrollment.protocolNumber}` ||
                                   (Boolean(linkedProof.referenceCode) &&
                                     rc.referenceOrProof === linkedProof.referenceCode &&
                                     rc.memberId === linkedProof.memberId))
@@ -5116,6 +5362,81 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               </div>
             )}
 
+            {liveViewingEnrollment.status === 'aguardando_tesouraria' && (
+              <div className="p-4 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 space-y-2">
+                <div className="font-bold flex items-center gap-2 text-sm text-amber-900">
+                  <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>Aprovada pela Secretaria — Aguarda Validação da Tesouraria</span>
+                </div>
+                <p className="text-[11px]">
+                  A Secretaria aprovou a ficha de inscrição
+                  {liveViewingEnrollment.secretaryApprovedByName
+                    ? ` (${liveViewingEnrollment.secretaryApprovedByName})`
+                    : ''}.{' '}
+                  {liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial'
+                    ? 'Como o candidato marcou entrega presencial em NUMERÁRIO e a taxa é obrigatória, a efetivação do membro aguarda agora que o Tesoureiro confira e confirme o recebimento em Tesouraria → Comprovativos Reportados.'
+                    : 'Como a taxa de inscrição é obrigatória, a efetivação do membro aguarda agora que o Tesoureiro valide ou recuse o comprovativo em Tesouraria → Comprovativos Reportados.'}
+                </p>
+              </div>
+            )}
+
+            {liveViewingEnrollment.status === 'aguardando_diretor' && (
+              <div className="p-4 rounded-xl border border-purple-300 bg-purple-50 text-purple-950 space-y-3">
+                <div className="font-bold flex items-center gap-2 text-sm text-purple-900">
+                  <ShieldCheck className="w-4 h-4 text-purple-700 shrink-0" />
+                  <span>Decisão Definitiva do Diretor (Comprovativo Recusado pela Tesouraria)</span>
+                </div>
+                <div className="text-[11px] space-y-1">
+                  <p>
+                    A Secretaria aprovou a ficha de inscrição
+                    {liveViewingEnrollment.secretaryApprovedByName
+                      ? ` (${liveViewingEnrollment.secretaryApprovedByName})`
+                      : ''}, mas o comprovativo da taxa obrigatória foi recusado pela Tesouraria
+                    {liveViewingEnrollment.treasuryRejectionReason
+                      ? `: "${liveViewingEnrollment.treasuryRejectionReason}".`
+                      : '.'}
+                  </p>
+                  {!(isDirector || isAdmin) && (
+                    <p className="font-semibold text-purple-900">
+                      Esta inscrição aguarda agora a decisão exclusiva do Diretor do Clube para ser validada definitivamente ou recusada.
+                    </p>
+                  )}
+                </div>
+                {(isDirector || isAdmin) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDirectorDecisionNote('');
+                        setDirectorDecisionModal({
+                          request: liveViewingEnrollment,
+                          decision: 'aprovar',
+                        });
+                      }}
+                      className="px-3.5 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      <span>Validar Inscrição Definitivamente</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDirectorDecisionNote('');
+                        setDirectorDecisionModal({
+                          request: liveViewingEnrollment,
+                          decision: 'recusar',
+                        });
+                      }}
+                      className="px-3.5 py-2 text-xs font-bold text-white bg-rose-700 hover:bg-rose-800 rounded-lg shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Recusar Inscrição (Comprovativo Não Aprovado)</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
@@ -5182,9 +5503,14 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               const dupInfo = enrollmentDuplicateMap.get(approvingEnrollment.id);
               const linkedProof = enrollmentProofMap.get(approvingEnrollment.id);
               const feeReported = approvingEnrollment.enrollmentFeeReported;
+              const isCashDelivery =
+                approvingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial' ||
+                linkedProof?.paymentMethod === 'numerario';
               const isProofPending =
                 linkedProof?.status === 'submetido' ||
-                (Boolean(feeReported) && linkedProof?.status !== 'confirmado' && linkedProof?.status !== 'rejeitado');
+                ((Boolean(feeReported) || isCashDelivery) &&
+                  linkedProof?.status !== 'confirmado' &&
+                  linkedProof?.status !== 'rejeitado');
               const isProofRejected = linkedProof?.status === 'rejeitado';
               const isPayLater = !linkedProof && approvingEnrollment.enrollmentFeePaymentMode === 'pagar_depois';
 
@@ -5203,9 +5529,13 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                           <Banknote className="w-4 h-4 shrink-0" />
                           <span>
                             {isProofRejected
-                              ? 'Atenção: Comprovativo da Taxa de Inscrição foi REJEITADO pela Tesouraria'
+                              ? isCashDelivery
+                                ? 'Atenção: Entrega em Numerário foi RECUSADA pela Tesouraria'
+                                : 'Atenção: Comprovativo da Taxa de Inscrição foi REJEITADO pela Tesouraria'
                               : isProofPending
-                              ? 'Aviso Financeiro: Comprovativo da Taxa aguarda conferência da Tesouraria'
+                              ? isCashDelivery
+                                ? 'Aviso Financeiro: Entrega em Numerário aguarda confirmação presencial do Tesoureiro'
+                                : 'Aviso Financeiro: Comprovativo da Taxa aguarda conferência da Tesouraria'
                               : 'Aviso: Candidato optou por «Pagar Depois» na Taxa de Inscrição'}
                           </span>
                         </span>
@@ -5232,9 +5562,17 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                       </div>
                       <p className="text-[11px] leading-relaxed">
                         {isProofRejected
-                          ? `Motivo registado: "${linkedProof?.rejectionReason || 'Não especificado'}". Confirme se o candidato já regularizou antes de aprovar.`
+                          ? state.settings.enrollmentConfig?.enrollmentFeeEnabled &&
+                            state.settings.enrollmentConfig?.enrollmentFeeRequired
+                            ? `Motivo registado: "${linkedProof?.rejectionReason || 'Não especificado'}". Como a taxa de inscrição é obrigatória, ao confirmar a validação da Secretaria esta inscrição será encaminhada ao Diretor para decisão definitiva.`
+                            : `Motivo registado: "${linkedProof?.rejectionReason || 'Não especificado'}". Confirme se o candidato já regularizou antes de aprovar.`
                           : isProofPending
-                          ? 'O comprovativo enviado pelo candidato ainda está pendente de validação pelo Tesoureiro. Ao validar, o comprovativo permanecerá vinculado automaticamente ao novo membro.'
+                          ? state.settings.enrollmentConfig?.enrollmentFeeEnabled &&
+                            state.settings.enrollmentConfig?.enrollmentFeeRequired
+                            ? isCashDelivery
+                              ? 'O candidato marcou entrega presencial em numerário e o Tesoureiro ainda não confirmou o recebimento em "Comprovativos Reportados". Após a sua validação, a inscrição aguardará em Aguardando Tesouraria até o Tesoureiro confirmar a entrega do dinheiro.'
+                              : 'Como a taxa de inscrição é obrigatória e o comprovativo ainda aguarda conferência em "Comprovativos Reportados", após a sua aprovação a inscrição aguardará a validação do Tesoureiro antes de concluir o registo.'
+                            : 'O comprovativo enviado pelo candidato ainda está pendente de validação pelo Tesoureiro. Ao validar, o comprovativo permanecerá vinculado automaticamente ao novo membro.'
                           : `Valor previsto: ${formatKz(feeReported?.amountInCents ?? state.settings.enrollmentConfig?.enrollmentFeeAmountInCents ?? 0)}. A cobrança ficará registada na ficha do membro para regularização posterior na Tesouraria.`}
                       </p>
                     </div>
@@ -5286,7 +5624,21 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                                       `Reingresso concluído na ficha existente ${match.member.manualNumber}`,
                                   }
                                 );
-                                if (res.success && res.member) {
+                                if (res.success && res.pendingTreasury) {
+                                  setApprovingEnrollment(null);
+                                  setViewingEnrollment(null);
+                                  showFeedback(
+                                    'success',
+                                    `Reingresso aprovado pela Secretaria! Aguarda agora a validação do comprovativo da taxa pela Tesouraria.`
+                                  );
+                                } else if (res.success && res.pendingDirector) {
+                                  setApprovingEnrollment(null);
+                                  setViewingEnrollment(null);
+                                  showFeedback(
+                                    'success',
+                                    `Reingresso aprovado pela Secretaria, mas com comprovativo recusado pela Tesouraria. Encaminhado para decisão definitiva do Diretor.`
+                                  );
+                                } else if (res.success && res.member) {
                                   setApprovingEnrollment(null);
                                   setViewingEnrollment(null);
                                   showFeedback(
@@ -8268,6 +8620,10 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                       {pendingProofs.length > 0 && (
                         <p className="text-[11px]">
                           • <strong>{pendingProofs.length}</strong> candidato(s) têm comprovativo da taxa pendente/rejeitado pela Tesouraria.
+                          {state.settings.enrollmentConfig?.enrollmentFeeEnabled &&
+                          state.settings.enrollmentConfig?.enrollmentFeeRequired
+                            ? ' Como a taxa é obrigatória, estes pedidos seguirão para validação da Tesouraria ou decisão do Diretor antes de criar a ficha.'
+                            : ''}
                         </p>
                       )}
                       {dupMatches.length > 0 && (
@@ -8393,13 +8749,23 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                   if (res.success) {
                     setBatchApproveModalOpen(false);
                     setSelectedEnrollmentIds([]);
+                    const extraParts: string[] = [];
+                    if (res.approvedCount > 0) {
+                      extraParts.push(`${res.approvedCount} validada(s) diretamente`);
+                    }
+                    if ((res.pendingTreasuryCount || 0) > 0) {
+                      extraParts.push(`${res.pendingTreasuryCount} a aguardar validação da Tesouraria`);
+                    }
+                    if ((res.pendingDirectorCount || 0) > 0) {
+                      extraParts.push(`${res.pendingDirectorCount} a aguardar decisão do Diretor`);
+                    }
                     const failNote =
                       res.failedItems.length > 0
                         ? ` (${res.failedItems.length} ignorada(s): ${res.failedItems[0].fullName} — ${res.failedItems[0].reason})`
                         : '';
                     showFeedback(
                       'success',
-                      `${res.approvedCount} inscrição(ões) validada(s) em lote com sucesso!${failNote}`
+                      `Lote processado: ${extraParts.join(', ')}.${failNote}`
                     );
                   } else {
                     showFeedback('error', res.error || 'Não foi possível validar as inscrições selecionadas.');
@@ -8409,6 +8775,300 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               >
                 <UserCheck className="w-3.5 h-3.5" />
                 <span>Confirmar Validação em Lote</span>
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* MODAL: Decisão Definitiva do Diretor sobre Inscrição com Taxa Recusada */}
+      {directorDecisionModal && (
+        <Modal
+          isOpen={Boolean(directorDecisionModal)}
+          onClose={() => {
+            setDirectorDecisionModal(null);
+            setDirectorDecisionNote('');
+          }}
+          title={
+            directorDecisionModal.decision === 'aprovar'
+              ? `Validar Definitivamente: ${directorDecisionModal.request.fullName}`
+              : `Recusar Inscrição: ${directorDecisionModal.request.fullName}`
+          }
+          description={`Protocolo ${directorDecisionModal.request.protocolNumber} — Decisão definitiva do Diretor após recusa do comprovativo pela Tesouraria.`}
+          maxWidth="md"
+        >
+          <div className="space-y-4 text-xs">
+            <div className="p-3 bg-purple-50 border border-purple-200 rounded-lg text-purple-950 space-y-1">
+              <div className="font-bold">Parecer da Tesouraria:</div>
+              <p className="text-[11px]">
+                {directorDecisionModal.request.treasuryRejectionReason ||
+                  'Comprovativo de pagamento não aprovado pela Tesouraria.'}
+              </p>
+            </div>
+
+            {directorDecisionModal.decision === 'aprovar' ? (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-950 text-[11px]">
+                Ao validar definitivamente, a inscrição será concluída e a ficha do membro será adicionada a <strong>Membros Registados</strong> mesmo sem aprovação financeira prévia do comprovativo.
+              </div>
+            ) : (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-950 text-[11px]">
+                A inscrição será recusada oficialmente pelo motivo: <strong>"Comprovativo de pagamento não aprovado pela Tesouraria"</strong>. O candidato poderá regularizar e refazer a inscrição posteriormente.
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setDirectorDecisionModal({
+                    ...directorDecisionModal,
+                    decision: 'aprovar',
+                  })
+                }
+                className={`flex-1 py-2 px-3 rounded-lg border font-bold text-center cursor-pointer ${
+                  directorDecisionModal.decision === 'aprovar'
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                Validar Definitivamente
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setDirectorDecisionModal({
+                    ...directorDecisionModal,
+                    decision: 'recusar',
+                  })
+                }
+                className={`flex-1 py-2 px-3 rounded-lg border font-bold text-center cursor-pointer ${
+                  directorDecisionModal.decision === 'recusar'
+                    ? 'bg-rose-700 text-white border-rose-700'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                Recusar Inscrição
+              </button>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Observação Adicional do Diretor (Opcional)
+              </label>
+              <textarea
+                rows={2}
+                value={directorDecisionNote}
+                onChange={(e) => setDirectorDecisionNote(e.target.value)}
+                placeholder={
+                  directorDecisionModal.decision === 'aprovar'
+                    ? 'Ex: Pagamento conferido presencialmente / Autorização especial da Direção.'
+                    : 'Ex: Candidate deve submeter um comprovativo legível da transferência.'
+                }
+                className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-purple-700"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setDirectorDecisionModal(null);
+                  setDirectorDecisionNote('');
+                }}
+                className="px-3 py-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = directorDecideEnrollmentWithRejectedFee(
+                    directorDecisionModal.request.id,
+                    directorDecisionModal.decision,
+                    { reason: directorDecisionNote }
+                  );
+                  if (res.success) {
+                    setDirectorDecisionModal(null);
+                    setDirectorDecisionNote('');
+                    setViewingEnrollment(null);
+                    showFeedback(
+                      'success',
+                      directorDecisionModal.decision === 'aprovar' && res.member
+                        ? `Decisão definitiva: Inscrição de "${res.member.fullName}" validada pelo Diretor!`
+                        : `Decisão definitiva: Inscrição de "${directorDecisionModal.request.fullName}" recusada por comprovativo não aprovado pela Tesouraria.`
+                    );
+                  } else {
+                    showFeedback('error', res.error || 'Não foi possível registar a decisão do Diretor.');
+                  }
+                }}
+                className={`px-4 py-2 font-bold text-white rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer ${
+                  directorDecisionModal.decision === 'aprovar'
+                    ? 'bg-emerald-700 hover:bg-emerald-800'
+                    : 'bg-rose-700 hover:bg-rose-800'
+                }`}
+              >
+                {directorDecisionModal.decision === 'aprovar' ? (
+                  <>
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>Confirmar Validação Definitiva</span>
+                  </>
+                ) : (
+                  <>
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Confirmar Recusa</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* MODAL: Decisão do Diretor sobre Taxa de Reconfirmação Recusada */}
+      {reconfFeeDecisionModal && (
+        <Modal
+          isOpen={Boolean(reconfFeeDecisionModal)}
+          onClose={() => {
+            setReconfFeeDecisionModal(null);
+            setReconfFeeDecisionNote('');
+          }}
+          title={
+            reconfFeeDecisionModal.decision === 'atenuar_isento'
+              ? `Atenuar Pagamento: ${reconfFeeDecisionModal.member.fullName}`
+              : `Solicitar Reenvio / Numerário: ${reconfFeeDecisionModal.member.fullName}`
+          }
+          description={`Matrícula ${reconfFeeDecisionModal.member.manualNumber} — Decisão do Diretor após recusa da taxa de reconfirmação pela Tesouraria.`}
+          maxWidth="md"
+        >
+          <div className="space-y-4 text-xs">
+            {reconfFeeDecisionModal.member.reconfirmationFeeRejectionReason && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-950 space-y-1">
+                <div className="font-bold">Motivo da Recusa na Tesouraria:</div>
+                <p className="text-[11px]">
+                  {reconfFeeDecisionModal.member.reconfirmationFeeRejectionReason}
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setReconfFeeDecisionModal({
+                    ...reconfFeeDecisionModal,
+                    decision: 'solicitar_reenvio',
+                  })
+                }
+                className={`flex-1 py-2 px-3 rounded-lg border font-bold text-center cursor-pointer ${
+                  reconfFeeDecisionModal.decision === 'solicitar_reenvio'
+                    ? 'bg-indigo-700 text-white border-indigo-700'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                Solicitar Reenvio / Presencial
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setReconfFeeDecisionModal({
+                    ...reconfFeeDecisionModal,
+                    decision: 'atenuar_isento',
+                  })
+                }
+                className={`flex-1 py-2 px-3 rounded-lg border font-bold text-center cursor-pointer ${
+                  reconfFeeDecisionModal.decision === 'atenuar_isento'
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                Atenuar (Dispensar Taxa)
+              </button>
+            </div>
+
+            {reconfFeeDecisionModal.decision === 'solicitar_reenvio' ? (
+              <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-lg text-indigo-950 text-[11px]">
+                O membro continuará com o login bloqueado e verá na aba{' '}
+                <strong>"Consultar Estado da Inscrição"</strong> no ecrã de login a opção para{' '}
+                <strong>reenviar um novo comprovativo</strong> ou{' '}
+                <strong>declarar pagamento em numerário presencial ao Tesoureiro</strong>.
+              </div>
+            ) : (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-950 text-[11px]">
+                Ao atenuar, o membro fica <strong>dispensado do pagamento da taxa neste período</strong> e as suas credenciais de acesso são <strong>imediatamente liberadas</strong> para entrar no perfil.
+              </div>
+            )}
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Orientação / Observação do Diretor (Opcional)
+              </label>
+              <textarea
+                rows={2}
+                value={reconfFeeDecisionNote}
+                onChange={(e) => setReconfFeeDecisionNote(e.target.value)}
+                placeholder={
+                  reconfFeeDecisionModal.decision === 'solicitar_reenvio'
+                    ? 'Ex: Anexe o talão legível ou entregue o valor presencialmente ao Tesoureiro no sábado.'
+                    : 'Ex: Isenção autorizada pela Direção.'
+                }
+                className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-purple-700"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setReconfFeeDecisionModal(null);
+                  setReconfFeeDecisionNote('');
+                }}
+                className="px-3 py-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = directorDecideReconfirmationRejectedFee(
+                    reconfFeeDecisionModal.member.id,
+                    reconfFeeDecisionModal.decision,
+                    reconfFeeDecisionNote
+                  );
+                  if (res.success) {
+                    const targetName = reconfFeeDecisionModal.member.fullName;
+                    const chosen = reconfFeeDecisionModal.decision;
+                    setReconfFeeDecisionModal(null);
+                    setReconfFeeDecisionNote('');
+                    showFeedback(
+                      'success',
+                      chosen === 'atenuar_isento'
+                        ? `Taxa de reconfirmação de "${targetName}" atenuada pelo Diretor e login liberado com sucesso!`
+                        : `Pedido de reenvio / pagamento presencial enviado para "${targetName}" na aba "Consulta de estado de inscrição".`
+                    );
+                  } else {
+                    showFeedback(
+                      'error',
+                      res.error || 'Não foi possível registar a decisão do Diretor.'
+                    );
+                  }
+                }}
+                className={`px-4 py-2 font-bold text-white rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer ${
+                  reconfFeeDecisionModal.decision === 'atenuar_isento'
+                    ? 'bg-emerald-700 hover:bg-emerald-800'
+                    : 'bg-indigo-700 hover:bg-indigo-800'
+                }`}
+              >
+                {reconfFeeDecisionModal.decision === 'atenuar_isento' ? (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Confirmar Atenuação e Liberar Login</span>
+                  </>
+                ) : (
+                  <>
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Enviar Solicitação ao Membro</span>
+                  </>
+                )}
               </button>
             </div>
           </div>

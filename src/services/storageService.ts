@@ -503,7 +503,11 @@ export function cleanSystemStorageSpace(
     // Elimina todas as solicitações já analisadas ('aprovado' e 'rejeitado') para liberar espaço.
     // Aquelas que estão pendentes ou em estado de análise permanecem intactas com todos os documentos anexados.
     enrollmentRequests: (currentState.enrollmentRequests || []).filter(
-      (req) => req.status === 'pendente' || req.status === 'em_analise'
+      (req) =>
+        req.status === 'pendente' ||
+        req.status === 'em_analise' ||
+        req.status === 'aguardando_tesouraria' ||
+        req.status === 'aguardando_diretor'
     ),
     reconfirmationRequests: (currentState.reconfirmationRequests || []).filter(
       (req) => req.status === 'pendente'

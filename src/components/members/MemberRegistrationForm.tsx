@@ -45,7 +45,11 @@ import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentV
 import {
   ALL_ENROLLMENT_EDIT_SCOPES,
   ENROLLMENT_EDIT_SCOPE_LABELS,
+  ENROLLMENT_PAYMENT_METHOD_OPTIONS,
   MemberRegistrationFormData,
+  normalizeEnrollmentPaymentMethod,
+  PERSONAL_COMMITMENT_TEXTS,
+  resolveMemberCommitmentType,
   validateRegistrationFields,
 } from '../../services/enrollmentService';
 
@@ -133,7 +137,7 @@ const createEmptyFormData = (
     enrollmentFeeTitle:
       enrollmentFeeConfig?.enrollmentFeeTitle || 'Taxa de Inscrição',
     enrollmentFeeAmountInCents: enrollmentFeeConfig?.enrollmentFeeAmountInCents || 0,
-    enrollmentFeePaymentMethod: 'transferencia',
+    enrollmentFeePaymentMethod: 'transferencia_bancaria',
     enrollmentFeePaymentDate: getTodayISODate(),
     enrollmentFeeAccountId:
       defaultAccount?.id || enrollmentFeeConfig?.enrollmentFeeAccountId || '',
@@ -198,13 +202,17 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
       enrollmentFeeTitle:
         initialData.enrollmentFeeTitle || empty.enrollmentFeeTitle,
       enrollmentFeeAmountInCents:
-        initialData.enrollmentFeeAmountInCents ?? empty.enrollmentFeeAmountInCents,
+        initialData.enrollmentFeeAmountInCents || empty.enrollmentFeeAmountInCents,
       enrollmentFeeAccountId:
         initialData.enrollmentFeeAccountId || empty.enrollmentFeeAccountId,
       enrollmentFeeAccountName:
         initialData.enrollmentFeeAccountName || empty.enrollmentFeeAccountName,
       enrollmentFeePaymentMethod:
-        initialData.enrollmentFeePaymentMethod || empty.enrollmentFeePaymentMethod,
+        initialData.enrollmentFeePaymentMode === 'numerario_presencial'
+          ? 'numerario'
+          : normalizeEnrollmentPaymentMethod(
+              initialData.enrollmentFeePaymentMethod || empty.enrollmentFeePaymentMethod
+            ),
       enrollmentFeePaymentDate:
         initialData.enrollmentFeePaymentDate || empty.enrollmentFeePaymentDate,
     };
@@ -231,10 +239,17 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
 
   const handleRegBirthDateChange = (dateVal: string) => {
     const autoNumber = generateManualNumber(formData.identityCardNumber, dateVal);
+    const prevType = formData.birthDate
+      ? resolveMemberCommitmentType(formData.birthDate, formData.commitmentType)
+      : undefined;
+    const nextType = dateVal ? resolveMemberCommitmentType(dateVal) : undefined;
     setFormData((prev) => ({
       ...prev,
       birthDate: dateVal,
       manualNumber: autoNumber,
+      commitmentType: nextType,
+      acceptedCommitment:
+        prevType && nextType && prevType === nextType ? prev.acceptedCommitment : false,
     }));
   };
 
@@ -392,6 +407,10 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         formData.category === 'embaixador' || formData.category === 'lider'
           ? formData.investitureDate
           : '',
+      enrollmentFeeAmountInCents:
+        formData.enrollmentFeeAmountInCents ||
+        enrollmentFeeConfig?.enrollmentFeeAmountInCents ||
+        0,
       enrollmentFeeAccountId:
         formData.enrollmentFeeAccountId || resolvedFeeAccount?.id || '',
       enrollmentFeeAccountName:
@@ -399,6 +418,11 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         formData.enrollmentFeeAccountName ||
         enrollmentFeeConfig?.enrollmentFeeAccountName ||
         '',
+      enrollmentFeePaymentMethod:
+        formData.enrollmentFeePaymentMode === 'numerario_presencial'
+          ? 'numerario'
+          : normalizeEnrollmentPaymentMethod(formData.enrollmentFeePaymentMethod),
+      commitmentType: resolveMemberCommitmentType(formData.birthDate),
     };
 
     const validation = validateRegistrationFields(normalizedPayload, mode, {
@@ -933,10 +957,10 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         ) : isMinorCandidate ? (
           <div className="p-4 rounded-xl border-2 border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-slate-800/80 space-y-3 text-xs">
             <div className="font-black text-blue-950 dark:text-blue-200 uppercase tracking-wide">
-              COMPROMISSO PESSOAL · Para Adolescentes (Menores de 18 anos)
+              {PERSONAL_COMMITMENT_TEXTS.adolescente.heading}
             </div>
             <p className="text-slate-700 dark:text-slate-300 leading-relaxed italic bg-white dark:bg-slate-900 p-3 rounded-lg border border-blue-100 dark:border-slate-800">
-              &ldquo;Estou feliz em participar do clube dos Embaixadores, e assumo o compromisso de participar das reuniões, actividades, saídas e outras actividades que forem realizadas. Em tudo o que fizer vou demonstrar alegria, e partilhar a mensgem do Advento a todo o mundo em minha geração.&rdquo;
+              &ldquo;{PERSONAL_COMMITMENT_TEXTS.adolescente.text}&rdquo;
             </p>
             <label className="flex items-start gap-2.5 cursor-pointer pt-1">
               <input
@@ -960,10 +984,10 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         ) : (
           <div className="p-4 rounded-xl border-2 border-indigo-200 dark:border-indigo-900 bg-indigo-50/60 dark:bg-slate-800/80 space-y-3 text-xs">
             <div className="font-black text-indigo-950 dark:text-indigo-200 uppercase tracking-wide">
-              COMPROMISSO PESSOAL · Para Adultos (Maiores ou iguais a 18 anos)
+              {PERSONAL_COMMITMENT_TEXTS.adulto.heading}
             </div>
             <p className="text-slate-700 dark:text-slate-300 leading-relaxed italic bg-white dark:bg-slate-900 p-3 rounded-lg border border-indigo-100 dark:border-slate-800">
-              &ldquo;Estou feliz em participar do clube dos Embaixadores, e assumo o compromisso de participar das reuniões, actividades, saídas e outras actividades que forem realizadas. Em tudo o que fizer vou demonstrar alegria, e partilhar a mensgem do Advento a todo o mundo em minha geração. Como adulto, eu entendo que o Clube de Embaixadores é um programa que inclui muitas oportunidades para o serviço do Mestre, aventura, recreação e crescimento pessoal. Estou disposto(a) a participar do clube fazendo a minha contribuição física, mental e espiritual disponibilizando os meus recursos financeiros, tempo, intelectual e físicos, e participar activamente das actividades e reuniões. Assumo a responsabilidade por incidentes ou acidentes que possam ocorrer durante as actividades.&rdquo;
+              &ldquo;{PERSONAL_COMMITMENT_TEXTS.adulto.text}&rdquo;
             </p>
             <label className="flex items-start gap-2.5 cursor-pointer pt-1">
               <input
@@ -1373,7 +1397,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
               </p>
             )}
 
-            {!enrollmentFeeConfig.enrollmentFeeRequired && (
+            {enrollmentFeeConfig.enrollmentFeeRequired ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -1381,9 +1405,70 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                     setFormData((prev) => ({
                       ...prev,
                       enrollmentFeePaymentMode: 'pagar_agora',
+                      enrollmentFeePaymentMethod: normalizeEnrollmentPaymentMethod(
+                        prev.enrollmentFeePaymentMethod
+                      ),
                     }))
                   }
-                  className={`p-3 rounded-lg border text-left transition-all ${
+                  className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                    formData.enrollmentFeePaymentMode === 'pagar_agora'
+                      ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
+                  }`}
+                >
+                  <div className="font-bold flex items-center gap-1.5">
+                    <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    <span>Pagar agora e anexar comprovativo</span>
+                  </div>
+                  <p className="text-[11px] opacity-80 mt-0.5">
+                    Transferência Bancária, Depósito ou Multicaixa Express com envio de talão.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFeeAttachmentError(null);
+                    setFeeProofQualityReport(null);
+                    setFormData((prev) => ({
+                      ...prev,
+                      enrollmentFeePaymentMode: 'numerario_presencial',
+                      enrollmentFeePaymentMethod: 'numerario',
+                      enrollmentFeeAttachmentBase64: '',
+                      enrollmentFeeAttachmentFileName: '',
+                      enrollmentFeeAttachmentQualityStatus: undefined,
+                      enrollmentFeeAttachmentQualityNote: undefined,
+                    }));
+                  }}
+                  className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                    formData.enrollmentFeePaymentMode === 'numerario_presencial'
+                      ? 'border-amber-600 bg-amber-50 dark:bg-amber-900/30 text-amber-950 dark:text-amber-200 ring-1 ring-amber-500'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-amber-400'
+                  }`}
+                >
+                  <div className="font-bold flex items-center gap-1.5">
+                    <Banknote className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                    <span>Entregar em Numerário na Tesouraria</span>
+                  </div>
+                  <p className="text-[11px] opacity-80 mt-0.5">
+                    Marque se vai entregar o valor em dinheiro vivo; ficará pendente de confirmação presencial pelo Tesoureiro.
+                  </p>
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      enrollmentFeePaymentMode: 'pagar_agora',
+                      enrollmentFeePaymentMethod: normalizeEnrollmentPaymentMethod(
+                        prev.enrollmentFeePaymentMethod
+                      ),
+                    }))
+                  }
+                  className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
                     formData.enrollmentFeePaymentMode === 'pagar_agora'
                       ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
                       : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
@@ -1408,7 +1493,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                       enrollmentFeePaymentMode: 'pagar_depois',
                     }));
                   }}
-                  className={`p-3 rounded-lg border text-left transition-all ${
+                  className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
                     formData.enrollmentFeePaymentMode === 'pagar_depois'
                       ? 'border-blue-700 bg-blue-50 dark:bg-blue-900/30 text-blue-950 dark:text-blue-200 ring-1 ring-blue-600'
                       : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-400'
@@ -1422,6 +1507,69 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                     Conclua a inscrição agora e pague a taxa presencialmente ou no Portal após aprovação.
                   </p>
                 </button>
+              </div>
+            )}
+
+            {formData.enrollmentFeePaymentMode === 'numerario_presencial' && (
+              <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-lg space-y-3 text-amber-950 dark:text-amber-200">
+                <div className="flex items-start gap-2">
+                  <Banknote className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 text-[11px] leading-relaxed">
+                    <div className="font-bold text-amber-900 dark:text-amber-100">
+                      Entrega em Numerário (Pendente de Confirmação Presencial)
+                    </div>
+                    <p>
+                      Ao marcar esta opção, declara que vai entregar{' '}
+                      <strong>
+                        {formatKz(
+                          formData.enrollmentFeeAmountInCents ||
+                            enrollmentFeeConfig.enrollmentFeeAmountInCents ||
+                            0
+                        )}
+                      </strong>{' '}
+                      em dinheiro vivo diretamente ao Tesoureiro. O registo segue para a fila de conferência da Tesouraria.
+                    </p>
+                    <p className="font-semibold">
+                      Se a Secretaria validar a sua ficha antes de o Tesoureiro confirmar o recebimento presencialmente, a sua inscrição aguardará a confirmação da Tesouraria para ser concluída.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                      Data Prevista de Entrega
+                    </label>
+                    <input
+                      type="date"
+                      value={formData.enrollmentFeePaymentDate || getTodayISODate()}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          enrollmentFeePaymentDate: e.target.value,
+                        })
+                      }
+                      className={inputBaseClass}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                      Observação para a Tesouraria (Opcional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: Entregarei em mão na reunião de sábado"
+                      value={formData.enrollmentFeeNotes || ''}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          enrollmentFeeNotes: e.target.value,
+                        })
+                      }
+                      className={inputBaseClass}
+                    />
+                  </div>
+                </div>
               </div>
             )}
 
@@ -1440,7 +1588,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                       Método de Pagamento <span className="text-rose-500">*</span>
                     </label>
                     <select
-                      value={formData.enrollmentFeePaymentMethod || 'transferencia'}
+                      value={normalizeEnrollmentPaymentMethod(formData.enrollmentFeePaymentMethod)}
                       onChange={(e) =>
                         setFormData({
                           ...formData,
@@ -1450,10 +1598,11 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                       className={inputBaseClass}
                       required
                     >
-                      <option value="transferencia">Transferência Bancária</option>
-                      <option value="multicaixa">Multicaixa Express / TPA</option>
-                      <option value="deposito">Depósito Bancário</option>
-                      <option value="numerario">Numerário (Com Talão)</option>
+                      {ENROLLMENT_PAYMENT_METHOD_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
 

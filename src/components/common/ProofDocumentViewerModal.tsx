@@ -22,6 +22,7 @@ import { useClub } from '../../context/ClubContext';
 import { canAnalyzeReportedReceipts } from '../../services/permissionService';
 import { downloadDocumentFile } from '../../utils/fileUpload';
 import { Base64PdfFrame } from './Base64PdfFrame';
+import { CloudImage } from './CloudImage';
 
 interface ProofDocumentViewerModalProps {
   proof: PaymentProofReport | null;
@@ -217,7 +218,7 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
                     </button>
                   </div>
                   <div className="border border-slate-300 rounded-lg overflow-hidden bg-white shadow-md p-2 max-w-full">
-                    <img
+                    <CloudImage
                       src={proof.attachmentBase64}
                       alt={`Comprovativo de ${proof.memberName}`}
                       className={`mx-auto rounded transition-all duration-200 object-contain ${
@@ -256,6 +257,61 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
                   </button>
                 </div>
               )}
+            </div>
+          ) : proof.paymentMethod === 'numerario' ? (
+            <div className="w-full max-w-xl bg-white border border-amber-300 rounded-xl shadow-lg p-6 sm:p-8 text-slate-900 text-xs space-y-4">
+              <div className="text-center border-b-2 border-dashed border-amber-300 pb-4">
+                <div className="flex items-center justify-center gap-2 text-amber-900 font-black text-base uppercase">
+                  <Building className="w-5 h-5 text-amber-700" />
+                  <span>Declaração de Entrega Presencial em Numerário</span>
+                </div>
+                <p className="text-[11px] text-amber-800 mt-1">
+                  Pagamento em dinheiro vivo declarado no ato da inscrição · Pendente de confirmação presencial pelo Tesoureiro
+                </p>
+              </div>
+
+              <div className="space-y-2 py-2 divide-y divide-slate-100">
+                <div className="flex justify-between py-1">
+                  <span className="text-slate-500">Beneficiário:</span>
+                  <span className="font-bold text-slate-900">{state.settings.clubName}</span>
+                </div>
+                <div className="flex justify-between py-1">
+                  <span className="text-slate-500">Candidato / Ordenante:</span>
+                  <span className="font-bold text-slate-900">{proof.memberName}</span>
+                </div>
+                <div className="flex justify-between py-1">
+                  <span className="text-slate-500">Protocolo / Matrícula:</span>
+                  <span className="font-bold text-blue-900 font-mono">{memberRegistrationId}</span>
+                </div>
+                <div className="flex justify-between py-1">
+                  <span className="text-slate-500">Data Prevista / Declarada:</span>
+                  <span>{formatDateAO(proof.paymentDate)}</span>
+                </div>
+                <div className="flex justify-between py-1">
+                  <span className="text-slate-500">Conta de Caixa Destino:</span>
+                  <span className="font-bold">{proof.accountName || 'Caixa Geral'}</span>
+                </div>
+                <div className="flex justify-between py-1">
+                  <span className="text-slate-500">Rubrica / Finalidade:</span>
+                  <span>{proof.feeTitle}</span>
+                </div>
+                <div className="flex justify-between py-2 bg-amber-50 px-2.5 rounded">
+                  <span className="font-bold text-slate-900">Valor a Receber em Numerário:</span>
+                  <span className="font-mono font-black text-base text-amber-950">
+                    {formatKz(proof.amountInCents)}
+                  </span>
+                </div>
+              </div>
+
+              {proof.notes && (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-700">
+                  <strong>Observação registada:</strong> {proof.notes}
+                </div>
+              )}
+
+              <div className="border-t border-dashed border-amber-300 pt-3 text-center text-[11px] text-amber-900 font-medium">
+                Confirme esta operação apenas depois de receber e conferir presencialmente o valor em numerário.
+              </div>
             </div>
           ) : (
             /* Simulação Fiel de Extrato / Talão Bancário Digital caso não haja base64 (dados semente ou mock) */
@@ -350,7 +406,11 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Aprovar e Emitir Recibo</span>
+                <span>
+                  {proof.paymentMethod === 'numerario'
+                    ? 'Confirmar Recebimento e Emitir Recibo'
+                    : 'Aprovar e Emitir Recibo'}
+                </span>
               </button>
             )}
           </div>

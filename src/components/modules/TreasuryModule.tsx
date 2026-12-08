@@ -1847,7 +1847,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 .filter((p) => (proofStatusFilter === 'todos' ? true : p.status === proofStatusFilter))
                 .filter((p) => {
                   if (!cleanSearch) return true;
-                  const hay = `${p.id} ${p.memberName} ${p.feeTitle} ${p.referenceCode || ''}`.toLowerCase();
+                  const hay = `${p.id} ${p.memberName} ${p.feeTitle} ${p.referenceCode || ''} ${p.enrollmentProtocol || ''}`.toLowerCase();
                   return hay.includes(cleanSearch);
                 })
                 .slice()
@@ -1905,6 +1905,14 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                         const isPending = p.status === 'submetido';
                         const isConfirmed = p.status === 'confirmado';
                         const memberSummary = memberQuotaSummaries.find((s) => s.member.id === p.memberId);
+                        const linkedEnrollment = (state.enrollmentRequests || []).find(
+                          (req) =>
+                            !req.memberDeletedAt &&
+                            (req.enrollmentFeeReported?.linkedProofId === p.id ||
+                              (Boolean(p.enrollmentProtocol) && req.protocolNumber === p.enrollmentProtocol) ||
+                              req.protocolNumber === p.memberId ||
+                              `INS-${req.protocolNumber}` === p.memberId)
+                        );
                         const matchingReceipt = isConfirmed
                           ? findMatchingReceiptForProof(p, state.receipts)
                           : undefined;
@@ -1930,11 +1938,53 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                   }`}
                                 >
                                   {isConfirmed
-                                    ? 'Confirmado'
+                                    ? p.paymentMethod === 'numerario'
+                                      ? 'Recebimento Confirmado'
+                                      : 'Confirmado'
                                     : p.status === 'rejeitado'
                                     ? 'Rejeitado'
+                                    : p.paymentMethod === 'numerario'
+                                    ? 'Numerário · Pendente de Recebimento'
                                     : 'Pendente de Verificação'}
                                 </span>
+                                {p.paymentMethod === 'numerario' && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded font-semibold bg-amber-50 text-amber-900 border border-amber-300">
+                                    Numerário (Entrega Presencial)
+                                  </span>
+                                )}
+                                {p.isReconfirmationFee && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded font-semibold bg-indigo-50 text-indigo-900 border border-indigo-200">
+                                    Taxa de Reconfirmação
+                                  </span>
+                                )}
+                                {linkedEnrollment && (
+                                  <span
+                                    className={`text-[10px] px-2 py-0.5 rounded font-semibold border ${
+                                      linkedEnrollment.status === 'aguardando_tesouraria'
+                                        ? 'bg-blue-100 text-blue-900 border-blue-300'
+                                        : linkedEnrollment.status === 'aguardando_diretor'
+                                        ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                        : linkedEnrollment.status === 'em_analise'
+                                        ? 'bg-sky-50 text-sky-900 border-sky-200'
+                                        : linkedEnrollment.status === 'aprovado'
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : 'bg-slate-100 text-slate-700 border-slate-200'
+                                    }`}
+                                  >
+                                    Inscrição {linkedEnrollment.protocolNumber} ·{' '}
+                                    {linkedEnrollment.status === 'aguardando_tesouraria'
+                                      ? 'Aprovada pela Secretaria (Aguarda Tesouraria)'
+                                      : linkedEnrollment.status === 'aguardando_diretor'
+                                      ? 'Aguarda Decisão do Diretor'
+                                      : linkedEnrollment.status === 'em_analise'
+                                      ? 'Em análise na Secretaria'
+                                      : linkedEnrollment.status === 'pendente'
+                                      ? 'Pendente na Secretaria'
+                                      : linkedEnrollment.status === 'aprovado'
+                                      ? 'Inscrição Validada'
+                                      : 'Inscrição Recusada'}
+                                  </span>
+                                )}
                                 {p.resubmittedFromProofId && (
                                   <span className="text-[10px] px-2 py-0.5 rounded font-semibold bg-indigo-100 text-indigo-800">
                                     Reenvio Corrigido ({p.resubmittedFromProofId})
@@ -1992,10 +2042,18 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                               <button
                                 onClick={() => setSelectedProofToView(p)}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg shadow-xs transition-colors cursor-pointer"
-                                title="Visualizar documento / comprovativo anexado pelo membro"
+                                title={
+                                  p.paymentMethod === 'numerario' && !p.attachmentBase64
+                                    ? 'Visualizar detalhes da entrega em numerário'
+                                    : 'Visualizar documento / comprovativo anexado pelo membro'
+                                }
                               >
                                 <Eye className="w-3.5 h-3.5" />
-                                <span>Ver Comprovativo</span>
+                                <span>
+                                  {p.paymentMethod === 'numerario' && !p.attachmentBase64
+                                    ? 'Ver Detalhes'
+                                    : 'Ver Comprovativo'}
+                                </span>
                               </button>
 
                               {matchingReceipt && (
@@ -2046,15 +2104,29 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                       const res = verifyPaymentProof(p.id, true);
                                       if (!res.success) {
                                         showFeedback('error', res.error || 'Erro ao aprovar comprovativo.');
+                                      } else if (res.enrollmentApprovedName) {
+                                        showFeedback(
+                                          'success',
+                                          `Comprovativo validado, recibo emitido e inscrição de "${res.enrollmentApprovedName}" concluída em Membros Registados!`
+                                        );
+                                      } else if (res.reconfirmationApprovedName) {
+                                        showFeedback(
+                                          'success',
+                                          `Taxa de reconfirmação de "${res.reconfirmationApprovedName}" confirmada, recibo emitido e acesso às credenciais liberado!`
+                                        );
                                       } else {
                                         showFeedback('success', 'Comprovativo aprovado e recibo emitido com sucesso.');
                                       }
                                     }}
                                     className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
                                   >
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                    <span>Aprovar e Gerar Recibo</span>
-                                  </button>
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      <span>
+                                        {p.paymentMethod === 'numerario'
+                                          ? 'Confirmar Recebimento e Gerar Recibo'
+                                          : 'Aprovar e Gerar Recibo'}
+                                      </span>
+                                    </button>
                                   <button
                                     onClick={() => {
                                       setSelectedProofToReject(p);
@@ -3622,7 +3694,14 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
           if (!res.success) {
             showFeedback('error', res.error || 'Erro ao aprovar comprovativo.');
           } else {
-            showFeedback('success', 'Comprovativo aprovado com sucesso.');
+            showFeedback(
+              'success',
+              res.enrollmentApprovedName
+                ? `Recebimento confirmado, recibo emitido e inscrição de "${res.enrollmentApprovedName}" concluída em Membros Registados!`
+                : res.reconfirmationApprovedName
+                ? `Taxa de reconfirmação de "${res.reconfirmationApprovedName}" confirmada, recibo emitido e acesso às credenciais liberado!`
+                : 'Comprovativo aprovado e recibo emitido com sucesso.'
+            );
             setSelectedProofToView(null);
           }
         }}
@@ -4045,9 +4124,26 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                   }
                   const res = verifyPaymentProof(selectedProofToReject.id, false, proofRejectReason.trim());
                   if (res.success) {
+                    const rejectedName = selectedProofToReject.memberName;
                     setSelectedProofToReject(null);
                     setProofRejectReason('');
                     setProofRejectError(null);
+                    if (res.escalatedToDirectorName) {
+                      showFeedback(
+                        'success',
+                        `Comprovativo recusado pela Tesouraria. A inscrição de "${res.escalatedToDirectorName}" foi encaminhada ao Diretor para decisão definitiva.`
+                      );
+                    } else if (res.reconfirmationRejectedEscalatedName) {
+                      showFeedback(
+                        'success',
+                        `Taxa de reconfirmação de "${res.reconfirmationRejectedEscalatedName}" recusada pela Tesouraria. O Diretor foi notificado para solicitar reenvio ou atenuar o pagamento.`
+                      );
+                    } else {
+                      showFeedback(
+                        'success',
+                        `Comprovativo de "${rejectedName}" recusado com registo do motivo.`
+                      );
+                    }
                   } else {
                     setProofRejectError(res.error || 'Erro ao rejeitar comprovativo.');
                   }

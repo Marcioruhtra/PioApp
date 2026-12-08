@@ -168,6 +168,22 @@ export interface Member {
   commitmentAcceptedAt?: string;
   lastReconfirmedAt?: string; // Data/hora da última reconfirmação de dados e documentos
   reconfirmationCount?: number; // Quantidade de reconfirmações realizadas
+  reconfirmationFeePeriodId?: string;
+  reconfirmationFeeStatus?:
+    | 'pendente_tesouraria'
+    | 'confirmado'
+    | 'recusado_tesouraria'
+    | 'aguardando_reenvio'
+    | 'isento_diretor';
+  reconfirmationFeePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
+  reconfirmationFeeProofId?: string;
+  reconfirmationFeeAmountInCents?: number;
+  reconfirmationFeeRejectionReason?: string;
+  reconfirmationFeeDirectorDecision?: 'solicitar_reenvio' | 'atenuar_isento';
+  reconfirmationFeeDirectorDecisionAt?: string;
+  reconfirmationFeeDirectorDecisionByUserId?: string;
+  reconfirmationFeeDirectorDecisionByName?: string;
+  reconfirmationFeeDirectorNote?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -551,6 +567,8 @@ export interface PaymentProofReport {
   notes?: string;
   attachmentBase64?: string;
   enrollmentProtocol?: string; // Protocolo de inscrição quando o comprovativo foi submetido no ato da inscrição
+  isReconfirmationFee?: boolean;
+  reconfirmationPeriodId?: string;
   expiresAt?: string;
   createdAt: string;
 }
@@ -928,7 +946,13 @@ export interface MusicGear {
   notes?: string;
 }
 
-export type EnrollmentStatus = 'pendente' | 'em_analise' | 'aprovado' | 'rejeitado';
+export type EnrollmentStatus =
+  | 'pendente'
+  | 'em_analise'
+  | 'aguardando_tesouraria'
+  | 'aguardando_diretor'
+  | 'aprovado'
+  | 'rejeitado';
 
 export type EnrollmentDocumentDeliveryMethod = 'anexar_digital' | 'presencial';
 
@@ -995,7 +1019,7 @@ export interface MemberEnrollmentRequest {
   photoDocumentBase64?: string;
   photoQualityStatus?: AttachmentQualityStatus;
   photoQualityNote?: string;
-  enrollmentFeePaymentMode?: 'pagar_agora' | 'pagar_depois';
+  enrollmentFeePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
   enrollmentFeeReported?: EnrollmentFeeReport;
   documentRequestStatus?: EnrollmentDocumentRequestStatus;
   documentRequestMode?: EnrollmentDocumentRequestMode;
@@ -1045,6 +1069,30 @@ export interface MemberEnrollmentRequest {
   acceptedCommitment?: boolean;
   commitmentType?: 'adolescente' | 'adulto';
   commitmentAcceptedAt?: string;
+  secretaryApprovedByUserId?: string;
+  secretaryApprovedByName?: string;
+  secretaryApprovedByRole?: RoleType;
+  secretaryApprovedAt?: string;
+  secretaryApprovalData?: {
+    manualNumber?: string;
+    category: MemberCategory;
+    unitOrTeam?: string;
+    reason?: string;
+    documentationStatus?: MemberDocumentationStatus;
+    missingDocumentsNote?: string;
+    reactivateMemberId?: string;
+  };
+  treasuryValidationStatus?: 'pendente' | 'validado' | 'recusado';
+  treasuryValidatedAt?: string;
+  treasuryValidatedByUserId?: string;
+  treasuryValidatedByName?: string;
+  treasuryRejectionReason?: string;
+  directorDecision?: 'aprovado' | 'rejeitado';
+  directorDecisionByUserId?: string;
+  directorDecisionByName?: string;
+  directorDecisionByRole?: RoleType;
+  directorDecisionAt?: string;
+  directorDecisionReason?: string;
 }
 
 export type ReconfirmationReviewStatus = 'pendente' | 'validado' | 'rejeitado';
@@ -1115,6 +1163,8 @@ export interface MemberReconfirmationReviewRequest {
       base64: string;
     }>;
   };
+  enrollmentFeePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
+  linkedFeeProofId?: string;
   reviewedByUserId?: string;
   reviewedByName?: string;
   reviewedByRole?: RoleType;

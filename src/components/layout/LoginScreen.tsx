@@ -78,6 +78,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [reconfTargetMember, setReconfTargetMember] = useState<Member | null>(null);
   const [reconfirmedMember, setReconfirmedMember] = useState<Member | null>(null);
   const [reconfPendingReview, setReconfPendingReview] = useState<MemberReconfirmationReviewRequest | null>(null);
+  const [reconfResultMeta, setReconfResultMeta] = useState<{
+    feePendingTreasury?: boolean;
+    feePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
+  } | null>(null);
   const [isSearchingReconf, setIsSearchingReconf] = useState(false);
 
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
@@ -524,6 +528,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     setReconfLookupError(null);
                     setReconfTargetMember(null);
                     setReconfirmedMember(null);
+                    setReconfPendingReview(null);
+                    setReconfResultMeta(null);
                     setEnrollmentModalTab('reconfirmation');
                     setIsEnrollmentModalOpen(true);
                   }}
@@ -600,6 +606,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           setIsEnrollmentModalOpen(false);
           setSubmittedRequest(null);
           setReconfirmedMember(null);
+          setReconfPendingReview(null);
+          setReconfResultMeta(null);
         }}
         title={
           enrollmentAvailability.isEnrollmentsOpen && enrollmentAvailability.isReconfirmationOpen
@@ -711,11 +719,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                         : 'Entrega presencial na Secretaria do Clube'}
                     </span>
                   </div>
-                  {(submittedRequest.enrollmentFeeReported || submittedRequest.enrollmentFeePaymentMode === 'pagar_depois') && (
+                  {(submittedRequest.enrollmentFeeReported || submittedRequest.enrollmentFeePaymentMode === 'pagar_depois' || submittedRequest.enrollmentFeePaymentMode === 'numerario_presencial') && (
                     <div className="sm:col-span-2">
                       <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block">Taxa de Inscrição (Tesouraria)</span>
                       <span className="font-semibold text-slate-800 dark:text-slate-200">
-                        {submittedRequest.enrollmentFeePaymentMode === 'pagar_agora' && submittedRequest.enrollmentFeeReported
+                        {submittedRequest.enrollmentFeePaymentMode === 'numerario_presencial' && submittedRequest.enrollmentFeeReported
+                          ? `${submittedRequest.enrollmentFeeReported.feeTitle} · ${formatKz(submittedRequest.enrollmentFeeReported.amountInCents)} (Entrega presencial em Numerário — pendente de confirmação pelo Tesoureiro)`
+                          : submittedRequest.enrollmentFeePaymentMode === 'pagar_agora' && submittedRequest.enrollmentFeeReported
                           ? `${submittedRequest.enrollmentFeeReported.feeTitle} · ${formatKz(submittedRequest.enrollmentFeeReported.amountInCents)} (Comprovativo Ref: ${submittedRequest.enrollmentFeeReported.referenceCode} enviado à Tesouraria)`
                           : 'Selecionou regularizar depois junto da Tesouraria'}
                       </span>
@@ -779,6 +789,29 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </div>
                 </div>
 
+                {reconfResultMeta?.feePendingTreasury && (
+                  <div className="p-3.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-amber-950 dark:text-amber-200 space-y-1.5">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                      <span>
+                        Taxa de Inscrição na Reconfirmação:{' '}
+                        {reconfResultMeta.feePaymentMode === 'numerario_presencial'
+                          ? 'Entrega em Numerário Reportada ao Tesoureiro'
+                          : 'Comprovativo Enviado à Tesouraria'}
+                      </span>
+                    </div>
+                    {state.settings.enrollmentConfig?.enrollmentFeeRequired ? (
+                      <p className="text-[11px] leading-relaxed">
+                        Como a taxa de inscrição é <strong>obrigatória no ato da reconfirmação</strong>, o acesso ao sistema com as suas credenciais permanecerá <strong>temporariamente bloqueado</strong> até que a Secretaria valide as alterações e o Tesoureiro confirme o recebimento/comprovativo em <strong>"Comprovativos Reportados"</strong> (ou decisão do Diretor).
+                      </p>
+                    ) : (
+                      <p className="text-[11px] leading-relaxed">
+                        O seu registo de pagamento foi encaminhado ao Tesoureiro para conferência em <strong>"Comprovativos Reportados"</strong>.
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 <div className="bg-white dark:bg-slate-800 p-4 rounded-lg border border-amber-200 dark:border-amber-800/60 space-y-2 text-xs">
                   <div className="font-bold text-slate-800 dark:text-white">
                     Alterações Submetidas para Análise ({reconfPendingReview.changedFields.length}):
@@ -795,13 +828,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-2">
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
                     onClick={() => {
                       setReconfPendingReview(null);
                       setReconfirmedMember(null);
                       setReconfTargetMember(null);
+                      setReconfResultMeta(null);
+                      setEnrollmentModalTab('status');
+                    }}
+                    className="px-4 py-2 text-xs font-semibold text-blue-900 dark:text-blue-300 bg-white dark:bg-slate-800 border border-blue-300 dark:border-blue-700 hover:bg-blue-50 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                  >
+                    Consultar Estado da Inscrição
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReconfPendingReview(null);
+                      setReconfirmedMember(null);
+                      setReconfTargetMember(null);
+                      setReconfResultMeta(null);
                     }}
                     className="px-4 py-2 text-xs font-semibold text-amber-900 dark:text-amber-300 bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
                   >
@@ -814,6 +861,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       setReconfPendingReview(null);
                       setReconfirmedMember(null);
                       setReconfTargetMember(null);
+                      setReconfResultMeta(null);
                     }}
                     className="px-4 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors"
                   >
@@ -822,18 +870,53 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </div>
               </div>
             ) : reconfirmedMember ? (
-              <div className="p-5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl space-y-4 text-xs">
+              <div
+                className={`p-5 rounded-xl space-y-4 text-xs border ${
+                  reconfResultMeta?.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800'
+                    : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
+                }`}
+              >
                 <div className="flex items-start gap-3">
-                  <CheckCircle2 className="w-6 h-6 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  {reconfResultMeta?.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired ? (
+                    <Clock className="w-6 h-6 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <CheckCircle2 className="w-6 h-6 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  )}
                   <div>
-                    <h3 className="text-sm font-black text-emerald-950 dark:text-emerald-200">
-                      Reconfirmação de Dados Concluída com Sucesso!
+                    <h3
+                      className={`text-sm font-black ${
+                        reconfResultMeta?.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired
+                          ? 'text-amber-950 dark:text-amber-200'
+                          : 'text-emerald-950 dark:text-emerald-200'
+                      }`}
+                    >
+                      {reconfResultMeta?.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired
+                        ? 'Reconfirmação Registada · Aguardando Confirmação da Tesouraria'
+                        : 'Reconfirmação de Dados Concluída com Sucesso!'}
                     </h3>
-                    <p className="text-emerald-900 dark:text-emerald-300 mt-1 leading-relaxed">
-                      Os seus dados cadastrais e documentos foram confirmados na Secretaria. O seu estado está agora <strong>Ativo</strong> (e a sua conta de acesso vinculada, caso exista, foi reativada) e permanecerá Ativo após o encerramento do período.
+                    <p
+                      className={`mt-1 leading-relaxed ${
+                        reconfResultMeta?.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired
+                          ? 'text-amber-900 dark:text-amber-300'
+                          : 'text-emerald-900 dark:text-emerald-300'
+                      }`}
+                    >
+                      {reconfResultMeta?.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired
+                        ? reconfResultMeta.feePaymentMode === 'numerario_presencial'
+                          ? 'Os seus dados cadastrais foram confirmados e a entrega presencial em numerário foi reportada à Tesouraria. Como a taxa é obrigatória, a entrada no sistema com as suas credenciais permanecerá bloqueada até o Tesoureiro confirmar a receção dos valores.'
+                          : 'Os seus dados cadastrais foram confirmados e o seu comprovativo foi enviado para "Comprovativos Reportados". Como a taxa é obrigatória, a entrada no sistema com as suas credenciais permanecerá bloqueada até o Tesoureiro validar o pagamento (ou mediante decisão do Diretor em caso de recusa).'
+                        : 'Os seus dados cadastrais e documentos foram confirmados na Secretaria. O seu estado está agora Ativo (e a sua conta de acesso vinculada, caso exista, foi reativada) e permanecerá Ativo após o encerramento do período.'}
                     </p>
                   </div>
                 </div>
+
+                {reconfResultMeta?.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired && (
+                  <div className="p-3 rounded-lg bg-white/90 dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-200 text-[11px]">
+                    Pode acompanhar o estado da verificação ou regularizar um eventual pedido de reenvio do Diretor na aba{' '}
+                    <strong>"Consultar Estado da Inscrição"</strong> no ecrã de login.
+                  </div>
+                )}
 
                 <div className="bg-white dark:bg-slate-800 p-4 rounded-lg border border-emerald-200 dark:border-emerald-800/60 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div>
@@ -846,9 +929,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </div>
                   <div>
                     <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block">Estado Atual</span>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold text-[10px]">
-                      Ativo · Reconfirmado
-                    </span>
+                    {reconfResultMeta?.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold text-[10px]">
+                        Aguarda Confirmação da Tesouraria
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold text-[10px]">
+                        Ativo · Reconfirmado
+                      </span>
+                    )}
                   </div>
                   {reconfirmedMember.lastReconfirmedAt && (
                     <div>
@@ -860,12 +949,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-2">
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
                     onClick={() => {
                       setReconfirmedMember(null);
                       setReconfTargetMember(null);
+                      setReconfResultMeta(null);
+                      setEnrollmentModalTab('status');
+                    }}
+                    className="px-4 py-2 text-xs font-semibold text-blue-900 dark:text-blue-300 bg-white dark:bg-slate-800 border border-blue-300 dark:border-blue-700 hover:bg-blue-50 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                  >
+                    Consultar Estado da Inscrição
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReconfirmedMember(null);
+                      setReconfTargetMember(null);
+                      setReconfResultMeta(null);
                     }}
                     className="px-4 py-2 text-xs font-semibold text-emerald-900 dark:text-emerald-300 bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
                   >
@@ -877,6 +979,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       setIsEnrollmentModalOpen(false);
                       setReconfirmedMember(null);
                       setReconfTargetMember(null);
+                      setReconfResultMeta(null);
                     }}
                     className="px-4 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors"
                   >
@@ -904,6 +1007,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   onSubmit={async (formData) => {
                     const res = await submitMemberReconfirmation(reconfTargetMember.id, formData);
                     if (res.success) {
+                      setReconfResultMeta({
+                        feePendingTreasury: res.feePendingTreasury,
+                        feePaymentMode: res.feePaymentMode,
+                      });
                       if (res.pendingReview && res.reviewRequest) {
                         setReconfPendingReview(res.reviewRequest);
                         setReconfirmedMember(null);

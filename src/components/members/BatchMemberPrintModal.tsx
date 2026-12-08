@@ -16,9 +16,18 @@ import {
 } from 'lucide-react';
 import { Member } from '../../types';
 import { useClub } from '../../context/ClubContext';
-import { evaluateIdentityCardValidity, formatDateAO, getAngolaCurrentYear, getTodayISODate } from '../../utils/date';
+import {
+  evaluateIdentityCardValidity,
+  formatDateAO,
+  formatDateTimeAO,
+  getAngolaCurrentYear,
+  getTodayISODate,
+} from '../../utils/date';
 import { getMemberTeamLabel, isDirectionMember } from '../../services/accountSyncService';
-import { resolveMemberDocumentationStatus } from '../../services/enrollmentService';
+import {
+  resolveMemberCommitmentDetails,
+  resolveMemberDocumentationStatus,
+} from '../../services/enrollmentService';
 
 interface BatchMemberPrintModalProps {
   members: Member[];
@@ -491,12 +500,16 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                 const teamLabel = isDirectionMember(m, state.users)
                   ? 'Direção do Clube'
                   : getMemberTeamLabel(m, state.users);
+                const commitmentInfo = resolveMemberCommitmentDetails(
+                  m.birthDate,
+                  m.commitmentType
+                );
                 const qrUrl = qrMap[m.id];
 
                 return (
                   <div
                     key={m.id}
-                    className="print-break-inside-avoid [&:not(:last-child)]:print:break-after-page bg-white text-slate-900 rounded-xl border border-slate-200 shadow-xs p-5 sm:p-7 print:shadow-none print:border-slate-300 print:rounded-none print:p-4 space-y-5"
+                    className="print-break-inside-avoid [&:not(:last-child)]:print:break-after-page bg-white text-slate-900 rounded-xl border border-slate-200 shadow-xs p-5 sm:p-7 print:shadow-none print:border-slate-300 print:rounded-none print:p-4 space-y-4 print:space-y-3"
                   >
                     {/* Cabeçalho Institucional da Ficha */}
                     <div className="flex items-start justify-between gap-4 border-b-2 border-slate-800 pb-3">
@@ -662,14 +675,40 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                       )}
                     </div>
 
-                    {/* Rodapé com Assinatura do Membro e QR */}
-                    <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
+                    {/* Termo de Compromisso Pessoal Aceite */}
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-1.5 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-1">
+                        <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-700">
+                          {commitmentInfo.heading}
+                        </h4>
+                        <span
+                          className={`px-2 py-0.5 rounded font-bold text-[9.5px] ${
+                            m.acceptedCommitment
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {m.acceptedCommitment ? 'Compromisso Aceite' : 'Compromisso Pendente'}
+                        </span>
+                      </div>
+                      <p className="text-[10.5px] text-slate-800 leading-relaxed italic">
+                        &ldquo;{commitmentInfo.text}&rdquo;
+                      </p>
+                      {m.commitmentAcceptedAt && (
+                        <p className="text-[9.5px] text-slate-500">
+                          Aceite em: {formatDateTimeAO(m.commitmentAcceptedAt)}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Autenticidade Cadastral e QR */}
+                    <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-4">
                       <div className="flex items-center gap-3">
                         {qrUrl && (
                           <img
                             src={qrUrl}
                             alt={`QR ${m.fullName}`}
-                            className="w-14 h-14 border border-slate-300 rounded p-0.5 bg-white"
+                            className="w-12 h-12 border border-slate-300 rounded p-0.5 bg-white"
                           />
                         )}
                         <div className="text-[10px] text-slate-500 tabular-nums">
@@ -678,10 +717,13 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                           <p>{clubName}</p>
                         </div>
                       </div>
+                    </div>
 
-                      <div className="text-center pt-2">
-                        <div className="border-t border-slate-400 w-52 pt-1 text-[11px] font-semibold text-slate-800">
-                          Assinatura do Membro
+                    {/* Espaço Centralizado para Assinatura da Direção no final da folha */}
+                    <div className="pt-6 pb-2 flex justify-center">
+                      <div className="text-center">
+                        <div className="border-t border-slate-400 w-64 pt-1.5 text-[11px] font-semibold text-slate-800">
+                          Assinatura da Direção
                         </div>
                       </div>
                     </div>

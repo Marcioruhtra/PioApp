@@ -81,10 +81,19 @@ export function buildRolePendingActions(params: {
 
   const canMembersView = checkPermission(role, 'members', 'VIEW', permissionsMatrix);
   const pendingEnrollments = (state.enrollmentRequests || []).filter(
-    (r) => r.status === 'pendente' || r.status === 'em_analise'
+    (r) =>
+      r.status === 'pendente' ||
+      r.status === 'em_analise' ||
+      r.status === 'aguardando_tesouraria'
+  ).length;
+  const pendingDirectorEnrollments = (state.enrollmentRequests || []).filter(
+    (r) => r.status === 'aguardando_diretor'
   ).length;
   const pendingReconfs = (state.reconfirmationRequests || []).filter(
     (r) => r.status === 'pendente'
+  ).length;
+  const pendingDirectorReconfFee = (state.members || []).filter(
+    (m) => m.reconfirmationFeeStatus === 'recusado_tesouraria'
   ).length;
   const pendingUpdates = (state.requests || []).filter(
     (r) => r.category === 'atualizacao_dados' && (r.status === 'pendente' || r.status === 'em_analise')
@@ -180,6 +189,32 @@ export function buildRolePendingActions(params: {
         targetTab: 'atividades',
         actionLabel: 'Rever Atividades',
         severity: 'atencao',
+      });
+    }
+
+    if (pendingDirectorEnrollments > 0 && canMembersView) {
+      items.push({
+        id: 'pending-director-rejected-fee-enrollments',
+        title: 'Inscrições com Comprovativo Recusado (Decisão Diretor)',
+        description: `${pendingDirectorEnrollments} inscrição(ões) aprovada(s) pela Secretaria tiveram comprovativo recusado pela Tesouraria e aguardam decisão definitiva do Diretor.`,
+        count: pendingDirectorEnrollments,
+        targetModule: 'members',
+        targetTab: 'enrollments',
+        actionLabel: 'Decidir Agora',
+        severity: 'urgente',
+      });
+    }
+
+    if (pendingDirectorReconfFee > 0 && canMembersView) {
+      items.push({
+        id: 'pending-director-rejected-reconf-fee',
+        title: 'Taxas de Reconfirmação Recusadas (Decisão Diretor)',
+        description: `${pendingDirectorReconfFee} membro(s) tiveram o pagamento da taxa na reconfirmação recusado pela Tesouraria. Solicite reenvio/numerário ou atenue para liberar acesso.`,
+        count: pendingDirectorReconfFee,
+        targetModule: 'members',
+        targetTab: 'enrollments',
+        actionLabel: 'Decidir Reconfirmações',
+        severity: 'urgente',
       });
     }
 

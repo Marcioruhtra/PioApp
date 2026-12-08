@@ -2,8 +2,10 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
+  Building2,
   CheckCircle2,
   Clock,
+  CreditCard,
   Edit3,
   Eye,
   EyeOff,
@@ -11,11 +13,13 @@ import {
   FileSearch,
   FileText,
   KeyRound,
+  Loader2,
   Lock,
   MessageSquare,
   Paperclip,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Upload,
   UserCheck,
   UserPlus,
@@ -28,14 +32,16 @@ import {
   AttachmentQualityStatus,
   Member,
   MemberEnrollmentRequest,
+  PaymentMethod,
   UserAccount,
 } from '../../types';
-import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO } from '../../utils/date';
+import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO, getTodayISODate } from '../../utils/date';
 import { formatKz } from '../../utils/currency';
 import {
   ALL_ENROLLMENT_EDIT_SCOPES,
   ENROLLMENT_DOC_REQUEST_MODE_LABELS,
   ENROLLMENT_EDIT_SCOPE_LABELS,
+  ENROLLMENT_PAYMENT_METHOD_OPTIONS,
   evaluateEnrollmentAvailability,
   formatRequestedDocumentsSummary,
   getEnrollmentPhaseInfo,
@@ -91,6 +97,7 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
     resubmitEnrollmentRequest,
     submitEnrollmentRequestedDocuments,
     updateCandidateEnrollmentData,
+    resubmitReconfirmationFeeFromLookup,
   } = useClub();
   const request = requestProp
     ? state.enrollmentRequests?.find(
@@ -114,6 +121,27 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
   const [isResubmitModalOpen, setIsResubmitModalOpen] = useState(false);
   const [isCandidateEditModalOpen, setIsCandidateEditModalOpen] = useState(false);
   const [candidateEditSuccessMsg, setCandidateEditSuccessMsg] = useState<string | null>(null);
+
+  const activeAccounts = (state.accounts || []).filter((a) => a.active);
+  const defaultReconfAccount =
+    (state.settings.enrollmentConfig?.enrollmentFeeAccountId &&
+      activeAccounts.find((a) => a.id === state.settings.enrollmentConfig?.enrollmentFeeAccountId)) ||
+    activeAccounts[0];
+
+  const [reconfResubMode, setReconfResubMode] = useState<'pagar_agora' | 'numerario_presencial'>('pagar_agora');
+  const [reconfResubMethod, setReconfResubMethod] = useState<PaymentMethod>('transferencia_bancaria');
+  const [reconfResubDate, setReconfResubDate] = useState<string>(getTodayISODate());
+  const [reconfResubAccountId, setReconfResubAccountId] = useState<string>(defaultReconfAccount?.id || '');
+  const [reconfResubFileName, setReconfResubFileName] = useState<string>('');
+  const [reconfResubBase64, setReconfResubBase64] = useState<string>('');
+  const [reconfResubQualityReport, setReconfResubQualityReport] = useState<AttachmentQualityReport | null>(null);
+  const [reconfResubQualityStatus, setReconfResubQualityStatus] = useState<AttachmentQualityStatus | undefined>(undefined);
+  const [reconfResubQualityNote, setReconfResubQualityNote] = useState<string | undefined>(undefined);
+  const [reconfResubNotes, setReconfResubNotes] = useState<string>('');
+  const [isProcessingReconfFile, setIsProcessingReconfFile] = useState(false);
+  const [isSubmittingReconfResub, setIsSubmittingReconfResub] = useState(false);
+  const [reconfResubError, setReconfResubError] = useState<string | null>(null);
+  const [reconfResubSuccess, setReconfResubSuccess] = useState<string | null>(null);
 
   const [docUploadBi, setDocUploadBi] = useState<{
     fileName: string;
@@ -311,6 +339,89 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
       }
     } finally {
       setIsSubmittingAccount(false);
+    }
+  };
+
+  const handleReconfResubFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setReconfResubError(null);
+    setIsProcessingReconfFile(true);
+    try {
+      const report = await analyzeFileQuality(file, 'comprovativo');
+      setReconfResubQualityReport(report);
+      if (report.status === 'rejeitado') {
+        setReconfResubError(
+          report.blockingReason ||
+            report.summaryMessage ||
+            'O ficheiro do comprovativo não tem legibilidade suficiente.'
+        );
+        setReconfResubFileName('');
+        setReconfResubBase64('');
+        setReconfResubQualityStatus('rejeitado');
+        setReconfResubQualityNote(report.summaryMessage);
+        e.target.value = '';
+        return;
+      }
+      const processed = await processProofFile(file);
+      setReconfResubFileName(processed.fileName);
+      setReconfResubBase64(processed.base64);
+      setReconfResubQualityStatus(report.status);
+      setReconfResubQualityNote(report.summaryMessage);
+    } catch (err: any) {
+      setReconfResubError(err?.message || 'Erro ao processar o ficheiro do comprovativo.');
+      e.target.value = '';
+    } finally {
+      setIsProcessingReconfFile(false);
+    }
+  };
+
+  const handleReconfResubSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!registeredMember) return;
+    setReconfResubError(null);
+    setReconfResubSuccess(null);
+
+    if (reconfResubMode === 'pagar_agora' && (!reconfResubBase64 || !reconfResubFileName)) {
+      setReconfResubError('Por favor anexe o novo comprovativo de pagamento antes de enviar.');
+      return;
+    }
+
+    const selectedAccount = activeAccounts.find((a) => a.id === reconfResubAccountId);
+    setIsSubmittingReconfResub(true);
+    try {
+      const res = await resubmitReconfirmationFeeFromLookup(registeredMember.id, {
+        enrollmentFeePaymentMode: reconfResubMode,
+        enrollmentFeePaymentMethod:
+          reconfResubMode === 'numerario_presencial' ? 'numerario' : reconfResubMethod,
+        enrollmentFeePaymentDate: reconfResubDate || getTodayISODate(),
+        enrollmentFeeAccountId: selectedAccount?.id || defaultReconfAccount?.id,
+        enrollmentFeeAccountName: selectedAccount?.name || defaultReconfAccount?.name,
+        enrollmentFeeAttachmentFileName:
+          reconfResubMode === 'pagar_agora' ? reconfResubFileName : undefined,
+        enrollmentFeeAttachmentBase64:
+          reconfResubMode === 'pagar_agora' ? reconfResubBase64 : undefined,
+        enrollmentFeeAttachmentQualityStatus:
+          reconfResubMode === 'pagar_agora' ? reconfResubQualityStatus : undefined,
+        enrollmentFeeAttachmentQualityNote:
+          reconfResubMode === 'pagar_agora' ? reconfResubQualityNote : undefined,
+        enrollmentFeeNotes: reconfResubNotes.trim() || undefined,
+      });
+      if (res.success) {
+        setReconfResubSuccess(
+          reconfResubMode === 'numerario_presencial'
+            ? 'Declaração de pagamento presencial em numerário enviada ao Tesoureiro com sucesso! Aguarde a confirmação de receção para desbloquear o seu acesso.'
+            : 'Novo comprovativo enviado com sucesso para "Comprovativos Reportados" da Tesouraria! Aguarde a validação do Tesoureiro para desbloquear o seu acesso.'
+        );
+        setReconfResubFileName('');
+        setReconfResubBase64('');
+        setReconfResubQualityReport(null);
+        setReconfResubNotes('');
+      } else {
+        setReconfResubError(res.error || 'Não foi possível enviar a regularização da taxa.');
+      }
+    } finally {
+      setIsSubmittingReconfResub(false);
     }
   };
 
@@ -637,6 +748,319 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
             return null;
           })()}
 
+          {/* ESTADO E REGULARIZAÇÃO DA TAXA DE INSCRIÇÃO NA RECONFIRMAÇÃO */}
+          {registeredMember.reconfirmationFeeStatus && (
+            <div className="space-y-2.5">
+              {reconfResubSuccess && (
+                <div className="p-3 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200 flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <span>{reconfResubSuccess}</span>
+                </div>
+              )}
+
+              {registeredMember.reconfirmationFeeStatus === 'pendente_tesouraria' && (
+                <div className="p-3.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 space-y-1.5">
+                  <div className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                    <Banknote className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                    <span>
+                      {registeredMember.reconfirmationFeePaymentMode === 'numerario_presencial'
+                        ? 'Taxa de Reconfirmação: Aguardando Confirmação de Numerário pelo Tesoureiro'
+                        : 'Taxa de Reconfirmação: Comprovativo em Conferência pela Tesouraria'}
+                    </span>
+                  </div>
+                  <p className="text-[11px]">
+                    {registeredMember.reconfirmationFeePaymentMode === 'numerario_presencial'
+                      ? 'Selecionou entregar o valor em numerário presencialmente ao Tesoureiro. O seu acesso com credenciais permanecerá bloqueado até o Tesoureiro confirmar a receção dos valores.'
+                      : 'O seu comprovativo de pagamento encontra-se em "Comprovativos Reportados" a aguardar verificação do Tesoureiro. O seu acesso com credenciais será desbloqueado assim que for confirmado.'}
+                  </p>
+                  {registeredMember.reconfirmationFeeAmountInCents ? (
+                    <p className="text-[11px] font-semibold">
+                      Valor da Taxa: {formatKz(registeredMember.reconfirmationFeeAmountInCents)}
+                    </p>
+                  ) : null}
+                </div>
+              )}
+
+              {registeredMember.reconfirmationFeeStatus === 'recusado_tesouraria' && (
+                <div className="p-3.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-950 dark:text-rose-200 space-y-1.5">
+                  <div className="font-bold text-rose-900 dark:text-rose-200 flex items-center gap-1.5">
+                    <XCircle className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0" />
+                    <span>Taxa de Reconfirmação Recusada pela Tesouraria · Aguarda Decisão do Diretor</span>
+                  </div>
+                  {registeredMember.reconfirmationFeeRejectionReason && (
+                    <p className="text-[11px]">
+                      <strong>Motivo da Tesouraria:</strong> {registeredMember.reconfirmationFeeRejectionReason}
+                    </p>
+                  )}
+                  <p className="text-[11px]">
+                    O seu acesso ao sistema mantém-se temporariamente bloqueado. O Diretor irá analisar e decidir se solicita o reenvio do comprovativo / pagamento presencial ou se atenua (dispensa) o pagamento.
+                  </p>
+                </div>
+              )}
+
+              {registeredMember.reconfirmationFeeStatus === 'aguardando_reenvio' && (
+                <div className="p-4 rounded-xl border-2 border-indigo-300 dark:border-indigo-700 bg-indigo-50/70 dark:bg-indigo-950/40 text-slate-900 dark:text-slate-100 space-y-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5 text-xs">
+                      <Upload className="w-4 h-4 text-indigo-700 dark:text-indigo-400 shrink-0" />
+                      <span>Regularização da Taxa de Reconfirmação (Solicitada pelo Diretor)</span>
+                    </div>
+                    {registeredMember.reconfirmationFeeDirectorNote && (
+                      <p className="text-[11px] text-indigo-900 dark:text-indigo-200 bg-white/75 dark:bg-slate-900/60 p-2 rounded border border-indigo-200 dark:border-indigo-800">
+                        <strong>Orientação do Diretor:</strong> {registeredMember.reconfirmationFeeDirectorNote}
+                      </p>
+                    )}
+                    {registeredMember.reconfirmationFeeRejectionReason && (
+                      <p className="text-[11px] text-rose-800 dark:text-rose-300">
+                        <strong>Motivo anterior da Tesouraria:</strong> {registeredMember.reconfirmationFeeRejectionReason}
+                      </p>
+                    )}
+                    <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                      Montante da taxa:{' '}
+                      <strong className="text-indigo-900 dark:text-indigo-300">
+                        {formatKz(
+                          registeredMember.reconfirmationFeeAmountInCents ||
+                            state.settings.enrollmentConfig?.enrollmentFeeAmountInCents ||
+                            0
+                        )}
+                      </strong>
+                      . Escolha uma das opções abaixo para enviar à conferência do Tesoureiro:
+                    </p>
+                  </div>
+
+                  <form onSubmit={handleReconfResubSubmit} className="space-y-3 bg-white dark:bg-slate-900 p-3.5 rounded-lg border border-indigo-200 dark:border-indigo-800">
+                    {reconfResubError && (
+                      <div className="p-2.5 rounded bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-[11px] font-semibold flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{reconfResubError}</span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReconfResubMode('pagar_agora');
+                          setReconfResubError(null);
+                        }}
+                        className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                          reconfResubMode === 'pagar_agora'
+                            ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-600 text-indigo-950 dark:text-indigo-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        <div className="font-bold flex items-center gap-1.5 text-[11px]">
+                          <CreditCard className="w-3.5 h-3.5" />
+                          <span>Reenviar Comprovativo Digital</span>
+                        </div>
+                        <p className="text-[10px] opacity-80 mt-0.5">
+                          Transferência, Depósito ou Multicaixa Express com anexo.
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReconfResubMode('numerario_presencial');
+                          setReconfResubError(null);
+                        }}
+                        className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                          reconfResubMode === 'numerario_presencial'
+                            ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-600 text-amber-950 dark:text-amber-100'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        <div className="font-bold flex items-center gap-1.5 text-[11px]">
+                          <Banknote className="w-3.5 h-3.5" />
+                          <span>Pagar em Numerário ao Tesoureiro</span>
+                        </div>
+                        <p className="text-[10px] opacity-80 mt-0.5">
+                          Entrega presencial pendente de confirmação pelo Tesoureiro.
+                        </p>
+                      </button>
+                    </div>
+
+                    {reconfResubMode === 'pagar_agora' ? (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div>
+                            <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                              Método de Pagamento *
+                            </label>
+                            <select
+                              value={reconfResubMethod}
+                              onChange={(e) => setReconfResubMethod(e.target.value as PaymentMethod)}
+                              className="w-full p-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded text-xs"
+                            >
+                              {ENROLLMENT_PAYMENT_METHOD_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                              Data do Pagamento *
+                            </label>
+                            <input
+                              type="date"
+                              value={reconfResubDate}
+                              onChange={(e) => setReconfResubDate(e.target.value)}
+                              className="w-full p-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded text-xs"
+                              required
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                              Conta de Destino
+                            </label>
+                            <select
+                              value={reconfResubAccountId}
+                              onChange={(e) => setReconfResubAccountId(e.target.value)}
+                              className="w-full p-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded text-xs"
+                            >
+                              {activeAccounts.map((acc) => (
+                                <option key={acc.id} value={acc.id}>
+                                  {acc.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                            Novo Comprovativo de Pagamento (Imagem ou PDF) *
+                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-900 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-700 rounded-lg font-bold text-[11px] cursor-pointer">
+                              {isProcessingReconfFile ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5" />
+                              )}
+                              <span>{reconfResubFileName ? 'Substituir Ficheiro' : 'Selecionar Comprovativo'}</span>
+                              <input
+                                type="file"
+                                accept="image/*,application/pdf"
+                                onChange={handleReconfResubFileChange}
+                                className="hidden"
+                              />
+                            </label>
+                            {reconfResubFileName && (
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 text-[11px]">
+                                <FileCheck className="w-3.5 h-3.5" />
+                                <span className="truncate max-w-[200px]">{reconfResubFileName}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReconfResubFileName('');
+                                    setReconfResubBase64('');
+                                    setReconfResubQualityReport(null);
+                                  }}
+                                  className="text-rose-600 hover:text-rose-800"
+                                  title="Remover anexo"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          {reconfResubQualityReport && (
+                            <div className="mt-2">
+                              <AttachmentQualityBadge report={reconfResubQualityReport} />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-[11px] flex items-start gap-2">
+                          <Building2 className="w-4 h-4 shrink-0 mt-0.5" />
+                          <span>
+                            Ao submeter esta opção, será registado em <strong>Comprovativos Reportados</strong> da Tesouraria que efetuará o pagamento presencial em numerário diretamente ao Tesoureiro. O seu login será liberado após a confirmação de receção pelo Tesoureiro.
+                          </span>
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                            Data Prevista de Entrega
+                          </label>
+                          <input
+                            type="date"
+                            value={reconfResubDate}
+                            onChange={(e) => setReconfResubDate(e.target.value)}
+                            className="w-full sm:w-56 p-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                        Observação (Opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={reconfResubNotes}
+                        onChange={(e) => setReconfResubNotes(e.target.value)}
+                        placeholder="Ex: Novo talão emitido pelo banco / Entregarei no sábado ao Tesoureiro"
+                        className="w-full p-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded text-xs"
+                      />
+                    </div>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={isSubmittingReconfResub || isProcessingReconfFile}
+                        className="px-4 py-2 bg-indigo-700 hover:bg-indigo-800 text-white font-bold rounded-lg text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isSubmittingReconfResub ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {reconfResubMode === 'numerario_presencial'
+                            ? 'Registar Entrega em Numerário'
+                            : 'Enviar Novo Comprovativo à Tesouraria'}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+
+              {registeredMember.reconfirmationFeeStatus === 'isento_diretor' && (
+                <div className="p-3.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200 space-y-1">
+                  <div className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <span>Taxa de Reconfirmação Atenuada pelo Diretor · Acesso Liberado</span>
+                  </div>
+                  <p className="text-[11px]">
+                    O Diretor dispensou o pagamento da taxa de reconfirmação e liberou a entrada no sistema com as suas credenciais.
+                  </p>
+                  {registeredMember.reconfirmationFeeDirectorNote && (
+                    <p className="text-[11px] opacity-90">
+                      <strong>Nota do Diretor:</strong> {registeredMember.reconfirmationFeeDirectorNote}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {registeredMember.reconfirmationFeeStatus === 'confirmado' && (
+                <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/30 text-emerald-950 dark:text-emerald-200 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span className="text-[11px]">
+                    <strong>Taxa de Reconfirmação Validada pela Tesouraria:</strong> Pagamento confirmado e credenciais liberadas.
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
           {reconfirmationInfo?.isReconfirmationOpen &&
             registeredMember.status !== 'transferido' &&
             (registeredMember.status !== 'arquivado' || isAutoArchivedForNonReconfirmation(registeredMember)) && (
@@ -739,10 +1163,16 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
               <Lock className="w-4 h-4 text-slate-600 dark:text-slate-400 shrink-0 mt-0.5" />
               <div className="space-y-0.5">
                 <h5 className="font-bold text-slate-900 dark:text-white text-xs">
-                  Conta de Login vinculada (Desativada)
+                  Conta de Login vinculada (Acesso Temporariamente Bloqueado)
                 </h5>
                 <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                  {isAutoArchivedForNonReconfirmation(registeredMember)
+                  {registeredMember.reconfirmationFeeStatus === 'pendente_tesouraria'
+                    ? 'O acesso com as suas credenciais está bloqueado até o Tesoureiro validar o comprovativo reportado ou confirmar a receção em numerário da taxa de reconfirmação.'
+                    : registeredMember.reconfirmationFeeStatus === 'recusado_tesouraria'
+                    ? 'O acesso com as suas credenciais mantém-se bloqueado porque a taxa de reconfirmação foi recusada pela Tesouraria e aguarda decisão do Diretor.'
+                    : registeredMember.reconfirmationFeeStatus === 'aguardando_reenvio'
+                    ? 'O acesso com as suas credenciais aguarda que envie um novo comprovativo ou registe a entrega presencial em numerário na secção acima.'
+                    : isAutoArchivedForNonReconfirmation(registeredMember)
                     ? reconfirmationInfo?.isReconfirmationOpen
                       ? 'A sua conta de login foi desativada automaticamente por falta de reconfirmação no período anterior. Ao concluir a reconfirmação acima, a conta será reativada automaticamente.'
                       : 'A sua conta de login foi desativada automaticamente porque não efetuou a reconfirmação de dados no período estipulado. Será reativada automaticamente quando realizar a reconfirmação no próximo período aberto.'
@@ -921,6 +1351,18 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                 <span>Em análise</span>
               </span>
             )}
+            {request.status === 'aguardando_tesouraria' && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                <Banknote className="w-3.5 h-3.5" />
+                <span>Aguardando Tesouraria</span>
+              </span>
+            )}
+            {request.status === 'aguardando_diretor' && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-purple-100 dark:bg-purple-950/60 text-purple-950 dark:text-purple-200 border border-purple-300 dark:border-purple-700">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Aguardando Decisão do Diretor</span>
+              </span>
+            )}
             {request.status === 'aprovado' && (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -957,7 +1399,11 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
 
               <div
                 className={`p-2 rounded-lg border text-[11px] transition-colors ${
-                  currentPhase === 2
+                  request.status === 'aguardando_diretor'
+                    ? 'bg-purple-50 dark:bg-purple-950/50 border-purple-300 dark:border-purple-700 text-purple-950 dark:text-purple-200 font-bold'
+                    : request.status === 'aguardando_tesouraria'
+                    ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-200 font-bold'
+                    : currentPhase === 2
                     ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-300 dark:border-blue-700 text-blue-950 dark:text-blue-200 font-bold'
                     : currentPhase > 2
                     ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-300 font-semibold'
@@ -965,12 +1411,30 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-1">
-                  <FileSearch className="w-3 h-3 shrink-0" />
-                  <span>2. Em análise</span>
+                  {request.status === 'aguardando_tesouraria' ? (
+                    <Banknote className="w-3 h-3 shrink-0" />
+                  ) : request.status === 'aguardando_diretor' ? (
+                    <ShieldCheck className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <FileSearch className="w-3 h-3 shrink-0" />
+                  )}
+                  <span>
+                    {request.status === 'aguardando_tesouraria'
+                      ? '2. Aguard. Tesouraria'
+                      : request.status === 'aguardando_diretor'
+                      ? '2. Decisão Diretor'
+                      : '2. Em análise'}
+                  </span>
                 </div>
                 {!compact && (
                   <p className="text-[10px] font-normal opacity-80 mt-0.5 leading-tight">
-                    Em avaliação para decisão
+                    {request.status === 'aguardando_tesouraria'
+                      ? request.enrollmentFeePaymentMode === 'numerario_presencial'
+                        ? 'Secretaria aprovou · aguarda entrega em numerário'
+                        : 'Secretaria aprovou · aguarda validação da taxa'
+                      : request.status === 'aguardando_diretor'
+                      ? 'Taxa recusada · Diretor decidirá'
+                      : 'Em avaliação para decisão'}
                   </p>
                 )}
               </div>
@@ -1015,6 +1479,38 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
               <strong>Estado atual:</strong> {phaseInfo.description}
             </p>
           </div>
+
+          {request.status === 'aguardando_tesouraria' && (
+            <div className="p-3.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <Banknote className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                <span>Ficha Aprovada pela Secretaria · Aguardando Validação da Tesouraria</span>
+              </div>
+              <p className="text-[11px]">
+                A Secretaria já aprovou a sua ficha de inscrição
+                {request.secretaryApprovedByName ? ` (${request.secretaryApprovedByName})` : ''}.{' '}
+                {request.enrollmentFeePaymentMode === 'numerario_presencial'
+                  ? 'Como selecionou entrega em numerário e a taxa é obrigatória, a validação final acontecerá assim que o Tesoureiro conferir e confirmar o recebimento presencialmente.'
+                  : 'Como a taxa de inscrição é obrigatória, a validação final acontecerá automaticamente após o Tesoureiro conferir e aprovar o comprovativo anexado.'}
+              </p>
+            </div>
+          )}
+
+          {request.status === 'aguardando_diretor' && (
+            <div className="p-3.5 rounded-lg border border-purple-300 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/40 text-purple-950 dark:text-purple-200 space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-purple-700 dark:text-purple-400 shrink-0" />
+                <span>Comprovativo Recusado pela Tesouraria · Aguardando Decisão do Diretor</span>
+              </div>
+              <p className="text-[11px]">
+                O comprovativo da taxa obrigatória foi recusado pela Tesouraria
+                {request.treasuryRejectionReason || linkedFeeProof?.rejectionReason
+                  ? `: "${request.treasuryRejectionReason || linkedFeeProof?.rejectionReason}".`
+                  : '.'}{' '}
+                A sua inscrição aguarda decisão definitiva do Diretor do Clube (validar definitivamente ou recusar).
+              </p>
+            </div>
+          )}
 
           {request.reviewMessage && (
             <div className="p-3.5 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-950 dark:text-blue-200 space-y-1">
@@ -1134,6 +1630,8 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                       photoDocumentBase64: request.photoDocumentBase64,
                       photoQualityStatus: request.photoQualityStatus,
                       photoQualityNote: request.photoQualityNote,
+                      acceptedCommitment: request.acceptedCommitment,
+                      commitmentType: request.commitmentType,
                     }}
                     onSubmit={async (data) => {
                       const res = await updateCandidateEnrollmentData(request.protocolNumber, data);
@@ -1478,6 +1976,8 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                         request.enrollmentFeeReported?.attachmentQualityNote,
                       enrollmentFeeNotes: request.enrollmentFeeReported?.notes,
                       enrollmentFeeLinkedProofId: request.enrollmentFeeReported?.linkedProofId,
+                      acceptedCommitment: request.acceptedCommitment,
+                      commitmentType: request.commitmentType,
                     }}
                     onSubmit={async (data) => {
                       const res = await resubmitEnrollmentRequest(request.protocolNumber, data);
@@ -1614,10 +2114,20 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                       }`}
                     >
                       {linkedFeeProof.status === 'confirmado'
-                        ? 'Validada pela Tesouraria'
+                        ? linkedFeeProof.paymentMethod === 'numerario'
+                          ? 'Numerário Recebido pela Tesouraria'
+                          : 'Validada pela Tesouraria'
                         : linkedFeeProof.status === 'rejeitado'
-                        ? 'Comprovativo Rejeitado'
+                        ? linkedFeeProof.paymentMethod === 'numerario'
+                          ? 'Entrega em Numerário Recusada'
+                          : 'Comprovativo Rejeitado'
+                        : linkedFeeProof.paymentMethod === 'numerario'
+                        ? 'Numerário · Aguarda Confirmação Presencial'
                         : 'Em conferência na Tesouraria'}
+                    </span>
+                  ) : request.enrollmentFeePaymentMode === 'numerario_presencial' ? (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold border bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-900/30 dark:text-amber-200 dark:border-amber-700">
+                      Numerário · Aguarda Confirmação Presencial
                     </span>
                   ) : request.enrollmentFeePaymentMode === 'pagar_depois' ? (
                     <span className="px-2 py-0.5 rounded text-[10px] font-bold border bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-700">
