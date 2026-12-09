@@ -719,15 +719,15 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Espaços Centralizados para Assinatura no final da folha */}
-                    <div className="pt-6 pb-2 flex flex-col items-center justify-center gap-6">
+                    {/* Espaços Centralizados e Lado a Lado para Assinatura no final da folha */}
+                    <div className="pt-8 pb-2 grid grid-cols-2 gap-6 sm:gap-12 print:gap-12 max-w-xl mx-auto items-end">
                       <div className="text-center">
-                        <div className="border-t border-slate-400 w-64 pt-1.5 text-[11px] font-semibold text-slate-800">
+                        <div className="border-t border-slate-400 w-full max-w-[240px] mx-auto pt-1.5 text-[11px] font-semibold text-slate-800">
                           Assinatura do Membro
                         </div>
                       </div>
                       <div className="text-center">
-                        <div className="border-t border-slate-400 w-64 pt-1.5 text-[11px] font-semibold text-slate-800">
+                        <div className="border-t border-slate-400 w-full max-w-[240px] mx-auto pt-1.5 text-[11px] font-semibold text-slate-800">
                           Assinatura da Direção
                         </div>
                       </div>
