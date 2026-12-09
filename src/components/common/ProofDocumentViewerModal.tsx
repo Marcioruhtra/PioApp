@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   FileText,
@@ -27,7 +27,7 @@ import { CloudImage } from './CloudImage';
 interface ProofDocumentViewerModalProps {
   proof: PaymentProofReport | null;
   onClose: () => void;
-  onApprove?: (proofId: string) => void;
+  onApprove?: (proofId: string, targetAccountId?: string) => void;
   onReject?: (proof: PaymentProofReport) => void;
 }
 
@@ -39,6 +39,19 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
 }) => {
   const { state, currentUser } = useClub();
   const [imageZoom, setImageZoom] = useState(false);
+  const [selectedAccountId, setSelectedAccountId] = useState('');
+
+  useEffect(() => {
+    if (!proof) return;
+    const defaultAcc =
+      (proof.accountId && state.accounts.some((a) => a.id === proof.accountId)
+        ? proof.accountId
+        : undefined) ||
+      state.accounts.find((a) => a.active)?.id ||
+      state.accounts[0]?.id ||
+      '';
+    setSelectedAccountId(defaultAcc);
+  }, [proof, state.accounts]);
 
   if (!proof) return null;
 
@@ -376,13 +389,34 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
         </div>
 
         {/* Rodapé de Ações de Decisão para a Tesouraria */}
-        <div className="px-5 py-3.5 bg-white border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 shrink-0 print:hidden">
+        <div className="px-5 py-3.5 bg-white border-t border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shrink-0 print:hidden">
           <div className="text-xs text-slate-600 flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-blue-900" />
-            <span>Validação da Tesouraria: Confirme o montante e a referência no extrato antes de aprovar.</span>
+            <ShieldCheck className="w-4 h-4 text-blue-900 shrink-0" />
+            <span>Validação da Tesouraria: Confirme o montante, referência e conta de destino antes de aprovar.</span>
           </div>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-end">
+            {isPending && isTreasurerApprover && onApprove && state.accounts.length > 0 && (
+              <div className="flex items-center gap-1.5 text-xs">
+                <label className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                  Conta Destino:
+                </label>
+                <select
+                  value={selectedAccountId}
+                  onChange={(e) => setSelectedAccountId(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-slate-50 text-slate-900 focus:ring-1 focus:ring-blue-900"
+                >
+                  {state.accounts
+                    .filter((a) => a.active)
+                    .map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({acc.type.toUpperCase()})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
             <button
               onClick={onClose}
               className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-white border border-slate-300 rounded-lg transition-colors cursor-pointer"
@@ -402,7 +436,7 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
 
             {isPending && isTreasurerApprover && onApprove && (
               <button
-                onClick={() => onApprove(proof.id)}
+                onClick={() => onApprove(proof.id, selectedAccountId || undefined)}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />

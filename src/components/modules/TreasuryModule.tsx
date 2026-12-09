@@ -33,6 +33,9 @@ import {
   Paperclip,
   Users,
   ShieldCheck,
+  ArrowLeftRight,
+  PieChart,
+  Save,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import {
@@ -62,6 +65,7 @@ import {
   isFixedQuotaRubric,
   isFiscalPeriodLocked,
   MemberQuotaSummary,
+  resolveGeneralAccountId,
   resolveQuotaConfig,
 } from '../../services/quotaService';
 import { MonthlyClosing } from '../../types';
@@ -105,6 +109,8 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     deleteFeeDefinition,
     createTreasuryAccount,
     deleteTreasuryAccount,
+    transferTreasuryFunds,
+    updateAccountSplitConfig,
     verifyPaymentProof,
     updateQuotaConfig,
     regularizeMemberQuota,
@@ -139,6 +145,10 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     'pay',
     state.settings.permissionsMatrix
   );
+  const canTransferFunds =
+    !isViceTreasurer && (can('treasury', 'TRANSFER_FUNDS') || currentUser.role === 'admin_tecnico');
+  const canConfigureAccountSplits =
+    !isViceTreasurer && (can('treasury', 'CONFIGURE_ACCOUNT_SPLITS') || currentUser.role === 'admin_tecnico');
   const canSeeClosingsTab = canViewMonthlyClosingTab(currentUser.role);
   const canSeeViceTreasuryTab = isViceTreasurer;
 
@@ -238,11 +248,89 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
   const [rejectError, setRejectError] = useState<string | null>(null);
   const [selectedProofToReject, setSelectedProofToReject] = useState<PaymentProofReport | null>(null);
   const [selectedProofToView, setSelectedProofToView] = useState<PaymentProofReport | null>(null);
+  const [proofTargetAccountById, setProofTargetAccountById] = useState<Record<string, string>>({});
   const [proofRejectReason, setProofRejectReason] = useState('');
   const [proofRejectError, setProofRejectError] = useState<string | null>(null);
   const [receiptFormError, setReceiptFormError] = useState<string | null>(null);
   const [expenseFormError, setExpenseFormError] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  // Transferência de Saldos entre Contas e Divisão Percentual (Conta Geral)
+  const activeTreasuryAccounts = useMemo(
+    () => state.accounts.filter((a) => a.active),
+    [state.accounts]
+  );
+  const resolvedGeneralAccountId = useMemo(
+    () => resolveGeneralAccountId(state.accounts, state.settings.accountSplitConfig),
+    [state.accounts, state.settings.accountSplitConfig]
+  );
+  const activeSplitConfig = state.settings.accountSplitConfig;
+
+  const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  const [transferForm, setTransferForm] = useState({
+    fromAccountId: '',
+    toAccountId: '',
+    amountStr: '',
+    reason: '',
+  });
+  const [transferError, setTransferError] = useState<string | null>(null);
+
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [splitGeneralAccountId, setSplitGeneralAccountId] = useState('');
+  const [splitPercentageStrs, setSplitPercentageStrs] = useState<Record<string, string>>({});
+  const [splitConfigError, setSplitConfigError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const cfg = state.settings.accountSplitConfig;
+    const generalId = resolveGeneralAccountId(state.accounts, cfg) || activeTreasuryAccounts[0]?.id || '';
+    setSplitEnabled(Boolean(cfg?.enabled));
+    setSplitGeneralAccountId(generalId);
+
+    const nextMap: Record<string, string> = {};
+    if (cfg?.splits && cfg.splits.length > 0) {
+      for (const acc of activeTreasuryAccounts) {
+        const found = cfg.splits.find((s) => s.accountId === acc.id);
+        nextMap[acc.id] = found !== undefined ? String(found.percentage) : '0';
+      }
+    } else if (activeTreasuryAccounts.length > 0) {
+      for (const acc of activeTreasuryAccounts) {
+        nextMap[acc.id] = acc.id === generalId ? '100' : '0';
+      }
+    }
+    setSplitPercentageStrs(nextMap);
+    setSplitConfigError(null);
+  }, [state.settings.accountSplitConfig, state.accounts, activeTreasuryAccounts]);
+
+  const splitTotalPercentage = useMemo(() => {
+    return activeTreasuryAccounts.reduce((sum, acc) => {
+      const val = Number(String(splitPercentageStrs[acc.id] || '0').replace(',', '.'));
+      return sum + (Number.isFinite(val) && val > 0 ? val : 0);
+    }, 0);
+  }, [activeTreasuryAccounts, splitPercentageStrs]);
+
+  const renderSplitNoticeForAccount = (accountId?: string) => {
+    if (
+      !accountId ||
+      activeTreasuryAccounts.length <= 1 ||
+      !activeSplitConfig?.enabled ||
+      accountId !== resolvedGeneralAccountId
+    ) {
+      return null;
+    }
+    const activeParts = (activeSplitConfig.splits || [])
+      .filter((s) => s.percentage > 0)
+      .map((s) => {
+        const name = state.accounts.find((a) => a.id === s.accountId)?.name || s.accountId;
+        return `${name}: ${s.percentage}%`;
+      });
+    if (activeParts.length === 0) return null;
+    return (
+      <div className="mt-1.5 p-2 bg-indigo-50 border border-indigo-200 rounded-lg text-[11px] text-indigo-950">
+        <strong>Divisão automática da Conta Geral ativa:</strong> o valor entrará repartido em{' '}
+        {activeParts.join(' · ')}.
+      </div>
+    );
+  };
 
   // Estados da Regularização e Configuração de Quotas
   const [quotaSearch, setQuotaSearch] = useState('');
@@ -1010,70 +1098,342 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700">
                 Contas Institucionais do Clube de Embaixadores Pioneiros D'Alvorada
               </h2>
-              {can('treasury', 'CREATE_ACCOUNT') && (
-                <button
-                  onClick={() => setIsCreateAccountModalOpen(true)}
-                  className="px-3 py-1.5 text-[10px] font-bold bg-blue-900 text-white rounded shadow-sm hover:bg-blue-800 flex items-center gap-1.5 self-start sm:self-auto"
-                >
-                  <Plus size={12} />
-                  Criar Conta
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                {canTransferFunds && activeTreasuryAccounts.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const first = activeTreasuryAccounts[0]?.id || '';
+                      const second =
+                        activeTreasuryAccounts.find((a) => a.id !== first)?.id || '';
+                      setTransferForm({
+                        fromAccountId: first,
+                        toAccountId: second,
+                        amountStr: '',
+                        reason: '',
+                      });
+                      setTransferError(null);
+                      setIsTransferModalOpen(true);
+                    }}
+                    className="px-3 py-1.5 text-[10px] font-bold bg-emerald-700 text-white rounded shadow-sm hover:bg-emerald-800 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowLeftRight size={12} />
+                    <span>Transferir Saldos</span>
+                  </button>
+                )}
+                {can('treasury', 'CREATE_ACCOUNT') && (
+                  <button
+                    onClick={() => setIsCreateAccountModalOpen(true)}
+                    className="px-3 py-1.5 text-[10px] font-bold bg-blue-900 text-white rounded shadow-sm hover:bg-blue-800 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus size={12} />
+                    <span>Criar Conta</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="divide-y divide-slate-100">
-              {state.accounts.map((acc) => (
-                <div key={acc.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-slate-100 flex items-center justify-center text-slate-700 shrink-0">
-                      {acc.type === 'banco' ? (
-                        <Building2 className="w-5 h-5 text-blue-900" />
-                      ) : (
-                        <Wallet className="w-5 h-5 text-slate-700" />
-                      )}
+              {state.accounts.map((acc) => {
+                const isGeneral = acc.id === resolvedGeneralAccountId;
+                return (
+                  <div key={acc.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-lg bg-slate-100 flex items-center justify-center text-slate-700 shrink-0">
+                        {acc.type === 'banco' ? (
+                          <Building2 className="w-5 h-5 text-blue-900" />
+                        ) : (
+                          <Wallet className="w-5 h-5 text-slate-700" />
+                        )}
+                      </div>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h3 className="text-xs font-bold text-slate-900">{acc.name}</h3>
+                          <span className="px-1.5 py-0.5 text-[10px] font-semibold uppercase rounded bg-slate-100 text-slate-600">
+                            {acc.type === 'banco' ? 'Banco' : acc.type === 'fundo' ? 'Fundo' : 'Caixa'}
+                          </span>
+                          {isGeneral && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                              Conta Geral
+                            </span>
+                          )}
+                        </div>
+                        {acc.accountNumber && (
+                          <p className="text-[11px] font-mono text-slate-500 mt-0.5">{acc.accountNumber}</p>
+                        )}
+                      </div>
                     </div>
-                    <div>
-                      <h3 className="text-xs font-bold text-slate-900">{acc.name}</h3>
-                      {acc.accountNumber && (
-                        <p className="text-[11px] font-mono text-slate-500 mt-0.5">{acc.accountNumber}</p>
+
+                    <div className="text-left sm:text-right flex items-center justify-between sm:justify-end gap-2 sm:gap-3 w-full sm:w-auto flex-wrap">
+                      <div>
+                        <div className="text-sm font-black text-slate-900 tabular-nums">{formatKz(acc.currentBalanceInCents)}</div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">Saldo Atual</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLedgerAccount(acc);
+                          setLedgerKindFilter('todos');
+                          setLedgerSearch('');
+                          setLedgerDateFrom('');
+                          setLedgerDateTo('');
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors border border-blue-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>Ver Extrato</span>
+                      </button>
+                      {can('treasury', 'DELETE_ACCOUNT') && (
+                        <button
+                          onClick={() => setAccountToDelete(acc)}
+                          className="px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 active:bg-rose-200 rounded-md transition-colors border border-rose-200 flex items-center gap-1 shadow-2xs whitespace-nowrap shrink-0"
+                          title="Remover Conta"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remover</span>
+                        </button>
                       )}
                     </div>
                   </div>
+                );
+              })}
+            </div>
+          </div>
 
-                  <div className="text-left sm:text-right flex items-center justify-between sm:justify-end gap-2 sm:gap-3 w-full sm:w-auto flex-wrap">
-                    <div>
-                      <div className="text-sm font-black text-slate-900 tabular-nums">{formatKz(acc.currentBalanceInCents)}</div>
-                      <div className="text-[10px] text-slate-500 mt-0.5">Saldo Atual</div>
+          {/* Painel de Divisão Percentual Automática de Entradas na Conta Geral */}
+          {activeTreasuryAccounts.length > 1 && canConfigureAccountSplits && (
+            <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <PieChart className="w-4 h-4 text-blue-900 shrink-0" />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                      Divisão Percentual de Entradas na Conta Geral
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded ${
+                        splitEnabled
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {splitEnabled ? 'Ativa' : 'Desativada'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Defina como qualquer entrada financeira na Conta Geral será repartida automaticamente entre as contas existentes.
+                  </p>
+                </div>
+                {activeSplitConfig?.updatedAt && (
+                  <span className="text-[11px] text-slate-500">
+                    Atualizado por <strong>{activeSplitConfig.updatedByName || 'Direção/Tesouraria'}</strong> em{' '}
+                    {formatDateTimeAO(activeSplitConfig.updatedAt)}
+                  </span>
+                )}
+              </div>
+
+              {splitConfigError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs">
+                  {splitConfigError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                <label className="flex items-center gap-2.5 p-3 rounded-lg border border-slate-200 bg-slate-50/70 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={splitEnabled}
+                    onChange={(e) => {
+                      setSplitEnabled(e.target.checked);
+                      setSplitConfigError(null);
+                    }}
+                    className="w-4 h-4 text-blue-900 rounded focus:ring-blue-900 cursor-pointer"
+                  />
+                  <div className="text-xs">
+                    <div className="font-bold text-slate-900">
+                      Ativar divisão automática nas entradas da Conta Geral
                     </div>
+                    <div className="text-[11px] text-slate-500">
+                      Quando desativada, 100% do valor entra na conta de destino selecionada.
+                    </div>
+                  </div>
+                </label>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Conta Considerada como Conta Geral
+                  </label>
+                  <select
+                    value={splitGeneralAccountId}
+                    onChange={(e) => {
+                      setSplitGeneralAccountId(e.target.value);
+                      setSplitConfigError(null);
+                    }}
+                    className="w-full p-2.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white focus:ring-1 focus:ring-blue-900"
+                  >
+                    {activeTreasuryAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({acc.type.toUpperCase()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-700">
+                    Percentagens por Conta Financeira
+                  </span>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
-                        setLedgerAccount(acc);
-                        setLedgerKindFilter('todos');
-                        setLedgerSearch('');
-                        setLedgerDateFrom('');
-                        setLedgerDateTo('');
+                        const count = activeTreasuryAccounts.length;
+                        if (count === 0) return;
+                        const basePct = Math.floor((10000 / count)) / 100;
+                        const distributed: Record<string, string> = {};
+                        let running = 0;
+                        activeTreasuryAccounts.forEach((acc, i) => {
+                          if (i === count - 1) {
+                            const lastVal = Math.round((100 - running) * 100) / 100;
+                            distributed[acc.id] = String(lastVal);
+                          } else {
+                            distributed[acc.id] = String(basePct);
+                            running += basePct;
+                          }
+                        });
+                        setSplitPercentageStrs(distributed);
+                        setSplitConfigError(null);
                       }}
-                      className="px-2.5 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors border border-blue-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md cursor-pointer"
                     >
-                      <BookOpen className="w-3.5 h-3.5" />
-                      <span>Ver Extrato</span>
+                      Distribuir Igualmente
                     </button>
-                    {can('treasury', 'DELETE_ACCOUNT') && (
-                      <button
-                        onClick={() => setAccountToDelete(acc)}
-                        className="px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 active:bg-rose-200 rounded-md transition-colors border border-rose-200 flex items-center gap-1 shadow-2xs whitespace-nowrap shrink-0"
-                        title="Remover Conta"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Remover</span>
-                      </button>
-                    )}
+                    <span
+                      className={`px-2.5 py-1 text-[11px] font-black rounded-md tabular-nums ${
+                        Math.abs(splitTotalPercentage - 100) <= 0.05
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-rose-100 text-rose-800'
+                      }`}
+                    >
+                      Soma: {splitTotalPercentage.toFixed(2).replace(/\.00$/, '')}% / 100%
+                    </span>
                   </div>
                 </div>
-              ))}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {activeTreasuryAccounts.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="p-3 rounded-lg border border-slate-200 bg-slate-50/50 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 truncate">{acc.name}</div>
+                        <div className="text-[10px] text-slate-500">
+                          {acc.type.toUpperCase()}
+                          {acc.id === splitGeneralAccountId ? ' · Conta Geral' : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step="0.01"
+                          value={splitPercentageStrs[acc.id] ?? '0'}
+                          onChange={(e) => {
+                            setSplitPercentageStrs((prev) => ({
+                              ...prev,
+                              [acc.id]: e.target.value,
+                            }));
+                            setSplitConfigError(null);
+                          }}
+                          className="w-20 p-1.5 text-right text-xs font-bold border border-slate-300 rounded bg-white tabular-nums focus:ring-1 focus:ring-blue-900"
+                        />
+                        <span className="text-xs font-bold text-slate-600">%</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSplitConfigError(null);
+                    const splits = activeTreasuryAccounts.map((acc) => ({
+                      accountId: acc.id,
+                      percentage: Math.max(
+                        0,
+                        Number(String(splitPercentageStrs[acc.id] || '0').replace(',', '.')) || 0
+                      ),
+                    }));
+                    const res = updateAccountSplitConfig({
+                      enabled: splitEnabled,
+                      generalAccountId: splitGeneralAccountId,
+                      splits,
+                    });
+                    if (res.success) {
+                      showFeedback(
+                        'success',
+                        splitEnabled
+                          ? 'Divisão percentual das entradas na Conta Geral guardada com sucesso.'
+                          : 'Divisão percentual automática desativada com sucesso.'
+                      );
+                    } else {
+                      setSplitConfigError(res.error || 'Erro ao guardar divisão percentual.');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Guardar Configuração de Divisão</span>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
+
+          {/* Histórico de Transferências entre Contas */}
+          {(state.accountTransfers || []).length > 0 && (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="px-4 sm:px-6 py-3.5 border-b border-slate-100 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <ArrowLeftRight className="w-4 h-4 text-emerald-700" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                    Transferências de Saldo entre Contas ({(state.accountTransfers || []).length})
+                  </h3>
+                </div>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {(state.accountTransfers || []).slice(0, 10).map((trf) => (
+                  <div
+                    key={trf.id}
+                    className="px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs hover:bg-slate-50/70"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-[10px] font-bold px-2 py-0.5 bg-slate-100 text-slate-700 rounded">
+                          {trf.id}
+                        </span>
+                        <span className="font-bold text-slate-900">
+                          {trf.fromAccountName} → {trf.toAccountName}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Motivo: {trf.reason} · Por <strong>{trf.transferredByName}</strong> em{' '}
+                        {formatDateTimeAO(trf.transferredAt)}
+                      </div>
+                    </div>
+                    <div className="font-mono font-black text-blue-950 text-sm tabular-nums shrink-0">
+                      {formatKz(trf.amountInCents)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {isTreasurer && (
             <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs space-y-3">
@@ -2097,29 +2457,60 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                 </button>
                               )}
 
-                              {isPending && canAnalyzeProofs && (
-                                <>
-                                  <button
-                                    onClick={() => {
-                                      const res = verifyPaymentProof(p.id, true);
-                                      if (!res.success) {
-                                        showFeedback('error', res.error || 'Erro ao aprovar comprovativo.');
-                                      } else if (res.enrollmentApprovedName) {
-                                        showFeedback(
-                                          'success',
-                                          `Comprovativo validado, recibo emitido e inscrição de "${res.enrollmentApprovedName}" concluída em Membros Registados!`
+                              {isPending && canAnalyzeProofs && (() => {
+                                const selectedProofAccountId =
+                                  proofTargetAccountById[p.id] ||
+                                  (p.accountId && state.accounts.some((a) => a.id === p.accountId && a.active)
+                                    ? p.accountId
+                                    : activeTreasuryAccounts[0]?.id || p.accountId || '');
+
+                                return (
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {activeTreasuryAccounts.length > 0 && (
+                                      <select
+                                        value={selectedProofAccountId}
+                                        onChange={(e) =>
+                                          setProofTargetAccountById((prev) => ({
+                                            ...prev,
+                                            [p.id]: e.target.value,
+                                          }))
+                                        }
+                                        aria-label={`Conta de destino para comprovativo ${p.id}`}
+                                        className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-800 focus:ring-1 focus:ring-blue-900"
+                                      >
+                                        {activeTreasuryAccounts.map((acc) => (
+                                          <option key={acc.id} value={acc.id}>
+                                            Destino: {acc.name} ({acc.type.toUpperCase()})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    )}
+                                    <button
+                                      onClick={() => {
+                                        const res = verifyPaymentProof(
+                                          p.id,
+                                          true,
+                                          undefined,
+                                          selectedProofAccountId || undefined
                                         );
-                                      } else if (res.reconfirmationApprovedName) {
-                                        showFeedback(
-                                          'success',
-                                          `Taxa de reconfirmação de "${res.reconfirmationApprovedName}" confirmada, recibo emitido e acesso às credenciais liberado!`
-                                        );
-                                      } else {
-                                        showFeedback('success', 'Comprovativo aprovado e recibo emitido com sucesso.');
-                                      }
-                                    }}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
-                                  >
+                                        if (!res.success) {
+                                          showFeedback('error', res.error || 'Erro ao aprovar comprovativo.');
+                                        } else if (res.enrollmentApprovedName) {
+                                          showFeedback(
+                                            'success',
+                                            `Comprovativo validado, recibo emitido e inscrição de "${res.enrollmentApprovedName}" concluída em Membros Registados!`
+                                          );
+                                        } else if (res.reconfirmationApprovedName) {
+                                          showFeedback(
+                                            'success',
+                                            `Taxa de reconfirmação de "${res.reconfirmationApprovedName}" confirmada, recibo emitido e acesso às credenciais liberado!`
+                                          );
+                                        } else {
+                                          showFeedback('success', 'Comprovativo aprovado e recibo emitido com sucesso.');
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+                                    >
                                       <CheckCircle2 className="w-3.5 h-3.5" />
                                       <span>
                                         {p.paymentMethod === 'numerario'
@@ -2127,19 +2518,20 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                           : 'Aprovar e Gerar Recibo'}
                                       </span>
                                     </button>
-                                  <button
-                                    onClick={() => {
-                                      setSelectedProofToReject(p);
-                                      setProofRejectReason('');
-                                      setProofRejectError(null);
-                                    }}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer"
-                                  >
-                                    <XCircle className="w-3.5 h-3.5" />
-                                    <span>Rejeitar</span>
-                                  </button>
-                                </>
-                              )}
+                                    <button
+                                      onClick={() => {
+                                        setSelectedProofToReject(p);
+                                        setProofRejectReason('');
+                                        setProofRejectError(null);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer"
+                                    >
+                                      <XCircle className="w-3.5 h-3.5" />
+                                      <span>Rejeitar</span>
+                                    </button>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           </div>
                         );
@@ -2179,6 +2571,17 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                       <span>Solicitado por: <strong>{exp.requestedByName}</strong></span>
                       <span>·</span>
                       <span>Data: {formatDateAO(exp.createdAt)}</span>
+                      {exp.accountId && (
+                        <>
+                          <span>·</span>
+                          <span>
+                            Conta de Saída:{' '}
+                            <strong className="text-slate-800">
+                              {state.accounts.find((a) => a.id === exp.accountId)?.name || exp.accountId}
+                            </strong>
+                          </span>
+                        </>
+                      )}
                       {exp.approvedByName && (
                         <>
                           <span>·</span>
@@ -2267,9 +2670,14 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                       {exp.status === 'aprovado' && canPayExpense && (
                         <button
                           onClick={() => {
-                            const preferredAccount = state.accounts.find(a => a.active && a.currentBalanceInCents >= exp.amountInCents) 
-                              || state.accounts.find(a => a.active) 
-                              || state.accounts[0];
+                            const stipulated = exp.accountId
+                              ? state.accounts.find((a) => a.id === exp.accountId && a.active)
+                              : undefined;
+                            const preferredAccount =
+                              stipulated ||
+                              state.accounts.find((a) => a.active && a.currentBalanceInCents >= exp.amountInCents) ||
+                              state.accounts.find((a) => a.active) ||
+                              state.accounts[0];
                             setPaymentModalData({
                               expenseId: exp.id,
                               accountId: preferredAccount?.id || '',
@@ -3208,10 +3616,11 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
             >
               {state.accounts.filter(a => a.active).map((acc) => (
                 <option key={acc.id} value={acc.id}>
-                  {acc.name} ({formatKz(acc.currentBalanceInCents)})
+                  {acc.name} ({acc.type.toUpperCase()}) · {formatKz(acc.currentBalanceInCents)}
                 </option>
               ))}
             </select>
+            {renderSplitNoticeForAccount(receiptForm.accountId)}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -3332,6 +3741,23 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 <option value="Outro">Outro</option>
               </select>
             </div>
+          </div>
+
+          <div>
+            <label className="block text-slate-700 font-semibold mb-1">
+              Conta Financeira Estipulada para Saída / Débito
+            </label>
+            <select
+              value={expenseForm.accountId}
+              onChange={(e) => setExpenseForm({ ...expenseForm, accountId: e.target.value })}
+              className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900 bg-white"
+            >
+              {state.accounts.filter((a) => a.active).map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.name} ({acc.type.toUpperCase()}) — Saldo: {formatKz(acc.currentBalanceInCents)}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -3689,8 +4115,8 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
       <ProofDocumentViewerModal
         proof={selectedProofToView}
         onClose={() => setSelectedProofToView(null)}
-        onApprove={(proofId) => {
-          const res = verifyPaymentProof(proofId, true);
+        onApprove={(proofId, targetAccountId) => {
+          const res = verifyPaymentProof(proofId, true, undefined, targetAccountId);
           if (!res.success) {
             showFeedback('error', res.error || 'Erro ao aprovar comprovativo.');
           } else {
@@ -3870,7 +4296,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 >
                   {state.accounts.filter(a => a.active).map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.name} — Saldo: {formatKz(acc.currentBalanceInCents)}
+                      {acc.name} ({acc.type.toUpperCase()}) — Saldo: {formatKz(acc.currentBalanceInCents)}
                     </option>
                   ))}
                 </select>
@@ -4538,10 +4964,11 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                   .filter((a) => a.active)
                   .map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.name} — Saldo: {formatKz(acc.currentBalanceInCents)}
+                      {acc.name} ({acc.type.toUpperCase()}) — Saldo: {formatKz(acc.currentBalanceInCents)}
                     </option>
                   ))}
               </select>
+              {renderSplitNoticeForAccount(regularizeForm.accountId)}
             </div>
 
             <div>
@@ -5197,6 +5624,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
           accounts: state.accounts,
           receipts: state.receipts,
           expenses: state.expenses,
+          accountTransfers: state.accountTransfers,
         });
         const cleanQ = ledgerSearch.trim().toLowerCase();
         const filteredEntries = ledger.entries.filter((entry) => {
@@ -5508,10 +5936,11 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                   >
                     {state.accounts.filter((a) => a.active).map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.name} ({formatKz(acc.currentBalanceInCents)})
+                        {acc.name} ({acc.type.toUpperCase()}) · {formatKz(acc.currentBalanceInCents)}
                       </option>
                     ))}
                   </select>
+                  {renderSplitNoticeForAccount(batchAccountId)}
                 </div>
               </div>
 
@@ -5735,6 +6164,166 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 </div>
               </div>
             </div>
+          </Modal>
+        );
+      })()}
+
+      {/* MODAL: Transferência de Saldos entre Contas */}
+      {isTransferModalOpen && (() => {
+        const fromAcc = activeTreasuryAccounts.find((a) => a.id === transferForm.fromAccountId);
+        const amountCents = parseKzToCents(transferForm.amountStr);
+        const insufficient = fromAcc && amountCents > 0 && fromAcc.currentBalanceInCents < amountCents;
+
+        return (
+          <Modal
+            isOpen={isTransferModalOpen}
+            onClose={() => {
+              setIsTransferModalOpen(false);
+              setTransferError(null);
+            }}
+            title="Transferir Saldos entre Contas"
+            description="Movimentação interna entre contas financeiras institucionais sem alterar a receita líquida do clube."
+            maxWidth="md"
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setTransferError(null);
+                const cents = parseKzToCents(transferForm.amountStr);
+                if (cents <= 0) {
+                  setTransferError('O valor a transferir deve ser superior a zero.');
+                  return;
+                }
+                const res = transferTreasuryFunds({
+                  fromAccountId: transferForm.fromAccountId,
+                  toAccountId: transferForm.toAccountId,
+                  amountInCents: cents,
+                  reason: transferForm.reason,
+                });
+                if (res.success) {
+                  setIsTransferModalOpen(false);
+                  setTransferError(null);
+                  showFeedback(
+                    'success',
+                    `Transferência ${res.transfer?.id || ''} de ${formatKz(cents)} concluída com sucesso.`
+                  );
+                } else {
+                  setTransferError(res.error || 'Erro ao transferir saldos entre contas.');
+                }
+              }}
+              className="space-y-4 text-xs"
+            >
+              {transferError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs">
+                  {transferError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">Conta de Origem (Debitar)</label>
+                <select
+                  value={transferForm.fromAccountId}
+                  onChange={(e) => {
+                    const nextFrom = e.target.value;
+                    setTransferForm((prev) => ({
+                      ...prev,
+                      fromAccountId: nextFrom,
+                      toAccountId:
+                        prev.toAccountId === nextFrom
+                          ? activeTreasuryAccounts.find((a) => a.id !== nextFrom)?.id || ''
+                          : prev.toAccountId,
+                    }));
+                    setTransferError(null);
+                  }}
+                  className="w-full p-2.5 border border-slate-200 rounded-lg bg-white font-medium focus:ring-1 focus:ring-blue-900"
+                  required
+                >
+                  {activeTreasuryAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.type.toUpperCase()}) — Saldo: {formatKz(acc.currentBalanceInCents)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">Conta de Destino (Creditar)</label>
+                <select
+                  value={transferForm.toAccountId}
+                  onChange={(e) => {
+                    setTransferForm((prev) => ({ ...prev, toAccountId: e.target.value }));
+                    setTransferError(null);
+                  }}
+                  className="w-full p-2.5 border border-slate-200 rounded-lg bg-white font-medium focus:ring-1 focus:ring-blue-900"
+                  required
+                >
+                  {activeTreasuryAccounts
+                    .filter((a) => a.id !== transferForm.fromAccountId)
+                    .map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({acc.type.toUpperCase()}) — Saldo: {formatKz(acc.currentBalanceInCents)}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">Valor a Transferir (Kz)</label>
+                <input
+                  type="text"
+                  placeholder="Ex: 15000"
+                  value={transferForm.amountStr}
+                  onChange={(e) => {
+                    setTransferForm((prev) => ({ ...prev, amountStr: e.target.value }));
+                    setTransferError(null);
+                  }}
+                  className="w-full p-2.5 border border-slate-200 rounded-lg font-bold tabular-nums focus:ring-1 focus:ring-blue-900"
+                  required
+                />
+                {insufficient && fromAcc && (
+                  <p className="mt-1 text-[11px] text-rose-700 font-semibold">
+                    Saldo insuficiente na conta {fromAcc.name} (disponível: {formatKz(fromAcc.currentBalanceInCents)}).
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Motivo / Finalidade da Transferência <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="Ex: Depósito bancário de valores recolhidos em numerário no domingo..."
+                  value={transferForm.reason}
+                  onChange={(e) => {
+                    setTransferForm((prev) => ({ ...prev, reason: e.target.value }));
+                    setTransferError(null);
+                  }}
+                  className="w-full p-2.5 border border-slate-200 rounded-lg focus:ring-1 focus:ring-blue-900"
+                  required
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsTransferModalOpen(false);
+                    setTransferError(null);
+                  }}
+                  className="px-3.5 py-2 text-slate-600 hover:text-slate-900 font-semibold rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={Boolean(insufficient) || amountCents <= 0 || !transferForm.fromAccountId || !transferForm.toAccountId}
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-bold rounded-lg shadow-xs cursor-pointer"
+                >
+                  Confirmar Transferência
+                </button>
+              </div>
+            </form>
           </Modal>
         );
       })()}

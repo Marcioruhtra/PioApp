@@ -40,7 +40,9 @@ export type PermissionAction =
   | 'APPROVE_MEMBER_ACCOUNT'
   | 'DELETE_MEMBER_UPLOADS'
   | 'EXPORT_ENROLLMENT_RECONF_LISTS'
-  | 'VIEW_ACTIVITY_FINANCIALS';
+  | 'VIEW_ACTIVITY_FINANCIALS'
+  | 'TRANSFER_FUNDS'
+  | 'CONFIGURE_ACCOUNT_SPLITS';
 
 export type ModuleName =
   | 'dashboard'
@@ -212,6 +214,12 @@ export type PaymentMethod =
 
 export type PaymentStatus = 'pendente' | 'confirmado' | 'anulado';
 
+export interface ReceiptSplitAllocation {
+  accountId: string;
+  accountName: string;
+  amountInCents: number;
+}
+
 export interface PaymentReceipt {
   id: string;
   receiptNumber: string; // ex: REC-2026-0001
@@ -236,6 +244,7 @@ export interface PaymentReceipt {
   activityId?: string;
   accountId?: string;
   accountName?: string;
+  splitAllocations?: ReceiptSplitAllocation[];
 }
 
 export interface TreasuryAccount {
@@ -246,6 +255,34 @@ export interface TreasuryAccount {
   initialBalanceInCents: number;
   currentBalanceInCents: number;
   active: boolean;
+}
+
+export interface TreasuryAccountTransfer {
+  id: string;
+  fromAccountId: string;
+  fromAccountName: string;
+  toAccountId: string;
+  toAccountName: string;
+  amountInCents: number;
+  reason: string;
+  transferredByUserId: string;
+  transferredByName: string;
+  transferredByRole: RoleType;
+  transferredAt: string;
+}
+
+export interface AccountSplitAllocationConfig {
+  accountId: string;
+  percentage: number;
+}
+
+export interface AccountSplitConfig {
+  enabled: boolean;
+  generalAccountId?: string;
+  splits: AccountSplitAllocationConfig[];
+  updatedAt?: string;
+  updatedByUserId?: string;
+  updatedByName?: string;
 }
 
 export type ExpenseStatus = 
@@ -771,6 +808,7 @@ export interface ClubSettings {
   quotaConfig?: QuotaConfig;
   enrollmentConfig?: EnrollmentScheduleConfig;
   viceTreasurerConfig?: ViceTreasurerDelegationConfig;
+  accountSplitConfig?: AccountSplitConfig;
 }
 
 export type ChaplaincyCategory = 'pedido_oracao' | 'aconselhamento' | 'visita_apoio' | 'outro';

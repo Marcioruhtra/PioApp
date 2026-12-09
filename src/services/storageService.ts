@@ -41,6 +41,7 @@ import {
   TeamNote,
   TeamAward,
   ViceSecretaryAuthorizationRequest,
+  TreasuryAccountTransfer,
 } from '../types';
 import {
   INITIAL_ACCOUNTS,
@@ -110,6 +111,7 @@ export interface ClubDatabaseState {
   teamTasks?: TeamTask[];
   teamNotes?: TeamNote[];
   teamAwards?: TeamAward[];
+  accountTransfers?: TreasuryAccountTransfer[];
   settings: ClubSettings;
   currentUser: UserAccount;
   updatedAt?: string;
@@ -167,6 +169,7 @@ export function createCleanCloudShellState(): ClubDatabaseState {
     teamTasks: [],
     teamNotes: [],
     teamAwards: [],
+    accountTransfers: [],
     settings: {
       ...INITIAL_SETTINGS,
       departments: [],
@@ -232,6 +235,7 @@ export function loadInitialState(): ClubDatabaseState {
     teamTasks: [],
     teamNotes: [],
     teamAwards: [],
+    accountTransfers: [],
   };
 }
 
@@ -277,6 +281,7 @@ export function resetToDemoData(): ClubDatabaseState {
     teamTasks: [],
     teamNotes: [],
     teamAwards: [],
+    accountTransfers: [],
     updatedAt: getNowISOString(),
   };
 }
@@ -371,6 +376,7 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
     teamTasks: [],
     teamNotes: [],
     teamAwards: [],
+    accountTransfers: [],
     updatedAt: now,
   };
 
@@ -472,6 +478,7 @@ export function cleanSystemStorageSpace(
     activities: [],
     receipts: [],
     expenses: [],
+    accountTransfers: [],
     monthlyClosings: [],
     auditLogs: [],
     deletionRequests: [],

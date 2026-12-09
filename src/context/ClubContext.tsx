@@ -54,6 +54,8 @@ import {
   TeamAward,
   ViceSecretaryAuthorizationRequest,
   ViceTreasurerDelegationConfig,
+  TreasuryAccountTransfer,
+  AccountSplitConfig,
 } from '../types';
 import { offloadLargeBlobsFromCloudState } from '../services/cloudBlobService';
 import {
@@ -76,6 +78,8 @@ import {
   ROLE_LABELS,
   canGrantAssociateDirectorModule,
   canGrantWaiveQuotaDebt,
+  canGrantTransferFunds,
+  canGrantConfigureAccountSplits,
   canGrantApproveEnrollment,
   hasApproveEnrollmentPermission,
   canGrantManageEnrollmentPeriod,
@@ -224,6 +228,9 @@ import {
   isFixedQuotaRubric,
   resolveQuotaConfig,
   reverseReceiptFromTreasuryAccounts,
+  resolveGeneralAccountId,
+  resolveInflowAccountCredits,
+  applyCreditsToTreasuryAccounts,
   calculateMonthlyFiscalSummary,
   calculateMonthlyReconciliationPreview,
   isFiscalPeriodLocked,
@@ -692,7 +699,8 @@ interface ClubContextValue {
   verifyPaymentProof: (
     proofId: string,
     approve: boolean,
-    rejectionReason?: string
+    rejectionReason?: string,
+    targetAccountId?: string
   ) => {
     success: boolean;
     enrollmentApprovedName?: string;
@@ -813,6 +821,17 @@ interface ClubContextValue {
   ) => { success: boolean; updatedCount?: number; skippedCount?: number; error?: string };
   createTreasuryAccount: (data: Omit<TreasuryAccount, 'id' | 'currentBalanceInCents' | 'active'>) => { success: boolean; id?: string; error?: string };
   deleteTreasuryAccount: (id: string) => { success: boolean; error?: string };
+  transferTreasuryFunds: (data: {
+    fromAccountId: string;
+    toAccountId: string;
+    amountInCents: number;
+    reason: string;
+  }) => { success: boolean; transfer?: TreasuryAccountTransfer; error?: string };
+  updateAccountSplitConfig: (config: AccountSplitConfig) => {
+    success: boolean;
+    config?: AccountSplitConfig;
+    error?: string;
+  };
   deleteFeeDefinition: (id: string) => { success: boolean; error?: string };
   updateUserRole: (userId: string, newRole: RoleType) => { success: boolean; error?: string };
   updateUserAccount: (userId: string, data: Partial<UserAccount> & { manualNumber?: string }, newPassword?: string) => { success: boolean; error?: string };
@@ -1156,6 +1175,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       teamAwards: Array.isArray(remoteData.teamAwards) ? remoteData.teamAwards : [],
       viceSecretaryAuthorizations: Array.isArray(remoteData.viceSecretaryAuthorizations)
         ? remoteData.viceSecretaryAuthorizations
+        : [],
+      accountTransfers: Array.isArray(remoteData.accountTransfers)
+        ? remoteData.accountTransfers
         : [],
       settings: postFinalizedSettings,
       currentUser: nextCurrentUser,
@@ -2045,6 +2067,20 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {
         success: false,
         error: 'Apenas o Administrador Técnico pode conceder ou revogar a permissão de zerar dívidas de quotas na grelha de permissões.',
+      };
+    }
+
+    if (module === 'treasury' && action === 'TRANSFER_FUNDS' && !canGrantTransferFunds(currentUser.role)) {
+      return {
+        success: false,
+        error: 'Apenas o Administrador Técnico pode conceder ou revogar a permissão de transferir saldos entre contas na grelha de permissões.',
+      };
+    }
+
+    if (module === 'treasury' && action === 'CONFIGURE_ACCOUNT_SPLITS' && !canGrantConfigureAccountSplits(currentUser.role)) {
+      return {
+        success: false,
+        error: 'Apenas o Administrador Técnico pode conceder ou revogar a permissão de configurar divisão percentual entre contas na grelha de permissões.',
       };
     }
 
@@ -6813,6 +6849,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
+    const splitResolution = resolveInflowAccountCredits({
+      amountInCents: data.amountPaidInCents,
+      targetAccountId: targetAccount.id,
+      accounts: liveState.accounts,
+      splitConfig: liveState.settings.accountSplitConfig,
+    });
+
     const newReceipt: PaymentReceipt = {
       id: receiptNumber,
       receiptNumber,
@@ -6831,9 +6874,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       status: 'confirmado',
       notes: data.notes,
       activityId: data.activityId,
-      accountId: targetAccount.id,
-      accountName: targetAccount.name,
+      accountId: splitResolution.primaryAccountId,
+      accountName: splitResolution.primaryAccountName,
+      ...(splitResolution.isSplitApplied ? { splitAllocations: splitResolution.allocations } : {}),
     };
+
+    const splitSummaryText = splitResolution.isSplitApplied
+      ? splitResolution.allocations.map((a) => `${a.accountName}: ${formatKz(a.amountInCents)}`).join(' · ')
+      : targetAccount.name;
 
     const auditEntry = createAuditLog(
       currentUser.id,
@@ -6841,23 +6889,27 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUser.role,
       'treasury',
       'EMISSAO_RECIBO',
-      `Recibo ${receiptNumber} emitido para ${memberName} no valor de ${data.amountPaidInCents / 100} Kz (Conta: ${targetAccount.name})`,
+      `Recibo ${receiptNumber} emitido para ${memberName} no valor de ${data.amountPaidInCents / 100} Kz (Conta: ${splitSummaryText})`,
       newReceipt.id,
       memberName
     );
 
     commitState(
-      (prev) => ({
-        ...prev,
-        updatedAt: now,
-        receipts: [newReceipt, ...prev.receipts],
-        accounts: prev.accounts.map((acc) =>
-          acc.id === targetAccountId
-            ? { ...acc, currentBalanceInCents: acc.currentBalanceInCents + data.amountPaidInCents }
-            : acc
-        ),
-        auditLogs: [auditEntry, ...prev.auditLogs],
-      }),
+      (prev) => {
+        const liveSplit = resolveInflowAccountCredits({
+          amountInCents: data.amountPaidInCents,
+          targetAccountId: targetAccount.id,
+          accounts: prev.accounts,
+          splitConfig: prev.settings.accountSplitConfig,
+        });
+        return {
+          ...prev,
+          updatedAt: now,
+          receipts: [newReceipt, ...prev.receipts],
+          accounts: applyCreditsToTreasuryAccounts(prev.accounts, liveSplit.allocations),
+          auditLogs: [auditEntry, ...prev.auditLogs],
+        };
+      },
       { saveLocal: true, pushCloud: true }
     );
 
@@ -7123,6 +7175,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const existingRecNumbers = liveState.receipts.map((r) => r.receiptNumber);
     const receiptNumber = generateNextDocumentNumber('REC', currentYear, existingRecNumbers);
 
+    const splitResolution = resolveInflowAccountCredits({
+      amountInCents: paidCents,
+      targetAccountId: targetAccount.id,
+      accounts: liveState.accounts,
+      splitConfig: liveState.settings.accountSplitConfig,
+    });
+
     const newReceipt: PaymentReceipt = {
       id: receiptNumber,
       receiptNumber,
@@ -7142,17 +7201,20 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       paidAt: now,
       status: 'confirmado',
       notes: data.notes?.trim() || `Regularização de quota registada por ${currentUser.name}.`,
-      accountId: targetAccount.id,
-      accountName: targetAccount.name,
+      accountId: splitResolution.primaryAccountId,
+      accountName: splitResolution.primaryAccountName,
+      ...(splitResolution.isSplitApplied ? { splitAllocations: splitResolution.allocations } : {}),
     };
 
     commitState(
       (prev) => {
-        const updatedAccounts = prev.accounts.map((acc) =>
-          acc.id === targetAccount.id
-            ? { ...acc, currentBalanceInCents: acc.currentBalanceInCents + paidCents }
-            : acc
-        );
+        const liveSplit = resolveInflowAccountCredits({
+          amountInCents: paidCents,
+          targetAccountId: targetAccount.id,
+          accounts: prev.accounts,
+          splitConfig: prev.settings.accountSplitConfig,
+        });
+        const updatedAccounts = applyCreditsToTreasuryAccounts(prev.accounts, liveSplit.allocations);
         const nextFees = createdFeeToAdd ? [createdFeeToAdd, ...prev.fees] : prev.fees;
 
         return {
@@ -7184,10 +7246,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     }
 
+    const splitSummaryText = splitResolution.isSplitApplied
+      ? splitResolution.allocations.map((a) => `${a.accountName}: ${formatKz(a.amountInCents)}`).join(' · ')
+      : targetAccount.name;
+
     logAction(
       'treasury',
       'REGULARIZACAO_QUOTA',
-      `Quota regularizada para ${member.fullName} (${formatKz(paidCents)}) · Recibo ${receiptNumber} (Conta: ${targetAccount.name})`,
+      `Quota regularizada para ${member.fullName} (${formatKz(paidCents)}) · Recibo ${receiptNumber} (Conta: ${splitSummaryText})`,
       newReceipt.id,
       member.fullName
     );
@@ -7313,6 +7379,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const receiptNumber = generateNextDocumentNumber('REC', currentYear, accumulatedNumbers);
       accumulatedNumbers.push(receiptNumber);
 
+      const receiptSplit = resolveInflowAccountCredits({
+        amountInCents: paidCents,
+        targetAccountId: targetAccount.id,
+        accounts: curState.accounts,
+        splitConfig: curState.settings.accountSplitConfig,
+      });
+
       const newReceipt: PaymentReceipt = {
         id: receiptNumber,
         receiptNumber,
@@ -7332,8 +7405,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         paidAt: now,
         status: 'confirmado',
         notes: data.notes?.trim() || `Regularização em lote registada por ${currentUser.name}.`,
-        accountId: targetAccount.id,
-        accountName: targetAccount.name,
+        accountId: receiptSplit.primaryAccountId,
+        accountName: receiptSplit.primaryAccountName,
+        ...(receiptSplit.isSplitApplied ? { splitAllocations: receiptSplit.allocations } : {}),
       };
 
       generatedReceipts.push(newReceipt);
@@ -7348,17 +7422,23 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     commitState(
-      (prev) => ({
-        ...prev,
-        updatedAt: now,
-        fees: createdFeeToAdd ? [createdFeeToAdd, ...prev.fees] : prev.fees,
-        receipts: [...generatedReceipts, ...prev.receipts],
-        accounts: prev.accounts.map((acc) =>
-          acc.id === targetAccount.id
-            ? { ...acc, currentBalanceInCents: acc.currentBalanceInCents + totalAmountInCents }
-            : acc
-        ),
-      }),
+      (prev) => {
+        const allAllocations = generatedReceipts.flatMap((rec) =>
+          resolveInflowAccountCredits({
+            amountInCents: rec.amountPaidInCents,
+            targetAccountId: targetAccount.id,
+            accounts: prev.accounts,
+            splitConfig: prev.settings.accountSplitConfig,
+          }).allocations
+        );
+        return {
+          ...prev,
+          updatedAt: now,
+          fees: createdFeeToAdd ? [createdFeeToAdd, ...prev.fees] : prev.fees,
+          receipts: [...generatedReceipts, ...prev.receipts],
+          accounts: applyCreditsToTreasuryAccounts(prev.accounts, allAllocations),
+        };
+      },
       { saveLocal: true, pushCloud: true }
     );
 
@@ -8005,6 +8085,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       expenses: state.expenses,
       accounts: state.accounts,
       paymentProofs: state.paymentProofs,
+      accountTransfers: state.accountTransfers,
       year,
       month,
       verifiedBalancesByAccountId: options?.verifiedBalancesByAccountId,
@@ -11646,7 +11727,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const verifyPaymentProof = (
     proofId: string,
     approve: boolean,
-    rejectionReason?: string
+    rejectionReason?: string,
+    targetAccountIdOverride?: string
   ): {
     success: boolean;
     enrollmentApprovedName?: string;
@@ -11788,11 +11870,22 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const existingRecNumbers = liveState.receipts.map((r) => r.receiptNumber);
       const receiptNumber = generateNextDocumentNumber('REC', currentYear, existingRecNumbers);
 
-      const targetAccount =
+      const stipulatedAccount =
+        (targetAccountIdOverride
+          ? liveState.accounts.find((a) => a.id === targetAccountIdOverride && a.active) ||
+            liveState.accounts.find((a) => a.id === targetAccountIdOverride)
+          : undefined) ||
         liveState.accounts.find((a) => a.id === proof.accountId) ||
         liveState.accounts.find((a) => a.active) ||
         liveState.accounts[0];
-      const targetAccountId = targetAccount?.id || proof.accountId || '';
+      const stipulatedAccountId = stipulatedAccount?.id || proof.accountId || '';
+
+      const proofSplit = resolveInflowAccountCredits({
+        amountInCents: proof.amountInCents,
+        targetAccountId: stipulatedAccountId,
+        accounts: liveState.accounts,
+        splitConfig: liveState.settings.accountSplitConfig,
+      });
 
       const isCashProof = proof.paymentMethod === 'numerario';
       const newReceipt: PaymentReceipt = {
@@ -11812,10 +11905,11 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         paidAt: now,
         status: 'confirmado',
         notes: isCashProof
-          ? `Recebimento em numerário confirmado presencialmente por ${currentUser.name} (Conta: ${targetAccount?.name || proof.accountName || 'Geral'})`
-          : `Comprovativo validado por ${currentUser.name} (Conta: ${targetAccount?.name || proof.accountName || 'Geral'})`,
-        accountId: targetAccount?.id || targetAccountId,
-        accountName: targetAccount?.name || proof.accountName,
+          ? `Recebimento em numerário confirmado presencialmente por ${currentUser.name} (Conta: ${proofSplit.primaryAccountName || proof.accountName || 'Geral'})`
+          : `Comprovativo validado por ${currentUser.name} (Conta: ${proofSplit.primaryAccountName || proof.accountName || 'Geral'})`,
+        accountId: proofSplit.primaryAccountId || stipulatedAccountId,
+        accountName: proofSplit.primaryAccountName || stipulatedAccount?.name || proof.accountName,
+        ...(proofSplit.isSplitApplied ? { splitAllocations: proofSplit.allocations } : {}),
       };
 
       commitState(
@@ -11828,18 +11922,20 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 isVerifiedByTreasurer: true,
                 verifiedByTreasurerId: currentUser.id,
                 verifiedAt: now,
+                accountId: stipulatedAccount?.id || p.accountId,
+                accountName: stipulatedAccount?.name || p.accountName,
               };
             }
             return p;
           });
 
-          const resolvedId = targetAccount?.id || targetAccountId;
-          const updatedAccounts = prev.accounts.map((a) => {
-            if (a.id === resolvedId) {
-              return { ...a, currentBalanceInCents: a.currentBalanceInCents + proof.amountInCents };
-            }
-            return a;
+          const liveProofSplit = resolveInflowAccountCredits({
+            amountInCents: proof.amountInCents,
+            targetAccountId: stipulatedAccount?.id || stipulatedAccountId,
+            accounts: prev.accounts,
+            splitConfig: prev.settings.accountSplitConfig,
           });
+          const updatedAccounts = applyCreditsToTreasuryAccounts(prev.accounts, liveProofSplit.allocations);
 
           let nextMembers = prev.members;
           let nextUsers = prev.users;
@@ -11976,7 +12072,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       logAction(
         'treasury',
         'VALIDACAO_COMPROVATIVO',
-        `${isCashProof ? 'Recebimento em numerário confirmado' : 'Comprovativo aprovado'}, recibo ${receiptNumber} gerado e creditado na conta ${proof.accountName || 'Geral'}${
+        `${isCashProof ? 'Recebimento em numerário confirmado' : 'Comprovativo aprovado'}, recibo ${receiptNumber} gerado e creditado na conta ${proofSplit.primaryAccountName || proof.accountName || 'Geral'}${
           finalizedMemberFromEnrollment
             ? ` · Inscrição ${matchingEnrollment?.protocolNumber} concluída para ${finalizedMemberFromEnrollment.fullName}`
             : matchingReconfMember
@@ -13366,6 +13462,219 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       { saveLocal: true, pushCloud: true }
     );
     return { success: true };
+  };
+
+  const transferTreasuryFunds = (data: {
+    fromAccountId: string;
+    toAccountId: string;
+    amountInCents: number;
+    reason: string;
+  }) => {
+    if (currentUser.role === 'vice_tesoureiro' || (!can('treasury', 'TRANSFER_FUNDS') && currentUser.role !== 'admin_tecnico')) {
+      return {
+        success: false,
+        error: 'Não possui permissão na Grelha de Permissões do Administrador para transferir saldos entre contas.',
+      };
+    }
+
+    const cleanReason = (data.reason || '').trim();
+    if (cleanReason.length < 3) {
+      return {
+        success: false,
+        error: 'Indique um motivo ou descrição (mínimo 3 caracteres) para a transferência entre contas.',
+      };
+    }
+
+    if (!data.fromAccountId || !data.toAccountId || data.fromAccountId === data.toAccountId) {
+      return {
+        success: false,
+        error: 'Selecione contas de origem e destino diferentes.',
+      };
+    }
+
+    const amount = Math.round(Number(data.amountInCents));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return {
+        success: false,
+        error: 'O montante da transferência deve ser superior a zero.',
+      };
+    }
+
+    const liveState = stateRef.current;
+    const fromAccount = liveState.accounts.find((a) => a.id === data.fromAccountId && a.active);
+    const toAccount = liveState.accounts.find((a) => a.id === data.toAccountId && a.active);
+    if (!fromAccount || !toAccount) {
+      return {
+        success: false,
+        error: 'Uma das contas selecionadas não existe ou encontra-se inativa.',
+      };
+    }
+
+    if (fromAccount.currentBalanceInCents < amount) {
+      return {
+        success: false,
+        error: `Saldo insuficiente na conta ${fromAccount.name}. Saldo disponível: ${formatKz(fromAccount.currentBalanceInCents)}.`,
+      };
+    }
+
+    const now = getNowISOString();
+    const lockCheck = isDateInLockedFiscalPeriod(liveState.monthlyClosings, now);
+    if (lockCheck.locked) {
+      return {
+        success: false,
+        error: `O mês fiscal ${lockCheck.month}/${lockCheck.year} encontra-se encerrado. Solicite a reabertura antes de movimentar saldos.`,
+      };
+    }
+
+    const existingTransfers = liveState.accountTransfers || [];
+    const currentYear = liveState.settings.currentYear || getAngolaCurrentYear();
+    const transferId = generateNextDocumentNumber(
+      'TRF',
+      currentYear,
+      existingTransfers.map((t) => t.id)
+    );
+
+    const newTransfer: TreasuryAccountTransfer = {
+      id: transferId,
+      fromAccountId: fromAccount.id,
+      fromAccountName: fromAccount.name,
+      toAccountId: toAccount.id,
+      toAccountName: toAccount.name,
+      amountInCents: amount,
+      reason: cleanReason,
+      transferredByUserId: currentUser.id,
+      transferredByName: currentUser.name,
+      transferredByRole: currentUser.role,
+      transferredAt: now,
+    };
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'treasury',
+      'TRANSFERENCIA_CONTAS',
+      `Transferência ${transferId} de ${formatKz(amount)}: ${fromAccount.name} → ${toAccount.name}. Motivo: ${cleanReason}`,
+      transferId,
+      `${fromAccount.name} → ${toAccount.name}`,
+      cleanReason
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        accounts: prev.accounts.map((acc) => {
+          if (acc.id === fromAccount.id) {
+            return { ...acc, currentBalanceInCents: acc.currentBalanceInCents - amount };
+          }
+          if (acc.id === toAccount.id) {
+            return { ...acc, currentBalanceInCents: acc.currentBalanceInCents + amount };
+          }
+          return acc;
+        }),
+        accountTransfers: [newTransfer, ...(prev.accountTransfers || [])],
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    return { success: true, transfer: newTransfer };
+  };
+
+  const updateAccountSplitConfig = (config: AccountSplitConfig) => {
+    if (
+      currentUser.role === 'vice_tesoureiro' ||
+      (!can('treasury', 'CONFIGURE_ACCOUNT_SPLITS') && currentUser.role !== 'admin_tecnico')
+    ) {
+      return {
+        success: false,
+        error: 'Não possui permissão na Grelha de Permissões do Administrador para configurar a divisão percentual entre contas.',
+      };
+    }
+
+    const liveState = stateRef.current;
+    const activeAccounts = liveState.accounts.filter((a) => a.active);
+    if (config.enabled && activeAccounts.length < 2) {
+      return {
+        success: false,
+        error: 'São necessárias pelo menos 2 contas financeiras ativas para configurar a divisão percentual.',
+      };
+    }
+
+    const generalAccountId =
+      resolveGeneralAccountId(liveState.accounts, config) || activeAccounts[0]?.id;
+
+    const sanitizedSplits = (config.splits || [])
+      .filter((s) => activeAccounts.some((a) => a.id === s.accountId))
+      .map((s) => ({
+        accountId: s.accountId,
+        percentage: Math.max(0, Math.min(100, Math.round(Number(s.percentage) * 100) / 100)),
+      }));
+
+    if (config.enabled) {
+      const totalPct = sanitizedSplits.reduce((sum, s) => sum + s.percentage, 0);
+      if (Math.abs(totalPct - 100) > 0.05) {
+        return {
+          success: false,
+          error: `A soma das percentagens entre as contas deve totalizar exatamente 100% (atualmente: ${totalPct.toFixed(2).replace(/\.00$/, '')}%).`,
+        };
+      }
+      if (!sanitizedSplits.some((s) => s.percentage > 0)) {
+        return {
+          success: false,
+          error: 'Defina pelo menos uma conta com percentagem superior a 0%.',
+        };
+      }
+    }
+
+    const now = getNowISOString();
+    const nextConfig: AccountSplitConfig = {
+      enabled: Boolean(config.enabled),
+      generalAccountId,
+      splits: sanitizedSplits,
+      updatedAt: now,
+      updatedByUserId: currentUser.id,
+      updatedByName: currentUser.name,
+    };
+
+    const generalAccountName =
+      liveState.accounts.find((a) => a.id === generalAccountId)?.name || 'Conta Geral';
+    const breakdownSummary = sanitizedSplits
+      .filter((s) => s.percentage > 0)
+      .map((s) => {
+        const name = liveState.accounts.find((a) => a.id === s.accountId)?.name || s.accountId;
+        return `${name}: ${s.percentage}%`;
+      })
+      .join(' · ');
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'treasury',
+      'CONFIGURACAO_DIVISAO_CONTAS',
+      nextConfig.enabled
+        ? `Divisão automática ativada para entradas em ${generalAccountName} (${breakdownSummary}).`
+        : `Divisão automática de entradas na Conta Geral (${generalAccountName}) desativada.`,
+      generalAccountId || 'ACCOUNT_SPLIT_CONFIG',
+      generalAccountName
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        settings: {
+          ...prev.settings,
+          accountSplitConfig: nextConfig,
+        },
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    return { success: true, config: nextConfig };
   };
 
   const createFeeDefinition = (data: Omit<FeeDefinition, 'id'>) => {
@@ -15101,6 +15410,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         deleteFeeDefinition,
         createTreasuryAccount,
         deleteTreasuryAccount,
+        transferTreasuryFunds,
+        updateAccountSplitConfig,
         createUserAccount,
         createSelfServiceMemberAccount,
         approvePendingMemberAccount,

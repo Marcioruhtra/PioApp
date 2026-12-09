@@ -1056,6 +1056,8 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
                         const isAdminOnlyPerm =
                           isAssociateExclusive ||
                           p.action === 'WAIVE_QUOTA_DEBT' ||
+                          p.action === 'TRANSFER_FUNDS' ||
+                          p.action === 'CONFIGURE_ACCOUNT_SPLITS' ||
                           p.action === 'APPROVE_ENROLLMENT' ||
                           p.action === 'MANAGE_ENROLLMENT_PERIOD' ||
                           p.action === 'MANAGE_RECONFIRMATION_PERIOD' ||
@@ -1098,7 +1100,7 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
                             )}
                             {(!isDeleteUploadsExclusive || isRoleEligibleForDeleteUploads) &&
                               !isViceTreasurerBlockedAction &&
-                              (p.action === 'WAIVE_QUOTA_DEBT' || p.action === 'APPROVE_ENROLLMENT' || p.action === 'MANAGE_ENROLLMENT_PERIOD' || p.action === 'MANAGE_RECONFIRMATION_PERIOD' || p.action === 'APPROVE_MEMBER_ACCOUNT' || p.action === 'DELETE_MEMBER_UPLOADS' || p.action === 'EXPORT_ENROLLMENT_RECONF_LISTS' || p.action === 'VIEW_ACTIVITY_FINANCIALS') &&
+                              (p.action === 'WAIVE_QUOTA_DEBT' || p.action === 'TRANSFER_FUNDS' || p.action === 'CONFIGURE_ACCOUNT_SPLITS' || p.action === 'APPROVE_ENROLLMENT' || p.action === 'MANAGE_ENROLLMENT_PERIOD' || p.action === 'MANAGE_RECONFIRMATION_PERIOD' || p.action === 'APPROVE_MEMBER_ACCOUNT' || p.action === 'DELETE_MEMBER_UPLOADS' || p.action === 'EXPORT_ENROLLMENT_RECONF_LISTS' || p.action === 'VIEW_ACTIVITY_FINANCIALS') &&
                               currentUser.role !== 'admin_tecnico' && (
                                 <span className="text-[10px] text-slate-400">(Apenas Admin)</span>
                               )}

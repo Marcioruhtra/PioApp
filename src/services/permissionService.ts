@@ -58,6 +58,8 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { module: 'treasury', action: 'DELETE_RUBRIC', description: 'Remover rubricas/taxas financeiras' },
   { module: 'treasury', action: 'CONFIGURE_QUOTAS', description: 'Definir e alterar o valor das quotas do clube' },
   { module: 'treasury', action: 'WAIVE_QUOTA_DEBT', description: 'Zerar dívida de quotas de membros (Concedido pelo Administrador)' },
+  { module: 'treasury', action: 'TRANSFER_FUNDS', description: 'Transferir saldos entre contas financeiras (Concedido pelo Administrador)' },
+  { module: 'treasury', action: 'CONFIGURE_ACCOUNT_SPLITS', description: 'Definir divisão percentual de entradas na Conta Geral entre contas (Concedido pelo Administrador)' },
   { module: 'treasury', action: 'ADMIN', description: 'Configurar contas bancárias, caixa e parâmetros fiscais' },
 
   // Atividades e Reuniões
@@ -154,7 +156,7 @@ export const ROLE_PERMISSIONS_MATRIX: Record<RoleType, Record<ModuleName, Permis
     dashboard: ['VIEW'],
     associate_director: ['VIEW', 'CREATE', 'EDIT', 'APPROVE', 'EXPORT', 'PRINT', 'ADMIN'],
     members: ['VIEW', 'VIEW_DOSSIER_360', 'CREATE', 'EDIT', 'DELETE', 'EXPORT', 'PRINT', 'ARCHIVE', 'ADMIN', 'APPROVE_ENROLLMENT', 'MANAGE_ENROLLMENT_PERIOD', 'MANAGE_RECONFIRMATION_PERIOD', 'APPROVE_MEMBER_ACCOUNT', 'DELETE_MEMBER_UPLOADS', 'EXPORT_ENROLLMENT_RECONF_LISTS'],
-    treasury: ['VIEW', 'CREATE', 'EDIT', 'APPROVE', 'EXPORT', 'PRINT', 'REOPEN', 'ARCHIVE', 'ADMIN', 'CREATE_ACCOUNT', 'DELETE_ACCOUNT', 'CREATE_RUBRIC', 'DELETE_RUBRIC', 'CONFIGURE_QUOTAS', 'WAIVE_QUOTA_DEBT'],
+    treasury: ['VIEW', 'CREATE', 'EDIT', 'APPROVE', 'EXPORT', 'PRINT', 'REOPEN', 'ARCHIVE', 'ADMIN', 'CREATE_ACCOUNT', 'DELETE_ACCOUNT', 'CREATE_RUBRIC', 'DELETE_RUBRIC', 'CONFIGURE_QUOTAS', 'WAIVE_QUOTA_DEBT', 'TRANSFER_FUNDS', 'CONFIGURE_ACCOUNT_SPLITS'],
     activities: ['VIEW', 'CREATE', 'EDIT', 'APPROVE', 'EXPORT', 'PRINT', 'ARCHIVE', 'ADMIN', 'VIEW_ACTIVITY_FINANCIALS'],
     training: ['VIEW', 'CREATE', 'EDIT', 'APPROVE', 'EXPORT', 'PRINT', 'ADMIN'],
     documents: ['VIEW', 'EXPORT', 'PRINT', 'ADMIN'],
@@ -175,7 +177,7 @@ export const ROLE_PERMISSIONS_MATRIX: Record<RoleType, Record<ModuleName, Permis
     dashboard: ['VIEW'],
     associate_director: [],
     members: ['VIEW', 'VIEW_DOSSIER_360', 'EDIT', 'DELETE', 'EXPORT', 'PRINT', 'ARCHIVE', 'ADMIN', 'MANAGE_ENROLLMENT_PERIOD', 'MANAGE_RECONFIRMATION_PERIOD', 'APPROVE_MEMBER_ACCOUNT', 'DELETE_MEMBER_UPLOADS', 'EXPORT_ENROLLMENT_RECONF_LISTS'],
-    treasury: ['VIEW', 'CREATE', 'APPROVE', 'EXPORT', 'PRINT', 'REOPEN', 'CREATE_ACCOUNT', 'DELETE_ACCOUNT', 'CREATE_RUBRIC', 'DELETE_RUBRIC', 'CONFIGURE_QUOTAS', 'WAIVE_QUOTA_DEBT'],
+    treasury: ['VIEW', 'CREATE', 'APPROVE', 'EXPORT', 'PRINT', 'REOPEN', 'CREATE_ACCOUNT', 'DELETE_ACCOUNT', 'CREATE_RUBRIC', 'DELETE_RUBRIC', 'CONFIGURE_QUOTAS', 'WAIVE_QUOTA_DEBT', 'CONFIGURE_ACCOUNT_SPLITS'],
     activities: ['VIEW', 'CREATE', 'EDIT', 'APPROVE', 'EXPORT', 'PRINT', 'ARCHIVE', 'VIEW_ACTIVITY_FINANCIALS'],
     training: ['VIEW', 'CREATE', 'EDIT', 'APPROVE', 'EXPORT', 'PRINT'],
     documents: ['VIEW', 'CREATE', 'ARCHIVE', 'PRINT', 'EXPORT'],
@@ -259,7 +261,7 @@ export const ROLE_PERMISSIONS_MATRIX: Record<RoleType, Record<ModuleName, Permis
     dashboard: ['VIEW'],
     associate_director: [],
     members: ['VIEW'],
-    treasury: ['VIEW', 'CREATE', 'EDIT', 'APPROVE', 'EXPORT', 'PRINT', 'ARCHIVE', 'ADMIN', 'CREATE_ACCOUNT', 'DELETE_ACCOUNT', 'CREATE_RUBRIC', 'DELETE_RUBRIC', 'CONFIGURE_QUOTAS'],
+    treasury: ['VIEW', 'CREATE', 'EDIT', 'APPROVE', 'EXPORT', 'PRINT', 'ARCHIVE', 'ADMIN', 'CREATE_ACCOUNT', 'DELETE_ACCOUNT', 'CREATE_RUBRIC', 'DELETE_RUBRIC', 'CONFIGURE_QUOTAS', 'TRANSFER_FUNDS', 'CONFIGURE_ACCOUNT_SPLITS'],
     activities: ['VIEW', 'VIEW_ACTIVITY_FINANCIALS'],
     training: ['VIEW'],
     documents: ['VIEW', 'CREATE', 'PRINT', 'EXPORT'],
@@ -490,6 +492,8 @@ export const ACTION_LABELS: Record<PermissionAction, string> = {
   DELETE_MEMBER_UPLOADS: 'Apagar Uploads nas Fichas',
   EXPORT_ENROLLMENT_RECONF_LISTS: 'Baixar Listas em PDF (Inscrição e Reconfirmação)',
   VIEW_ACTIVITY_FINANCIALS: 'Ver Financeiro das Atividades',
+  TRANSFER_FUNDS: 'Transferir Saldos entre Contas',
+  CONFIGURE_ACCOUNT_SPLITS: 'Configurar Divisão Percentual (Conta Geral)',
 };
 
 /**
@@ -521,6 +525,8 @@ export const syncPermissionsMatrix = (
   const needsDeleteMemberUploadsSync = !synced.admin_tecnico?.members?.includes('DELETE_MEMBER_UPLOADS');
   const needsExportEnrollmentReconfListsSync = !synced.admin_tecnico?.members?.includes('EXPORT_ENROLLMENT_RECONF_LISTS');
   const needsViewActivityFinancialsSync = !synced.admin_tecnico?.activities?.includes('VIEW_ACTIVITY_FINANCIALS');
+  const needsTransferFundsSync = !synced.admin_tecnico?.treasury?.includes('TRANSFER_FUNDS');
+  const needsConfigureSplitsSync = !synced.admin_tecnico?.treasury?.includes('CONFIGURE_ACCOUNT_SPLITS');
 
   for (const role of roles) {
     if (!synced[role]) {
@@ -583,6 +589,12 @@ export const syncPermissionsMatrix = (
         if (needsWaiveDebtPermSync && base[role].treasury.includes('WAIVE_QUOTA_DEBT') && !synced[role].treasury.includes('WAIVE_QUOTA_DEBT')) {
           synced[role].treasury.push('WAIVE_QUOTA_DEBT');
         }
+        if (needsTransferFundsSync && base[role].treasury.includes('TRANSFER_FUNDS') && !synced[role].treasury.includes('TRANSFER_FUNDS')) {
+          synced[role].treasury.push('TRANSFER_FUNDS');
+        }
+        if (needsConfigureSplitsSync && base[role].treasury.includes('CONFIGURE_ACCOUNT_SPLITS') && !synced[role].treasury.includes('CONFIGURE_ACCOUNT_SPLITS')) {
+          synced[role].treasury.push('CONFIGURE_ACCOUNT_SPLITS');
+        }
         if (needsDossier360Sync && role === 'secretario') {
           synced.secretario.treasury = synced.secretario.treasury.filter((a) => a !== 'VIEW');
         }
@@ -623,7 +635,9 @@ export const syncPermissionsMatrix = (
           act !== 'ADMIN' &&
           act !== 'DELETE_ACCOUNT' &&
           act !== 'DELETE_RUBRIC' &&
-          act !== 'CONFIGURE_QUOTAS'
+          act !== 'CONFIGURE_QUOTAS' &&
+          act !== 'TRANSFER_FUNDS' &&
+          act !== 'CONFIGURE_ACCOUNT_SPLITS'
       );
     }
   }
@@ -690,6 +704,22 @@ export const canAccessAssociateDirectorModule = (
  * na grelha de permissões para outros cargos.
  */
 export const canGrantWaiveQuotaDebt = (actorRole: RoleType): boolean => {
+  return actorRole === 'admin_tecnico';
+};
+
+/**
+ * Apenas o Administrador Técnico pode conceder ou revogar a permissão de transferir saldos
+ * entre contas financeiras na grelha de permissões.
+ */
+export const canGrantTransferFunds = (actorRole: RoleType): boolean => {
+  return actorRole === 'admin_tecnico';
+};
+
+/**
+ * Apenas o Administrador Técnico pode conceder ou revogar a permissão de definir
+ * percentagens de divisão automática de entradas na Conta Geral.
+ */
+export const canGrantConfigureAccountSplits = (actorRole: RoleType): boolean => {
   return actorRole === 'admin_tecnico';
 };
 
@@ -950,6 +980,8 @@ export const VICE_TREASURER_BLOCKED_TREASURY_ACTIONS: readonly PermissionAction[
   'ARCHIVE',
   'REOPEN',
   'WAIVE_QUOTA_DEBT',
+  'TRANSFER_FUNDS',
+  'CONFIGURE_ACCOUNT_SPLITS',
   'ADMIN',
   'DELETE_ACCOUNT',
   'DELETE_RUBRIC',

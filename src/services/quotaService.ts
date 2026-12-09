@@ -1,4 +1,5 @@
 import {
+  AccountSplitConfig,
   ClubSettings,
   ExpenseRequest,
   FeeDefinition,
@@ -11,8 +12,10 @@ import {
   PermissionAction,
   QuotaConfig,
   QuotaDebtWaiver,
+  ReceiptSplitAllocation,
   RoleType,
   TreasuryAccount,
+  TreasuryAccountTransfer,
 } from '../types';
 import { ROLE_PERMISSIONS_MATRIX, hasPermission } from './permissionService';
 import { getAngolaCurrentYear, getTodayISODate } from '../utils/date';
@@ -639,17 +642,195 @@ export function resolveReceiptTargetAccountId(
 }
 
 /**
- * Estorna o valor de um recibo anulado da conta exata em que foi lançado
- * (deduzindo automaticamente do saldo da conta selecionada e da Disponibilidade Geral).
+ * Identifica a conta considerada "Conta Geral" (ou primeira conta caixa/ativa).
+ */
+export function resolveGeneralAccountId(
+  accounts: TreasuryAccount[] = [],
+  splitConfig?: AccountSplitConfig | null
+): string | undefined {
+  if (!Array.isArray(accounts) || accounts.length === 0) return undefined;
+  if (splitConfig?.generalAccountId) {
+    const configured = accounts.find((a) => a.id === splitConfig.generalAccountId && a.active);
+    if (configured) return configured.id;
+  }
+  return (
+    accounts.find((a) => a.active && a.name.trim().toLowerCase() === 'caixa geral')?.id ||
+    accounts.find((a) => a.active && (a.id === 'ACC-1' || a.id === 'ACC-01'))?.id ||
+    accounts.find((a) => a.active && a.type === 'caixa')?.id ||
+    accounts.find((a) => a.active)?.id ||
+    accounts[0]?.id
+  );
+}
+
+/**
+ * Calcula a distribuição de uma entrada financeira entre contas quando a conta de destino
+ * coincide com a Conta Geral configurada e existe divisão percentual ativa (soma = 100%).
+ * Nunca duplica valores: o somatório das alocações é exatamente igual a `amountInCents`.
+ */
+export function resolveInflowAccountCredits(params: {
+  amountInCents: number;
+  targetAccountId?: string;
+  accounts: TreasuryAccount[];
+  splitConfig?: AccountSplitConfig | null;
+}): {
+  allocations: ReceiptSplitAllocation[];
+  primaryAccountId: string;
+  primaryAccountName: string;
+  isSplitApplied: boolean;
+} {
+  const { accounts = [], splitConfig } = params;
+  const amount = Math.max(0, Math.round(params.amountInCents || 0));
+  const fallbackAcc = accounts.find((a) => a.active) || accounts[0];
+  const targetAcc =
+    (params.targetAccountId ? accounts.find((a) => a.id === params.targetAccountId) : undefined) ||
+    fallbackAcc;
+
+  if (!targetAcc) {
+    return {
+      allocations: [],
+      primaryAccountId: params.targetAccountId || '',
+      primaryAccountName: 'Conta Geral',
+      isSplitApplied: false,
+    };
+  }
+
+  const activeAccounts = accounts.filter((a) => a.active);
+  const generalAccountId = resolveGeneralAccountId(accounts, splitConfig);
+
+  if (
+    amount > 0 &&
+    activeAccounts.length > 1 &&
+    splitConfig?.enabled &&
+    generalAccountId &&
+    targetAcc.id === generalAccountId &&
+    Array.isArray(splitConfig.splits) &&
+    splitConfig.splits.length > 0
+  ) {
+    const validSplits = splitConfig.splits
+      .map((s) => {
+        const acc = activeAccounts.find((a) => a.id === s.accountId);
+        const pct = Number(s.percentage);
+        return acc && Number.isFinite(pct) && pct > 0 ? { acc, pct } : null;
+      })
+      .filter((x): x is { acc: TreasuryAccount; pct: number } => Boolean(x));
+
+    const pctSum = validSplits.reduce((sum, item) => sum + item.pct, 0);
+    if (validSplits.length > 0 && Math.abs(pctSum - 100) <= 0.05) {
+      const allocations: ReceiptSplitAllocation[] = validSplits.map((item) => ({
+        accountId: item.acc.id,
+        accountName: item.acc.name,
+        amountInCents: Math.floor((amount * item.pct) / pctSum),
+      }));
+
+      const allocatedTotal = allocations.reduce((sum, a) => sum + a.amountInCents, 0);
+      let remainder = amount - allocatedTotal;
+      let idx = 0;
+      while (remainder > 0 && allocations.length > 0) {
+        allocations[idx % allocations.length].amountInCents += 1;
+        remainder -= 1;
+        idx += 1;
+      }
+
+      if (allocations.length === 1) {
+        return {
+          allocations,
+          primaryAccountId: allocations[0].accountId,
+          primaryAccountName: allocations[0].accountName,
+          isSplitApplied: true,
+        };
+      }
+
+      return {
+        allocations,
+        primaryAccountId: targetAcc.id,
+        primaryAccountName: `${targetAcc.name} (Divisão Automática)`,
+        isSplitApplied: true,
+      };
+    }
+  }
+
+  return {
+    allocations: [
+      {
+        accountId: targetAcc.id,
+        accountName: targetAcc.name,
+        amountInCents: amount,
+      },
+    ],
+    primaryAccountId: targetAcc.id,
+    primaryAccountName: targetAcc.name,
+    isSplitApplied: false,
+  };
+}
+
+/**
+ * Aplica créditos de entrada às contas financeiras respeitando as alocações calculadas.
+ */
+export function applyCreditsToTreasuryAccounts(
+  accounts: TreasuryAccount[] = [],
+  allocations: ReceiptSplitAllocation[] = []
+): TreasuryAccount[] {
+  if (!Array.isArray(allocations) || allocations.length === 0) return accounts;
+  const creditsByAccountId = new Map<string, number>();
+  for (const alloc of allocations) {
+    if (!alloc.accountId || alloc.amountInCents <= 0) continue;
+    creditsByAccountId.set(
+      alloc.accountId,
+      (creditsByAccountId.get(alloc.accountId) || 0) + Math.round(alloc.amountInCents)
+    );
+  }
+  return accounts.map((acc) => {
+    const credit = creditsByAccountId.get(acc.id);
+    if (!credit) return acc;
+    return {
+      ...acc,
+      currentBalanceInCents: acc.currentBalanceInCents + credit,
+    };
+  });
+}
+
+/**
+ * Estorna o valor de um recibo anulado da(s) conta(s) exata(s) em que foi lançado
+ * (respeitando divisão percentual se aplicável ou deduzindo da conta principal).
  */
 export function reverseReceiptFromTreasuryAccounts(
-  receipt: Pick<PaymentReceipt, 'accountId' | 'accountName' | 'paymentMethod' | 'notes' | 'amountPaidInCents'>,
+  receipt: Pick<PaymentReceipt, 'accountId' | 'accountName' | 'paymentMethod' | 'notes' | 'amountPaidInCents' | 'splitAllocations'>,
   accounts: TreasuryAccount[] = []
 ): {
   updatedAccounts: TreasuryAccount[];
   targetAccountId?: string;
   targetAccountName?: string;
 } {
+  if (Array.isArray(receipt.splitAllocations) && receipt.splitAllocations.length > 0) {
+    const debitByAccount = new Map<string, number>();
+    const names: string[] = [];
+    for (const alloc of receipt.splitAllocations) {
+      if (!alloc.accountId || alloc.amountInCents <= 0) continue;
+      debitByAccount.set(
+        alloc.accountId,
+        (debitByAccount.get(alloc.accountId) || 0) + Math.round(alloc.amountInCents)
+      );
+      if (alloc.accountName && !names.includes(alloc.accountName)) {
+        names.push(alloc.accountName);
+      }
+    }
+    if (debitByAccount.size > 0) {
+      const updatedAccounts = accounts.map((acc) => {
+        const debit = debitByAccount.get(acc.id);
+        if (!debit) return acc;
+        return {
+          ...acc,
+          currentBalanceInCents: acc.currentBalanceInCents - debit,
+        };
+      });
+      return {
+        updatedAccounts,
+        targetAccountId: receipt.splitAllocations[0]?.accountId,
+        targetAccountName: names.join(', '),
+      };
+    }
+  }
+
   const targetAccountId = resolveReceiptTargetAccountId(receipt, accounts);
   if (!targetAccountId) {
     return { updatedAccounts: accounts };
@@ -806,6 +987,7 @@ export function calculateMonthlyReconciliationPreview(params: {
   expenses?: ExpenseRequest[];
   accounts?: TreasuryAccount[];
   paymentProofs?: PaymentProofReport[];
+  accountTransfers?: TreasuryAccountTransfer[];
   year: number;
   month: number;
   verifiedBalancesByAccountId?: Record<string, number>;
@@ -815,6 +997,7 @@ export function calculateMonthlyReconciliationPreview(params: {
     expenses = [],
     accounts = [],
     paymentProofs = [],
+    accountTransfers = [],
     year,
     month,
     verifiedBalancesByAccountId = {},
@@ -847,6 +1030,10 @@ export function calculateMonthlyReconciliationPreview(params: {
       isIsoDateInFiscalMonth(e.paidAt || e.createdAt, year, month)
   );
 
+  const periodTransfers = (accountTransfers || []).filter(
+    (t) => t && isIsoDateInFiscalMonth(t.transferredAt, year, month)
+  );
+
   const pendingProofsCount = (paymentProofs || []).filter(
     (p) =>
       p &&
@@ -862,12 +1049,17 @@ export function calculateMonthlyReconciliationPreview(params: {
   ).length;
 
   const accountSnapshots: MonthlyClosingAccountSnapshot[] = (accounts || []).map((acc) => {
-    const incomeInPeriodInCents = periodValidReceipts
-      .filter((r) => {
-        const resolvedId = resolveReceiptTargetAccountId(r, accounts);
-        return resolvedId ? resolvedId === acc.id : false;
-      })
-      .reduce((sum, r) => sum + Math.max(0, Math.round(r.amountPaidInCents || 0)), 0);
+    const incomeInPeriodInCents = periodValidReceipts.reduce((sum, r) => {
+      if (Array.isArray(r.splitAllocations) && r.splitAllocations.length > 0) {
+        const alloc = r.splitAllocations.find((s) => s.accountId === acc.id);
+        return sum + Math.max(0, Math.round(alloc?.amountInCents || 0));
+      }
+      const resolvedId = resolveReceiptTargetAccountId(r, accounts);
+      if (resolvedId === acc.id) {
+        return sum + Math.max(0, Math.round(r.amountPaidInCents || 0));
+      }
+      return sum;
+    }, 0);
 
     const expenseInPeriodInCents = periodPaidExpenses
       .filter((e) => {
@@ -876,6 +1068,14 @@ export function calculateMonthlyReconciliationPreview(params: {
         return fallbackAcc ? fallbackAcc.id === acc.id : false;
       })
       .reduce((sum, e) => sum + Math.max(0, Math.round(e.amountInCents || 0)), 0);
+
+    const transferInCents = periodTransfers
+      .filter((t) => t.toAccountId === acc.id)
+      .reduce((sum, t) => sum + Math.max(0, Math.round(t.amountInCents || 0)), 0);
+
+    const transferOutCents = periodTransfers
+      .filter((t) => t.fromAccountId === acc.id)
+      .reduce((sum, t) => sum + Math.max(0, Math.round(t.amountInCents || 0)), 0);
 
     const systemBalanceInCents = Math.round(acc.currentBalanceInCents || 0);
     const hasCustomVerified =
@@ -893,7 +1093,8 @@ export function calculateMonthlyReconciliationPreview(params: {
       accountType: acc.type,
       incomeInPeriodInCents,
       expenseInPeriodInCents,
-      netMovementInPeriodInCents: incomeInPeriodInCents - expenseInPeriodInCents,
+      netMovementInPeriodInCents:
+        incomeInPeriodInCents - expenseInPeriodInCents + transferInCents - transferOutCents,
       systemBalanceInCents,
       verifiedBalanceInCents,
       differenceInCents: verifiedBalanceInCents - systemBalanceInCents,
@@ -968,8 +1169,9 @@ export function buildAccountLedger(params: {
   accounts?: TreasuryAccount[];
   receipts?: PaymentReceipt[];
   expenses?: ExpenseRequest[];
+  accountTransfers?: TreasuryAccountTransfer[];
 }): AccountLedgerResult {
-  const { account, accounts = [account], receipts = [], expenses = [] } = params;
+  const { account, accounts = [account], receipts = [], expenses = [], accountTransfers = [] } = params;
 
   const rawEntries: Omit<AccountLedgerEntry, 'runningBalanceInCents'>[] = [];
   let totalInflowInCents = 0;
@@ -978,11 +1180,27 @@ export function buildAccountLedger(params: {
 
   for (const r of receipts || []) {
     if (!r) continue;
-    const resolvedAccountId = resolveReceiptTargetAccountId(r, accounts);
-    if (resolvedAccountId !== account.id) continue;
+    const hasSplits = Array.isArray(r.splitAllocations) && r.splitAllocations.length > 0;
+    const matchingSplit = hasSplits
+      ? r.splitAllocations!.find((s) => s.accountId === account.id && s.amountInCents > 0)
+      : undefined;
+
+    if (hasSplits) {
+      if (!matchingSplit) continue;
+    } else {
+      const resolvedAccountId = resolveReceiptTargetAccountId(r, accounts);
+      if (resolvedAccountId !== account.id) continue;
+    }
 
     const isCancelled = Boolean(r.isCancelled || r.status === 'anulado');
-    const amt = Math.max(0, Math.round(r.amountPaidInCents || 0));
+    const amt = Math.max(
+      0,
+      Math.round(matchingSplit ? matchingSplit.amountInCents : r.amountPaidInCents || 0)
+    );
+    const splitNote = matchingSplit
+      ? `Divisão automática de ${(r.amountPaidInCents / 100).toLocaleString('pt-AO', { minimumFractionDigits: 2 })} Kz`
+      : '';
+    const mergedNotes = [splitNote, r.notes].filter(Boolean).join(' · ') || undefined;
 
     if (isCancelled) {
       cancelledCount++;
@@ -997,7 +1215,7 @@ export function buildAccountLedger(params: {
         categoryOrFee: r.periodLabel || r.feeTitle,
         amountInCents: amt,
         signedAmountInCents: 0,
-        notes: r.cancellationReason ? `Motivo: ${r.cancellationReason}` : r.notes,
+        notes: r.cancellationReason ? `Motivo: ${r.cancellationReason}` : mergedNotes,
         isCancelled: true,
       });
     } else {
@@ -1013,7 +1231,7 @@ export function buildAccountLedger(params: {
         categoryOrFee: r.periodLabel || r.feeTitle,
         amountInCents: amt,
         signedAmountInCents: amt,
-        notes: r.notes,
+        notes: mergedNotes,
         isCancelled: false,
       });
     }
@@ -1040,6 +1258,43 @@ export function buildAccountLedger(params: {
       notes: e.description,
       isCancelled: false,
     });
+  }
+
+  for (const trf of accountTransfers || []) {
+    if (!trf || trf.amountInCents <= 0) continue;
+    const amt = Math.max(0, Math.round(trf.amountInCents || 0));
+    if (trf.fromAccountId === account.id) {
+      totalOutflowInCents += amt;
+      rawEntries.push({
+        id: `TRF-OUT-${trf.id}`,
+        date: trf.transferredAt || '',
+        kind: 'saida',
+        documentNumber: trf.id,
+        title: `Transferência Enviada → ${trf.toAccountName}`,
+        counterparty: trf.transferredByName,
+        categoryOrFee: 'Transferência entre Contas',
+        amountInCents: amt,
+        signedAmountInCents: -amt,
+        notes: trf.reason,
+        isCancelled: false,
+      });
+    }
+    if (trf.toAccountId === account.id) {
+      totalInflowInCents += amt;
+      rawEntries.push({
+        id: `TRF-IN-${trf.id}`,
+        date: trf.transferredAt || '',
+        kind: 'entrada',
+        documentNumber: trf.id,
+        title: `Transferência Recebida ← ${trf.fromAccountName}`,
+        counterparty: trf.transferredByName,
+        categoryOrFee: 'Transferência entre Contas',
+        amountInCents: amt,
+        signedAmountInCents: amt,
+        notes: trf.reason,
+        isCancelled: false,
+      });
+    }
   }
 
   // Ordenação cronológica ascendente para cálculo exato do saldo progressivo
