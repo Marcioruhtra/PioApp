@@ -23,6 +23,7 @@ import { canAnalyzeReportedReceipts } from '../../services/permissionService';
 import { downloadDocumentFile } from '../../utils/fileUpload';
 import { Base64PdfFrame } from './Base64PdfFrame';
 import { CloudImage } from './CloudImage';
+import { resolveFeeTargetAccountDetail } from '../../services/quotaService';
 
 interface ProofDocumentViewerModalProps {
   proof: PaymentProofReport | null;
@@ -41,9 +42,21 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
   const [imageZoom, setImageZoom] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState('');
 
+  const proofAccountDetail = proof
+    ? resolveFeeTargetAccountDetail({
+        feeDefinitionId: proof.feeDefinitionId,
+        fees: state.fees,
+        accounts: state.accounts,
+        settings: state.settings,
+        paymentMethod: proof.paymentMethod,
+        fallbackAccountId: proof.accountId,
+      })
+    : null;
+
   useEffect(() => {
     if (!proof) return;
     const defaultAcc =
+      proofAccountDetail?.account?.id ||
       (proof.accountId && state.accounts.some((a) => a.id === proof.accountId)
         ? proof.accountId
         : undefined) ||
@@ -51,7 +64,7 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
       state.accounts[0]?.id ||
       '';
     setSelectedAccountId(defaultAcc);
-  }, [proof, state.accounts]);
+  }, [proof, state.accounts, state.fees, state.settings]);
 
   if (!proof) return null;
 
@@ -397,10 +410,17 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
 
           <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-end">
             {isPending && isTreasurerApprover && onApprove && state.accounts.length > 0 && (
-              <div className="flex items-center gap-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <label className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
                   Conta Destino:
                 </label>
+                {proofAccountDetail?.isLinkedToRubric && (
+                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-900 border border-blue-200 whitespace-nowrap">
+                    {proofAccountDetail.source === 'quota_config'
+                      ? 'Alocação Quotas'
+                      : 'Rubrica'}
+                  </span>
+                )}
                 <select
                   value={selectedAccountId}
                   onChange={(e) => setSelectedAccountId(e.target.value)}

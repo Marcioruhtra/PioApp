@@ -65,6 +65,9 @@ import {
   isFixedQuotaRubric,
   isFiscalPeriodLocked,
   MemberQuotaSummary,
+  resolveDefaultInflowAccount,
+  resolveFeeTargetAccount,
+  resolveFeeTargetAccountDetail,
   resolveGeneralAccountId,
   resolveQuotaConfig,
 } from '../../services/quotaService';
@@ -111,6 +114,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     deleteTreasuryAccount,
     transferTreasuryFunds,
     updateAccountSplitConfig,
+    updateDefaultInflowAccount,
     verifyPaymentProof,
     updateQuotaConfig,
     regularizeMemberQuota,
@@ -149,6 +153,13 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     !isViceTreasurer && (can('treasury', 'TRANSFER_FUNDS') || currentUser.role === 'admin_tecnico');
   const canConfigureAccountSplits =
     !isViceTreasurer && (can('treasury', 'CONFIGURE_ACCOUNT_SPLITS') || currentUser.role === 'admin_tecnico');
+  const canConfigureDefaultInflow =
+    !isViceTreasurer &&
+    (can('treasury', 'EDIT') ||
+      can('treasury', 'CONFIGURE_ACCOUNT_SPLITS') ||
+      can('treasury', 'CONFIGURE_QUOTAS') ||
+      can('treasury', 'CREATE_ACCOUNT') ||
+      currentUser.role === 'admin_tecnico');
   const canSeeClosingsTab = canViewMonthlyClosingTab(currentUser.role);
   const canSeeViceTreasuryTab = isViceTreasurer;
 
@@ -264,7 +275,18 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     () => resolveGeneralAccountId(state.accounts, state.settings.accountSplitConfig),
     [state.accounts, state.settings.accountSplitConfig]
   );
+  const resolvedDefaultInflowAccount = useMemo(
+    () => resolveDefaultInflowAccount(state.accounts, state.settings),
+    [state.accounts, state.settings]
+  );
   const activeSplitConfig = state.settings.accountSplitConfig;
+
+  const [defaultInflowDraftId, setDefaultInflowDraftId] = useState('');
+  useEffect(() => {
+    setDefaultInflowDraftId(
+      resolvedDefaultInflowAccount?.id || activeTreasuryAccounts[0]?.id || ''
+    );
+  }, [resolvedDefaultInflowAccount?.id, activeTreasuryAccounts]);
 
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [transferForm, setTransferForm] = useState({
@@ -349,6 +371,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     embaixadorStr: string;
     liderStr: string;
     aspiranteStr: string;
+    defaultAccountId: string;
   }>({
     amountStr: '500',
     frequency: 'domingo',
@@ -358,6 +381,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     embaixadorStr: '',
     liderStr: '',
     aspiranteStr: '',
+    defaultAccountId: '',
   });
 
   const [regularizeTarget, setRegularizeTarget] = useState<MemberQuotaSummary | null>(null);
@@ -400,6 +424,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     title: '',
     amountStr: '',
     active: true,
+    accountId: '',
   });
 
   const showFeedback = (type: 'success' | 'error', message: string) => {
@@ -690,6 +715,11 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
       liderStr: typeof overrides.lider === 'number' ? String(Math.round(overrides.lider / 100)) : '',
       aspiranteStr:
         typeof overrides.aspirante === 'number' ? String(Math.round(overrides.aspirante / 100)) : '',
+      defaultAccountId:
+        activeQuotaConfig.defaultAccountId ||
+        resolvedDefaultInflowAccount?.id ||
+        activeTreasuryAccounts[0]?.id ||
+        '',
     });
     setQuotaConfigError(null);
     setIsQuotaConfigModalOpen(true);
@@ -698,7 +728,12 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
   const openRegularizeModal = (summary: MemberQuotaSummary) => {
     const suggestedCents =
       summary.balanceDueInCents > 0 ? summary.balanceDueInCents : summary.unitQuotaInCents;
-    const defaultCashAcc =
+    const defaultQuotaAcc =
+      (activeQuotaConfig.defaultAccountId &&
+        state.accounts.some((a) => a.id === activeQuotaConfig.defaultAccountId && a.active)
+        ? activeQuotaConfig.defaultAccountId
+        : undefined) ||
+      resolvedDefaultInflowAccount?.id ||
       state.accounts.find((a) => a.type === 'caixa' && a.active)?.id ||
       state.accounts.find((a) => a.active)?.id ||
       state.accounts[0]?.id ||
@@ -708,7 +743,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     setRegularizeForm({
       amountStr: String(Math.round(suggestedCents / 100)),
       paymentMethod: 'numerario',
-      accountId: defaultCashAcc,
+      accountId: defaultQuotaAcc,
       periodLabel:
         summary.balanceDueInCents > 0
           ? `Regularização de ${summary.remainingPeriods} ${
@@ -781,18 +816,32 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     });
 
     if (res.success) {
+      const resetFee = selectableInstitutionalFees[0];
+      const resetAccount = resolveFeeTargetAccount({
+        feeDefinitionId: resetFee?.id,
+        fees: selectableInstitutionalFees,
+        accounts: state.accounts,
+        settings: state.settings,
+        paymentMethod: 'multicaixa_express',
+        fallbackAccountId: resetFee?.accountId,
+      });
       // Fecha o modal e limpa o formulário imediatamente
       setIsReceiptModalOpen(false);
       setReceiptFormError(null);
       setReceiptForm({
         memberId: state.members.find((m) => m.status === 'ativo')?.id || state.members[0]?.id || 'CUSTOM',
-        feeDefinitionId: selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID,
+        feeDefinitionId: resetFee?.id || DEFAULT_QUOTA_FEE_ID,
         periodLabel: `${getMonthNamePT(getAngolaCurrentMonth())} ${state.settings.currentYear || getAngolaCurrentYear()}`,
-        amountStr: String(Math.max(1, Math.round((selectableInstitutionalFees[0]?.amountInCents || activeQuotaConfig.amountInCents || 50000) / 100))),
+        amountStr: String(Math.max(1, Math.round((resetFee?.amountInCents || activeQuotaConfig.amountInCents || 50000) / 100))),
         paymentMethod: 'multicaixa_express',
         notes: '',
         customDonorName: '',
-        accountId: state.accounts.find((a) => a.active)?.id || state.accounts[0]?.id || '',
+        accountId:
+          resetAccount?.id ||
+          resolvedDefaultInflowAccount?.id ||
+          state.accounts.find((a) => a.active)?.id ||
+          state.accounts[0]?.id ||
+          '',
       });
     } else {
       setReceiptFormError(res.error || 'Erro ao emitir recibo.');
@@ -803,6 +852,14 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     const defaultFee = selectableInstitutionalFees[0];
     const defaultAmountCents =
       defaultFee?.amountInCents || activeQuotaConfig.amountInCents || 50000;
+    const defaultFeeAccount = resolveFeeTargetAccount({
+      feeDefinitionId: defaultFee?.id,
+      fees: selectableInstitutionalFees,
+      accounts: state.accounts,
+      settings: state.settings,
+      paymentMethod: 'multicaixa_express',
+      fallbackAccountId: defaultFee?.accountId,
+    });
     setReceiptForm({
       memberId: state.members.find((m) => m.status === 'ativo')?.id || state.members[0]?.id || 'CUSTOM',
       feeDefinitionId: defaultFee?.id || DEFAULT_QUOTA_FEE_ID,
@@ -811,7 +868,12 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
       paymentMethod: 'multicaixa_express',
       notes: '',
       customDonorName: '',
-      accountId: state.accounts.find((a) => a.active)?.id || state.accounts[0]?.id || '',
+      accountId:
+        defaultFeeAccount?.id ||
+        resolvedDefaultInflowAccount?.id ||
+        state.accounts.find((a) => a.active)?.id ||
+        state.accounts[0]?.id ||
+        '',
     });
     setReceiptFormError(null);
     setIsReceiptModalOpen(true);
@@ -1136,6 +1198,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
             <div className="divide-y divide-slate-100">
               {state.accounts.map((acc) => {
                 const isGeneral = acc.id === resolvedGeneralAccountId;
+                const isDefaultInflow = acc.id === resolvedDefaultInflowAccount?.id;
                 return (
                   <div key={acc.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors">
                     <div className="flex items-center gap-3">
@@ -1155,6 +1218,11 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                           {isGeneral && (
                             <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
                               Conta Geral
+                            </span>
+                          )}
+                          {isDefaultInflow && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              Padrão de Entradas
                             </span>
                           )}
                         </div>
@@ -1199,6 +1267,71 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
               })}
             </div>
           </div>
+
+          {/* Painel de Definição da Conta Padrão para Valores de Entrada */}
+          {activeTreasuryAccounts.length > 0 && canConfigureDefaultInflow && (
+            <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <ArrowDownRight className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                      Onde os Valores de Entrada Devem Estar (Conta Padrão de Entradas)
+                    </h3>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Define a conta institucional principal usada por omissão para novas rubricas, recibos e entradas sem rubrica vinculada.
+                  </p>
+                </div>
+                {resolvedDefaultInflowAccount && (
+                  <span className="px-2.5 py-1 text-[11px] font-bold rounded-md bg-emerald-50 text-emerald-900 border border-emerald-200 shrink-0">
+                    Atual: {resolvedDefaultInflowAccount.name}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="flex-1">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Conta Financeira de Destino Padrão para Entradas
+                  </label>
+                  <select
+                    value={defaultInflowDraftId}
+                    onChange={(e) => setDefaultInflowDraftId(e.target.value)}
+                    className="w-full p-2.5 text-xs font-semibold border border-slate-200 rounded-lg bg-white focus:ring-1 focus:ring-blue-900"
+                  >
+                    {activeTreasuryAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({acc.type.toUpperCase()}) · Saldo: {formatKz(acc.currentBalanceInCents)}
+                      </option>
+                    ))}
+                  </select>
+                  {renderSplitNoticeForAccount(defaultInflowDraftId)}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!defaultInflowDraftId) return;
+                    const res = updateDefaultInflowAccount(defaultInflowDraftId);
+                    if (res.success) {
+                      const targetAcc = state.accounts.find((a) => a.id === defaultInflowDraftId);
+                      showFeedback(
+                        'success',
+                        `Conta padrão de entradas definida para "${targetAcc?.name || defaultInflowDraftId}".`
+                      );
+                    } else {
+                      showFeedback('error', res.error || 'Erro ao definir conta padrão de entradas.');
+                    }
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs cursor-pointer shrink-0"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Guardar Conta Padrão</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Painel de Divisão Percentual Automática de Entradas na Conta Geral */}
           {activeTreasuryAccounts.length > 1 && canConfigureAccountSplits && (
@@ -1572,6 +1705,11 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                     Respeita data de admissão
                   </span>
                 )}
+                {(activeQuotaConfig.defaultAccountName || resolvedDefaultInflowAccount?.name) && (
+                  <span className="text-[11px] font-bold text-indigo-900 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                    Alocação das Quotas: {activeQuotaConfig.defaultAccountName || resolvedDefaultInflowAccount?.name}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-600">
                 Cada {activeQuotaConfig.frequency === 'domingo' ? 'domingo' : 'mês'} decorrido no ciclo é automaticamente somado ao valor devido por membro e confrontado com os recibos confirmados de quotas.
@@ -1598,7 +1736,14 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                     setBatchFixedAmountStr(String(Math.round(activeQuotaConfig.amountInCents / 100)));
                     setBatchPaymentMethod('numerario');
                     setBatchAccountId(
-                      state.accounts.find((a) => a.type === 'caixa' && a.active)?.id ||
+                      (activeQuotaConfig.defaultAccountId &&
+                        state.accounts.some(
+                          (a) => a.id === activeQuotaConfig.defaultAccountId && a.active
+                        )
+                        ? activeQuotaConfig.defaultAccountId
+                        : undefined) ||
+                        resolvedDefaultInflowAccount?.id ||
+                        state.accounts.find((a) => a.type === 'caixa' && a.active)?.id ||
                         state.accounts.find((a) => a.active)?.id ||
                         state.accounts[0]?.id ||
                         ''
@@ -2458,14 +2603,30 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                               )}
 
                               {isPending && canAnalyzeProofs && (() => {
+                                const proofAccountDetail = resolveFeeTargetAccountDetail({
+                                  feeDefinitionId: p.feeDefinitionId,
+                                  fees: state.fees,
+                                  accounts: state.accounts,
+                                  settings: state.settings,
+                                  paymentMethod: p.paymentMethod,
+                                  fallbackAccountId: p.accountId,
+                                });
                                 const selectedProofAccountId =
                                   proofTargetAccountById[p.id] ||
+                                  proofAccountDetail.account?.id ||
                                   (p.accountId && state.accounts.some((a) => a.id === p.accountId && a.active)
                                     ? p.accountId
                                     : activeTreasuryAccounts[0]?.id || p.accountId || '');
 
                                 return (
                                   <div className="flex flex-wrap items-center gap-2">
+                                    {proofAccountDetail.isLinkedToRubric && !proofTargetAccountById[p.id] && (
+                                      <span className="px-2 py-1 text-[10px] font-bold rounded bg-blue-50 text-blue-900 border border-blue-200">
+                                        {proofAccountDetail.source === 'quota_config'
+                                          ? 'Alocação Quotas'
+                                          : 'Vinculada à Rubrica'}
+                                      </span>
+                                    )}
                                     {activeTreasuryAccounts.length > 0 && (
                                       <select
                                         value={selectedProofAccountId}
@@ -2731,6 +2892,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                   <th className="p-3">Categoria</th>
                   <th className="p-3">Periodicidade</th>
                   <th className="p-3">Valor</th>
+                  <th className="p-3">Conta de Destino</th>
                   <th className="p-3">Status</th>
                   <th className="p-3 text-right">Ações</th>
                 </tr>
@@ -2738,17 +2900,38 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
               <tbody className="divide-y divide-slate-100">
                 {rubricFees.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="p-6 text-center text-slate-400">
+                    <td colSpan={7} className="p-6 text-center text-slate-400">
                       Nenhuma rubrica adicional registada. A quota fixa é gerida diretamente na aba Quotas.
                     </td>
                   </tr>
                 ) : (
-                  rubricFees.map((f) => (
+                  rubricFees.map((f) => {
+                    const linkedAcc =
+                      (f.accountId && state.accounts.find((a) => a.id === f.accountId)) ||
+                      (f.accountName
+                        ? state.accounts.find(
+                            (a) => a.name.toLowerCase() === f.accountName!.toLowerCase()
+                          )
+                        : undefined);
+                    return (
                     <tr key={f.id} className="hover:bg-slate-50">
                     <td className="p-3 font-semibold text-slate-900">{f.title}</td>
                     <td className="p-3">{f.category}</td>
                     <td className="p-3">{f.periodicity}</td>
                     <td className="p-3">{formatKz(f.amountInCents)}</td>
+                    <td className="p-3">
+                      {linkedAcc ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-blue-900 border border-blue-200 font-semibold text-[11px]">
+                          {linkedAcc.name}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-slate-500">
+                          {resolvedDefaultInflowAccount?.name
+                            ? `Padrão (${resolvedDefaultInflowAccount.name})`
+                            : 'Conta Padrão de Entradas'}
+                        </span>
+                      )}
+                    </td>
                     <td className="p-3">{f.active ? 'Ativo' : 'Inativo'}</td>
                     <td className="p-3 text-right">
                       <div className="inline-flex items-center gap-1.5">
@@ -2761,10 +2944,15 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                 title: f.title,
                                 amountStr: String(Math.round(f.amountInCents / 100)),
                                 active: f.active,
+                                accountId:
+                                  f.accountId ||
+                                  resolvedDefaultInflowAccount?.id ||
+                                  activeTreasuryAccounts[0]?.id ||
+                                  '',
                               });
                             }}
                             className="px-2.5 py-1 text-xs font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors border border-blue-200 inline-flex items-center gap-1 shadow-2xs"
-                            title="Editar Valor ou Estado da Rubrica"
+                            title="Editar Valor, Conta de Destino ou Estado da Rubrica"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                             <span>Editar</span>
@@ -2783,7 +2971,8 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                       </div>
                     </td>
                   </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -2797,7 +2986,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
           isOpen={isCreateFeeModalOpen}
           onClose={() => setIsCreateFeeModalOpen(false)}
           title="Nova Rubrica Financeira"
-          description="Defina uma nova taxa ou quota para o clube."
+          description="Defina uma nova taxa e a conta institucional de destino para os valores reportados."
           maxWidth="sm"
         >
           <form
@@ -2808,9 +2997,8 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
               const category = formData.get('category') as any;
               const periodicity = formData.get('periodicity') as any;
               const amountStr = formData.get('amount') as string;
+              const accountId = (formData.get('accountId') as string) || undefined;
               const amount = parseKzToCents(amountStr);
-              
-// Formato limpo
 
               createFeeDefinition({
                 title,
@@ -2818,6 +3006,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 periodicity,
                 amountInCents: amount,
                 targetCategory: 'todas',
+                accountId,
                 active: true,
                 year: getAngolaCurrentYear(),
               });
@@ -2851,6 +3040,25 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
               <label className="block text-slate-700 font-semibold mb-1">Valor (Kz)</label>
               <input name="amount" type="number" className="w-full p-2 border border-slate-200 rounded" required />
             </div>
+            {activeTreasuryAccounts.length > 0 && (
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Conta Institucional de Destino
+                </label>
+                <select
+                  name="accountId"
+                  defaultValue={resolvedDefaultInflowAccount?.id || activeTreasuryAccounts[0]?.id || ''}
+                  className="w-full p-2 border border-slate-200 rounded bg-white"
+                  required
+                >
+                  {activeTreasuryAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.type.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setIsCreateFeeModalOpen(false)} className="px-3 py-1.5 text-slate-600">Cancelar</button>
               <button type="submit" className="px-4 py-1.5 bg-blue-900 text-white rounded">Criar Rubrica</button>
@@ -3595,7 +3803,23 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                   ? receiptForm.feeDefinitionId
                   : selectableInstitutionalFees[0]?.id || ''
               }
-              onChange={(e) => setReceiptForm({ ...receiptForm, feeDefinitionId: e.target.value })}
+              onChange={(e) => {
+                const nextFeeId = e.target.value;
+                const nextFee = selectableInstitutionalFees.find((f) => f.id === nextFeeId);
+                const resolvedTarget = resolveFeeTargetAccount({
+                  feeDefinitionId: nextFeeId,
+                  fees: selectableInstitutionalFees,
+                  accounts: state.accounts,
+                  settings: state.settings,
+                  paymentMethod: receiptForm.paymentMethod,
+                  fallbackAccountId: nextFee?.accountId || receiptForm.accountId,
+                });
+                setReceiptForm({
+                  ...receiptForm,
+                  feeDefinitionId: nextFeeId,
+                  accountId: resolvedTarget?.id || receiptForm.accountId,
+                });
+              }}
               className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900"
             >
               {selectableInstitutionalFees.map((f) => (
@@ -4624,6 +4848,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 cycleStartDate: quotaConfigForm.cycleStartDate,
                 respectMemberJoinDate: quotaConfigForm.respectMemberJoinDate,
                 categoryAmountsInCents,
+                defaultAccountId: quotaConfigForm.defaultAccountId || undefined,
               });
 
               if (res.success) {
@@ -4679,6 +4904,28 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 </select>
               </div>
             </div>
+
+            {activeTreasuryAccounts.length > 0 && (
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Conta de Alocação dos Valores da Quota
+                </label>
+                <select
+                  value={quotaConfigForm.defaultAccountId}
+                  onChange={(e) =>
+                    setQuotaConfigForm({ ...quotaConfigForm, defaultAccountId: e.target.value })
+                  }
+                  className="w-full p-2 border border-slate-200 rounded-lg bg-white focus:ring-1 focus:ring-blue-900 font-semibold"
+                >
+                  {activeTreasuryAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.type.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
+                {renderSplitNoticeForAccount(quotaConfigForm.defaultAccountId)}
+              </div>
+            )}
 
             <div>
               <label className="block text-slate-700 font-semibold mb-1">
@@ -5558,6 +5805,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 title: editFeeForm.title.trim(),
                 amountInCents: cents,
                 active: editFeeForm.active,
+                accountId: editFeeForm.accountId || undefined,
               });
               if (res.success) {
                 setEditingFee(null);
@@ -5589,6 +5837,24 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 required
               />
             </div>
+            {activeTreasuryAccounts.length > 0 && (
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Conta Institucional de Destino
+                </label>
+                <select
+                  value={editFeeForm.accountId}
+                  onChange={(e) => setEditFeeForm({ ...editFeeForm, accountId: e.target.value })}
+                  className="w-full p-2 border border-slate-200 rounded bg-white"
+                >
+                  {activeTreasuryAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.type.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
               <input
                 type="checkbox"

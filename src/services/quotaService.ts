@@ -248,6 +248,8 @@ export function resolveQuotaConfig(
     cycleStartDate: configured?.cycleStartDate || `${year}-01-01`,
     respectMemberJoinDate: configured?.respectMemberJoinDate ?? true,
     activeQuotaFeeId: configured?.activeQuotaFeeId || dailyQuotaFee?.id || DEFAULT_QUOTA_FEE_ID,
+    defaultAccountId: configured?.defaultAccountId || dailyQuotaFee?.accountId || undefined,
+    defaultAccountName: configured?.defaultAccountName || dailyQuotaFee?.accountName || undefined,
     updatedAt: configured?.updatedAt,
     updatedByUserId: configured?.updatedByUserId,
     updatedByName: configured?.updatedByName,
@@ -559,6 +561,8 @@ export function buildFixedQuotaFeeDefinition(
     periodicity: isMonthly ? 'mensal' : 'diaria',
     amountInCents: quotaConfig.amountInCents,
     targetCategory: existingFixed?.targetCategory || 'todas',
+    accountId: quotaConfig.defaultAccountId || existingFixed?.accountId || undefined,
+    accountName: quotaConfig.defaultAccountName || existingFixed?.accountName || undefined,
     active: true,
     year: settings?.currentYear || getAngolaCurrentYear(),
   };
@@ -660,6 +664,146 @@ export function resolveGeneralAccountId(
     accounts.find((a) => a.active)?.id ||
     accounts[0]?.id
   );
+}
+
+/**
+ * Resolve a conta padrão onde os valores de entrada devem estar (definida pelo Tesoureiro).
+ */
+export function resolveDefaultInflowAccount(
+  accounts: TreasuryAccount[] = [],
+  settings?: Partial<ClubSettings>,
+  preferredMethod?: PaymentReceipt['paymentMethod']
+): TreasuryAccount | undefined {
+  if (!Array.isArray(accounts) || accounts.length === 0) return undefined;
+
+  if (settings?.defaultInflowAccountId) {
+    const configured =
+      accounts.find((a) => a.id === settings.defaultInflowAccountId && a.active) ||
+      accounts.find((a) => a.id === settings.defaultInflowAccountId);
+    if (configured) return configured;
+  }
+
+  if (preferredMethod === 'numerario') {
+    return (
+      accounts.find((a) => a.active && a.type === 'caixa') ||
+      accounts.find((a) => a.type === 'caixa') ||
+      accounts.find((a) => a.active) ||
+      accounts[0]
+    );
+  }
+
+  const generalId = resolveGeneralAccountId(accounts, settings?.accountSplitConfig);
+  if (generalId) {
+    const generalAcc = accounts.find((a) => a.id === generalId);
+    if (generalAcc) return generalAcc;
+  }
+
+  return accounts.find((a) => a.active) || accounts[0];
+}
+
+export type FeeTargetAccountSource =
+  | 'quota_config'
+  | 'rubric'
+  | 'fallback'
+  | 'default_inflow'
+  | 'none';
+
+/**
+ * Resolve com detalhe qual conta institucional deve receber o valor de uma rubrica/quota:
+ * 1) Alocação de Quotas (quando a rubrica corresponde às Quotas);
+ * 2) Conta vinculada diretamente à Rubrica (`fee.accountId` / `fee.accountName`);
+ * 3) Fallback explícito (ex: conta previamente selecionada numa rubrica legada sem vínculo);
+ * 4) Conta Padrão de Entradas definida pelo Tesoureiro (`settings.defaultInflowAccountId`).
+ */
+export function resolveFeeTargetAccountDetail(params: {
+  feeDefinitionId?: string;
+  fees?: FeeDefinition[];
+  accounts?: TreasuryAccount[];
+  settings?: Partial<ClubSettings>;
+  paymentMethod?: PaymentReceipt['paymentMethod'];
+  fallbackAccountId?: string;
+}): {
+  account?: TreasuryAccount;
+  isLinkedToRubric: boolean;
+  source: FeeTargetAccountSource;
+} {
+  const {
+    feeDefinitionId,
+    fees = [],
+    accounts = [],
+    settings,
+    paymentMethod,
+    fallbackAccountId,
+  } = params;
+
+  if (!Array.isArray(accounts) || accounts.length === 0) {
+    return { account: undefined, isLinkedToRubric: false, source: 'none' };
+  }
+
+  const findAccountById = (accId?: string) => {
+    if (!accId) return undefined;
+    return accounts.find((a) => a.id === accId && a.active) || accounts.find((a) => a.id === accId);
+  };
+
+  const findAccountByName = (accName?: string) => {
+    if (!accName || !accName.trim()) return undefined;
+    const clean = accName.trim().toLowerCase();
+    return (
+      accounts.find((a) => a.active && a.name.trim().toLowerCase() === clean) ||
+      accounts.find((a) => a.name.trim().toLowerCase() === clean)
+    );
+  };
+
+  const fee = feeDefinitionId ? fees.find((f) => f.id === feeDefinitionId) : undefined;
+  const quotaConfig = resolveQuotaConfig(settings, fees);
+  const isQuotaFee = Boolean(
+    feeDefinitionId &&
+      (isFixedQuotaRubric(fee || { id: feeDefinitionId }, settings, fees) ||
+        fee?.category === 'quota_diaria' ||
+        fee?.category === 'quota_mensal')
+  );
+
+  if (isQuotaFee) {
+    const quotaAcc =
+      findAccountById(quotaConfig.defaultAccountId) ||
+      findAccountByName(quotaConfig.defaultAccountName);
+    if (quotaAcc) {
+      return { account: quotaAcc, isLinkedToRubric: true, source: 'quota_config' };
+    }
+  }
+
+  if (fee) {
+    const rubricAcc =
+      findAccountById(fee.accountId) || findAccountByName(fee.accountName);
+    if (rubricAcc) {
+      return { account: rubricAcc, isLinkedToRubric: true, source: 'rubric' };
+    }
+  }
+
+  if (fallbackAccountId) {
+    const fallbackAcc = findAccountById(fallbackAccountId);
+    if (fallbackAcc) {
+      return { account: fallbackAcc, isLinkedToRubric: false, source: 'fallback' };
+    }
+  }
+
+  const defaultInflowAcc = resolveDefaultInflowAccount(accounts, settings, paymentMethod);
+  if (defaultInflowAcc) {
+    return { account: defaultInflowAcc, isLinkedToRubric: false, source: 'default_inflow' };
+  }
+
+  return { account: accounts[0], isLinkedToRubric: false, source: 'default_inflow' };
+}
+
+export function resolveFeeTargetAccount(params: {
+  feeDefinitionId?: string;
+  fees?: FeeDefinition[];
+  accounts?: TreasuryAccount[];
+  settings?: Partial<ClubSettings>;
+  paymentMethod?: PaymentReceipt['paymentMethod'];
+  fallbackAccountId?: string;
+}): TreasuryAccount | undefined {
+  return resolveFeeTargetAccountDetail(params).account;
 }
 
 /**

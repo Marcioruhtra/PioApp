@@ -7,6 +7,7 @@
 import {
   AttachmentQualityStatus,
   AuditLogEntry,
+  ClubSettings,
   DeletionRequest,
   EnrollmentDocumentDeliveryMethod,
   EnrollmentDocumentRequestMode,
@@ -15,6 +16,7 @@ import {
   EnrollmentRequestedDocItem,
   EnrollmentScheduleConfig,
   EnrollmentStatus,
+  FeeDefinition,
   Member,
   MemberAttachedDocument,
   MemberCategory,
@@ -53,6 +55,7 @@ import {
   syncMemberChangesToUsers,
 } from './accountSyncService';
 import { hasExportEnrollmentReconfListsPermission } from './permissionService';
+import { resolveDefaultInflowAccount, resolveFeeTargetAccountDetail } from './quotaService';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
@@ -2083,10 +2086,22 @@ export function buildReconfirmationFeeProofReport(params: {
   feeInput: MemberReconfirmationInput;
   enrollmentConfig?: EnrollmentScheduleConfig;
   accounts: TreasuryAccount[];
+  fees?: FeeDefinition[];
+  settings?: Partial<ClubSettings>;
   nowISO?: string;
   resubmittedFromProofId?: string;
 }): PaymentProofReport | null {
-  const { member, periodId, feeInput, enrollmentConfig, accounts, nowISO, resubmittedFromProofId } = params;
+  const {
+    member,
+    periodId,
+    feeInput,
+    enrollmentConfig,
+    accounts,
+    fees = [],
+    settings,
+    nowISO,
+    resubmittedFromProofId,
+  } = params;
   const mode = feeInput.enrollmentFeePaymentMode;
   const isCashDelivery = mode === 'numerario_presencial';
   if (mode !== 'pagar_agora' && !isCashDelivery) {
@@ -2107,6 +2122,20 @@ export function buildReconfirmationFeeProofReport(params: {
     .slice(2, 5)
     .toUpperCase()}`;
 
+  const resolvedFeeId =
+    feeInput.enrollmentFeeDefinitionId ||
+    enrollmentConfig?.enrollmentFeeDefinitionId ||
+    'FEE-INSCRICAO';
+  const rubricResolution = resolveFeeTargetAccountDetail({
+    feeDefinitionId: resolvedFeeId,
+    fees,
+    accounts,
+    settings,
+    paymentMethod: isCashDelivery
+      ? 'numerario'
+      : normalizeEnrollmentPaymentMethod(feeInput.enrollmentFeePaymentMethod),
+  });
+
   const cashAccount = isCashDelivery
     ? accounts.find(
         (a) =>
@@ -2118,8 +2147,14 @@ export function buildReconfirmationFeeProofReport(params: {
   const preferredAccountId =
     feeInput.enrollmentFeeAccountId || enrollmentConfig?.enrollmentFeeAccountId;
   const selectedAccount =
+    (rubricResolution.isLinkedToRubric ? rubricResolution.account : undefined) ||
     cashAccount ||
     (preferredAccountId && accounts.find((a) => a.id === preferredAccountId)) ||
+    resolveDefaultInflowAccount(
+      accounts,
+      settings,
+      isCashDelivery ? 'numerario' : undefined
+    ) ||
     accounts.find((a) => a.active) ||
     accounts[0];
 
@@ -3872,10 +3907,12 @@ export function applyCandidateEnrollmentUpdate(
 export function buildEnrollmentFeeProofReport(params: {
   request: MemberEnrollmentRequest;
   accounts: TreasuryAccount[];
+  fees?: FeeDefinition[];
+  settings?: Partial<ClubSettings>;
   nowISO?: string;
   resubmittedFromProofId?: string;
 }): { proof: PaymentProofReport; updatedRequest: MemberEnrollmentRequest } | null {
-  const { request, accounts, nowISO, resubmittedFromProofId } = params;
+  const { request, accounts, fees = [], settings, nowISO, resubmittedFromProofId } = params;
   const reported = request.enrollmentFeeReported;
   const isCashDelivery = request.enrollmentFeePaymentMode === 'numerario_presencial';
   if (
@@ -3892,6 +3929,20 @@ export function buildEnrollmentFeeProofReport(params: {
     .slice(2, 5)
     .toUpperCase()}`;
 
+  const resolvedFeeId =
+    reported.feeDefinitionId ||
+    settings?.enrollmentConfig?.enrollmentFeeDefinitionId ||
+    'FEE-INSCRICAO';
+  const rubricResolution = resolveFeeTargetAccountDetail({
+    feeDefinitionId: resolvedFeeId,
+    fees,
+    accounts,
+    settings,
+    paymentMethod: isCashDelivery
+      ? 'numerario'
+      : reported.paymentMethod || 'transferencia_bancaria',
+  });
+
   const cashAccount = isCashDelivery
     ? accounts.find(
         (a) =>
@@ -3901,8 +3952,14 @@ export function buildEnrollmentFeeProofReport(params: {
     : undefined;
 
   const selectedAccount =
+    (rubricResolution.isLinkedToRubric ? rubricResolution.account : undefined) ||
     cashAccount ||
     (reported.accountId && accounts.find((a) => a.id === reported.accountId)) ||
+    resolveDefaultInflowAccount(
+      accounts,
+      settings,
+      isCashDelivery ? 'numerario' : undefined
+    ) ||
     accounts.find((a) => a.active) ||
     accounts[0];
 

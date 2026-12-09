@@ -52,6 +52,7 @@ import {
   resolveMemberCommitmentType,
   validateRegistrationFields,
 } from '../../services/enrollmentService';
+import { resolveFeeTargetAccountDetail } from '../../services/quotaService';
 
 interface UnitOption {
   id: string;
@@ -85,9 +86,17 @@ const createEmptyFormData = (
   defaultCategory: MemberCategory,
   mode: 'secretary' | 'self_enrollment',
   enrollmentFeeConfig?: EnrollmentScheduleConfig,
-  accounts?: TreasuryAccount[]
+  accounts?: TreasuryAccount[],
+  fees?: FeeDefinition[]
 ): MemberRegistrationFormData => {
+  const targetDetail = resolveFeeTargetAccountDetail({
+    feeDefinitionId: enrollmentFeeConfig?.enrollmentFeeDefinitionId,
+    fees,
+    accounts,
+    fallbackAccountId: enrollmentFeeConfig?.enrollmentFeeAccountId,
+  });
   const defaultAccount =
+    targetDetail.account ||
     (enrollmentFeeConfig?.enrollmentFeeAccountId &&
       accounts?.find((a) => a.id === enrollmentFeeConfig.enrollmentFeeAccountId)) ||
     accounts?.find((a) => a.active) ||
@@ -185,8 +194,15 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
   const canEditCategoriaSaude = canEditScope('categoria_saude');
   const canEditDocumentos = canEditScope('documentos');
 
+  const enrollmentFeeTargetDetail = resolveFeeTargetAccountDetail({
+    feeDefinitionId: enrollmentFeeConfig?.enrollmentFeeDefinitionId,
+    fees: _fees,
+    accounts,
+    fallbackAccountId: enrollmentFeeConfig?.enrollmentFeeAccountId,
+  });
+
   const [formData, setFormData] = useState<MemberRegistrationFormData>(() => {
-    const empty = createEmptyFormData(defaultCategory, mode, enrollmentFeeConfig, accounts);
+    const empty = createEmptyFormData(defaultCategory, mode, enrollmentFeeConfig, accounts, _fees);
     if (!initialData) return empty;
     return {
       ...empty,
@@ -1631,27 +1647,42 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                       <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
                         Conta de Destino
                       </label>
-                      <select
-                        value={formData.enrollmentFeeAccountId || ''}
-                        onChange={(e) => {
-                          const acc = accounts.find((a) => a.id === e.target.value);
-                          setFormData({
-                            ...formData,
-                            enrollmentFeeAccountId: e.target.value,
-                            enrollmentFeeAccountName: acc?.name || '',
-                          });
-                        }}
-                        className={inputBaseClass}
-                      >
-                        {accounts
-                          .filter((a) => a.active)
-                          .map((acc) => (
-                            <option key={acc.id} value={acc.id}>
-                              {acc.name}
-                              {acc.accountNumber ? ` (${acc.accountNumber})` : ''}
-                            </option>
-                          ))}
-                      </select>
+                      {enrollmentFeeTargetDetail.isLinkedToRubric &&
+                      enrollmentFeeTargetDetail.account ? (
+                        <div className="p-2 border border-blue-200 dark:border-blue-800 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 text-xs text-blue-950 dark:text-blue-200">
+                          <div className="font-bold">
+                            {enrollmentFeeTargetDetail.account.name}
+                            {enrollmentFeeTargetDetail.account.accountNumber
+                              ? ` (${enrollmentFeeTargetDetail.account.accountNumber})`
+                              : ''}
+                          </div>
+                          <div className="text-[10px] opacity-80">
+                            Conta vinculada automaticamente à rubrica pela Tesouraria.
+                          </div>
+                        </div>
+                      ) : (
+                        <select
+                          value={formData.enrollmentFeeAccountId || ''}
+                          onChange={(e) => {
+                            const acc = accounts.find((a) => a.id === e.target.value);
+                            setFormData({
+                              ...formData,
+                              enrollmentFeeAccountId: e.target.value,
+                              enrollmentFeeAccountName: acc?.name || '',
+                            });
+                          }}
+                          className={inputBaseClass}
+                        >
+                          {accounts
+                            .filter((a) => a.active)
+                            .map((acc) => (
+                              <option key={acc.id} value={acc.id}>
+                                {acc.name}
+                                {acc.accountNumber ? ` (${acc.accountNumber})` : ''}
+                              </option>
+                            ))}
+                        </select>
+                      )}
                     </div>
 
                     <div>

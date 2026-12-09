@@ -11,6 +11,7 @@ import {
 } from '../../services/enrollmentService';
 import { useClub } from '../../context/ClubContext';
 import { MemberRegistrationForm } from './MemberRegistrationForm';
+import { resolveFeeTargetAccountDetail } from '../../services/quotaService';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -71,7 +72,15 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
 
   const enrollmentFeeConfig = state.settings.enrollmentConfig;
   const activeAccounts = (state.accounts || []).filter((a) => a.active);
+  const feeTargetDetail = resolveFeeTargetAccountDetail({
+    feeDefinitionId: enrollmentFeeConfig?.enrollmentFeeDefinitionId,
+    fees: state.fees,
+    accounts: state.accounts,
+    settings: state.settings,
+    fallbackAccountId: enrollmentFeeConfig?.enrollmentFeeAccountId,
+  });
   const defaultAccount =
+    feeTargetDetail.account ||
     (enrollmentFeeConfig?.enrollmentFeeAccountId &&
       activeAccounts.find((a) => a.id === enrollmentFeeConfig.enrollmentFeeAccountId)) ||
     activeAccounts[0];
@@ -791,21 +800,30 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
                         <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
                           Conta de Destino
                         </label>
-                        <select
-                          value={feeAccountId}
-                          onChange={(e) => {
-                            const acc = activeAccounts.find((a) => a.id === e.target.value);
-                            setFeeAccountId(e.target.value);
-                            setFeeAccountName(acc?.name || '');
-                          }}
-                          className="w-full p-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg"
-                        >
-                          {activeAccounts.map((acc) => (
-                            <option key={acc.id} value={acc.id}>
-                              {acc.name}
-                            </option>
-                          ))}
-                        </select>
+                        {feeTargetDetail.isLinkedToRubric && feeTargetDetail.account ? (
+                          <div className="p-2 border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 rounded-lg text-xs text-blue-950 dark:text-blue-200">
+                            <div className="font-bold">{feeTargetDetail.account.name}</div>
+                            <div className="text-[10px] opacity-80">
+                              Vinculada automaticamente à rubrica da taxa.
+                            </div>
+                          </div>
+                        ) : (
+                          <select
+                            value={feeAccountId}
+                            onChange={(e) => {
+                              const acc = activeAccounts.find((a) => a.id === e.target.value);
+                              setFeeAccountId(e.target.value);
+                              setFeeAccountName(acc?.name || '');
+                            }}
+                            className="w-full p-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg"
+                          >
+                            {activeAccounts.map((acc) => (
+                              <option key={acc.id} value={acc.id}>
+                                {acc.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
                     )}
 

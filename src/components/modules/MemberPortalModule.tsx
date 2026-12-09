@@ -81,6 +81,7 @@ import {
   getSelectableInstitutionalFees,
   getTodayISODate,
   getUnresolvedRejectedProofs,
+  resolveFeeTargetAccountDetail,
   resolveQuotaConfig,
 } from '../../services/quotaService';
 import { getStrictLinkedMember, getMemberTeamLabel } from '../../services/accountSyncService';
@@ -370,16 +371,34 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
     setIsUpdateRequestModalOpen(true);
   };
 
+  const resolveProofTargetAccount = (
+    feeDefinitionId?: string,
+    paymentMethod?: PaymentMethod,
+    fallbackAccountId?: string
+  ) =>
+    resolveFeeTargetAccountDetail({
+      feeDefinitionId,
+      fees: state.fees,
+      accounts: state.accounts,
+      settings: state.settings,
+      paymentMethod,
+      fallbackAccountId,
+    });
+
   // Formulário Comprovativo
+  const initialProofFeeId = selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID;
   const [proofForm, setProofForm] = useState({
-    feeDefinitionId: selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID,
+    feeDefinitionId: initialProofFeeId,
     amountStr: '2500',
     paymentMethod: 'multicaixa_express' as PaymentMethod,
     referenceCode: '',
     paymentDate: getTodayISODate(),
     fileName: '',
     base64: '',
-    accountId: state.accounts[0]?.id || '',
+    accountId:
+      resolveProofTargetAccount(initialProofFeeId, 'multicaixa_express').account?.id ||
+      state.accounts[0]?.id ||
+      '',
     resubmittedFromProofId: '',
     notes: '',
   });
@@ -395,16 +414,23 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
 
     if (opts?.resubmitProof) {
       const src = opts.resubmitProof;
+      const srcFeeId =
+        src.feeDefinitionId || selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID;
+      const resolvedSrcAcc = resolveProofTargetAccount(
+        srcFeeId,
+        src.paymentMethod || 'multicaixa_express',
+        src.accountId
+      );
       setResubmitSourceProof(src);
       setProofForm({
-        feeDefinitionId: src.feeDefinitionId || selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID,
+        feeDefinitionId: srcFeeId,
         amountStr: String(Math.max(1, Math.round(src.amountInCents / 100))),
         paymentMethod: src.paymentMethod || 'multicaixa_express',
         referenceCode: src.referenceCode || '',
         paymentDate: getTodayISODate(),
         fileName: '',
         base64: '',
-        accountId: src.accountId || state.accounts[0]?.id || '',
+        accountId: resolvedSrcAcc.account?.id || src.accountId || state.accounts[0]?.id || '',
         resubmittedFromProofId: src.id,
         notes: src.notes || '',
       });
@@ -426,6 +452,11 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
         : defaultQuick && defaultQuick.feeDefinitionId === targetFeeId
         ? defaultQuick.amountInCents
         : targetFee?.amountInCents || activeQuotaConfig.amountInCents || 50000;
+    const resolvedTargetAcc = resolveProofTargetAccount(
+      targetFeeId,
+      'multicaixa_express',
+      targetFee?.accountId
+    );
 
     setProofForm({
       feeDefinitionId: targetFeeId,
@@ -435,7 +466,7 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
       paymentDate: getTodayISODate(),
       fileName: '',
       base64: '',
-      accountId: state.accounts[0]?.id || '',
+      accountId: resolvedTargetAcc.account?.id || state.accounts[0]?.id || '',
       resubmittedFromProofId: '',
       notes: '',
     });
@@ -552,15 +583,17 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
           : 'Comprovativo submetido com sucesso! Aguarda conferência da Tesouraria.'
       );
       setTimeout(() => setPortalActionSuccess(null), 4000);
+      const resetFeeId = selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID;
+      const resetAcc = resolveProofTargetAccount(resetFeeId, 'multicaixa_express');
       setProofForm({
-        feeDefinitionId: selectableInstitutionalFees[0]?.id || DEFAULT_QUOTA_FEE_ID,
+        feeDefinitionId: resetFeeId,
         amountStr: String(Math.max(1, Math.round((selectableInstitutionalFees[0]?.amountInCents || 50000) / 100))),
         paymentMethod: 'multicaixa_express',
         referenceCode: '',
         paymentDate: getTodayISODate(),
         fileName: '',
         base64: '',
-        accountId: state.accounts[0]?.id || '',
+        accountId: resetAcc.account?.id || state.accounts[0]?.id || '',
         resubmittedFromProofId: '',
         notes: '',
       });
@@ -2891,13 +2924,19 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const resolvedQuickAcc = resolveProofTargetAccount(
+                          opt.feeDefinitionId,
+                          proofForm.paymentMethod,
+                          proofForm.accountId
+                        );
                         setProofForm((prev) => ({
                           ...prev,
                           feeDefinitionId: opt.feeDefinitionId,
                           amountStr: String(Math.max(1, Math.round(opt.amountInCents / 100))),
-                        }))
-                      }
+                          accountId: resolvedQuickAcc.account?.id || prev.accountId,
+                        }));
+                      }}
                       className={`p-2.5 rounded-lg border text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
                         isSelected
                           ? 'bg-blue-50 border-blue-900 text-blue-950'
@@ -2931,9 +2970,15 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                 const chosenFee = selectableInstitutionalFees.find((f) => f.id === nextFeeId);
                 const matchingQuick = quickProofOptions.find((q) => q.feeDefinitionId === nextFeeId);
                 const nextAmountCents = matchingQuick?.amountInCents || chosenFee?.amountInCents;
+                const resolvedFeeAcc = resolveProofTargetAccount(
+                  nextFeeId,
+                  proofForm.paymentMethod,
+                  chosenFee?.accountId
+                );
                 setProofForm((prev) => ({
                   ...prev,
                   feeDefinitionId: nextFeeId,
+                  accountId: resolvedFeeAcc.account?.id || prev.accountId,
                   ...(nextAmountCents && nextAmountCents > 0
                     ? { amountStr: String(Math.round(nextAmountCents / 100)) }
                     : {}),
@@ -3035,20 +3080,60 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
             </div>
           </div>
 
-          <div>
-            <label className="block text-slate-700 font-semibold mb-1">Conta Institucional de Destino</label>
-            <select
-              value={proofForm.accountId}
-              onChange={(e) => setProofForm({ ...proofForm, accountId: e.target.value })}
-              className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900"
-            >
-              {state.accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.name} ({acc.type === 'banco' ? 'Banco' : 'Cofre'})
-                </option>
-              ))}
-            </select>
-          </div>
+          {(() => {
+            const proofAccountDetail = resolveProofTargetAccount(
+              proofForm.feeDefinitionId,
+              proofForm.paymentMethod,
+              proofForm.accountId
+            );
+            if (proofAccountDetail.isLinkedToRubric && proofAccountDetail.account) {
+              return (
+                <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-lg space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-700 font-semibold text-xs">
+                      Conta Institucional de Destino
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-900 text-white">
+                      {proofAccountDetail.source === 'quota_config'
+                        ? 'Alocação de Quotas'
+                        : 'Vinculada à Rubrica'}
+                    </span>
+                  </div>
+                  <div className="text-xs font-bold text-blue-950">
+                    {proofAccountDetail.account.name}{' '}
+                    <span className="font-normal text-slate-600">
+                      ({proofAccountDetail.account.type === 'banco' ? 'Banco' : 'Cofre'})
+                      {proofAccountDetail.account.accountNumber
+                        ? ` · ${proofAccountDetail.account.accountNumber}`
+                        : ''}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-blue-800">
+                    Definida automaticamente pela Tesouraria para esta rubrica.
+                  </p>
+                </div>
+              );
+            }
+
+            return (
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Conta Institucional de Destino
+                </label>
+                <select
+                  value={proofForm.accountId}
+                  onChange={(e) => setProofForm({ ...proofForm, accountId: e.target.value })}
+                  className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900"
+                >
+                  {state.accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.type === 'banco' ? 'Banco' : 'Cofre'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            );
+          })()}
 
           <div>
             <label className="block text-slate-700 font-semibold mb-1">

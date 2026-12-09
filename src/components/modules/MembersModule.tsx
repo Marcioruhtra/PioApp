@@ -109,6 +109,10 @@ import {
   isAutoArchivedForNonReconfirmation,
   resolveMemberCommitmentType,
 } from '../../services/enrollmentService';
+import {
+  resolveDefaultInflowAccount,
+  resolveFeeTargetAccountDetail,
+} from '../../services/quotaService';
 import { formatKz, parseKzToCents } from '../../utils/currency';
 import {
   downloadDocumentFile,
@@ -521,6 +525,14 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
         ? false
         : Boolean(existing?.enableReconfirmation) || !canManageEnrollmentPeriod;
 
+    const resolvedInitialAccount = resolveFeeTargetAccountDetail({
+      feeDefinitionId: existing?.enrollmentFeeDefinitionId,
+      fees: state.fees,
+      accounts: state.accounts,
+      settings: state.settings,
+      fallbackAccountId: existing?.enrollmentFeeAccountId,
+    }).account || resolveDefaultInflowAccount(state.accounts, state.settings);
+
     setEnrollmentScheduleForm({
       openDate: existing?.isOpen && existing.openDate ? existing.openDate : getLocalTodayDateString(now),
       openTime: existing?.isOpen && existing.openTime ? existing.openTime : getLocalCurrentTimeString(now),
@@ -536,9 +548,9 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
         existing?.enrollmentFeeAmountInCents && existing.enrollmentFeeAmountInCents > 0
           ? String(existing.enrollmentFeeAmountInCents / 100)
           : '',
-      enrollmentFeeAccountId: existing?.enrollmentFeeAccountId || '',
-      enrollmentFeeAccountName: existing?.enrollmentFeeAccountName || '',
-      enrollmentFeeAccountNumber: existing?.enrollmentFeeAccountNumber || '',
+      enrollmentFeeAccountId: existing?.enrollmentFeeAccountId || resolvedInitialAccount?.id || '',
+      enrollmentFeeAccountName: existing?.enrollmentFeeAccountName || resolvedInitialAccount?.name || '',
+      enrollmentFeeAccountNumber: existing?.enrollmentFeeAccountNumber || resolvedInitialAccount?.accountNumber || '',
       enrollmentFeeInstructions: existing?.enrollmentFeeInstructions || '',
       allowRejectedResubmissionAfterClose: existing?.allowRejectedResubmissionAfterClose !== false,
     });
@@ -7718,6 +7730,15 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                             onChange={(e) => {
                               const feeId = e.target.value;
                               const found = (state.fees || []).find((f) => f.id === feeId);
+                              const linkedTarget = feeId
+                                ? resolveFeeTargetAccountDetail({
+                                    feeDefinitionId: feeId,
+                                    fees: state.fees,
+                                    accounts: state.accounts,
+                                    settings: state.settings,
+                                    fallbackAccountId: found?.accountId,
+                                  }).account
+                                : undefined;
                               setEnrollmentScheduleForm((prev) => ({
                                 ...prev,
                                 enrollmentFeeDefinitionId: feeId,
@@ -7725,6 +7746,14 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                                   ? {
                                       enrollmentFeeTitle: found.title,
                                       enrollmentFeeAmountInKz: String(found.amountInCents / 100),
+                                      ...(linkedTarget
+                                        ? {
+                                            enrollmentFeeAccountId: linkedTarget.id,
+                                            enrollmentFeeAccountName: linkedTarget.name,
+                                            enrollmentFeeAccountNumber:
+                                              linkedTarget.accountNumber || '',
+                                          }
+                                        : {}),
                                     }
                                   : {}),
                               }));
@@ -7737,6 +7766,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                               .map((fee) => (
                                 <option key={fee.id} value={fee.id}>
                                   {fee.title} ({formatKz(fee.amountInCents)})
+                                  {fee.accountName ? ` · ${fee.accountName}` : ''}
                                 </option>
                               ))}
                           </select>

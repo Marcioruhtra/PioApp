@@ -61,6 +61,7 @@ import {
 } from '../../services/permissionService';
 import { getMemberTeamLabel } from '../../services/accountSyncService';
 import { resolveMinuteOfficers } from '../../utils/documentSigner';
+import { resolveDefaultInflowAccount } from '../../services/quotaService';
 import {
   ACTIVITY_TYPE_COLORS,
   canActivityHaveMinute,
@@ -217,6 +218,7 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
     contributionTitle: '',
     contributionAmountStr: '',
     contributionTargetCategory: 'todos' as MemberCategory | 'todos',
+    contributionAccountId: resolveDefaultInflowAccount(state.accounts, state.settings)?.id || '',
   };
   const [activityForm, setActivityForm] = useState(defaultActivityForm);
 
@@ -396,6 +398,10 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
         linkedFee?.targetCategory && linkedFee.targetCategory !== 'todas'
           ? linkedFee.targetCategory
           : 'todos',
+      contributionAccountId:
+        linkedFee?.accountId ||
+        resolveDefaultInflowAccount(state.accounts, state.settings)?.id ||
+        '',
     });
     setIsNewActivityOpen(true);
   };
@@ -427,6 +433,10 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
             : activityForm.contributionTargetCategory;
         const feeTitle =
           activityForm.contributionTitle.trim() || `Contribuição: ${activityForm.title.trim()}`;
+        const resolvedContribAccountId =
+          activityForm.contributionAccountId ||
+          resolveDefaultInflowAccount(state.accounts, state.settings)?.id ||
+          undefined;
 
         if (contribAmount > 0) {
           if (feeDefId) {
@@ -434,6 +444,7 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
               title: feeTitle,
               targetCategory: targetCategoryValue,
               amountInCents: contribAmount,
+              accountId: resolvedContribAccountId,
               active: true,
             });
           } else {
@@ -444,6 +455,7 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
               periodicity: 'unica',
               year: state.settings.currentYear || getAngolaCurrentYear(),
               amountInCents: contribAmount,
+              accountId: resolvedContribAccountId,
               active: true,
             });
             if (feeRes.success && feeRes.id) {
@@ -502,6 +514,10 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
     if (activityForm.hasMemberContribution && activityForm.contributionAmountStr) {
       const contribAmount = parseKzToCents(activityForm.contributionAmountStr);
       if (contribAmount > 0) {
+        const resolvedContribAccountId =
+          activityForm.contributionAccountId ||
+          resolveDefaultInflowAccount(state.accounts, state.settings)?.id ||
+          undefined;
         const feeRes = createFeeDefinition({
           title: activityForm.contributionTitle.trim() || `Contribuição: ${activityForm.title.trim()}`,
           category: 'contribuicao_atividade',
@@ -512,6 +528,7 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
           periodicity: 'unica',
           year: state.settings.currentYear || getAngolaCurrentYear(),
           amountInCents: contribAmount,
+          accountId: resolvedContribAccountId,
           active: true,
         });
         if (feeRes.success && feeRes.id) {
@@ -3159,6 +3176,33 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
                     </select>
                   </div>
                 </div>
+
+                {state.accounts.filter((a) => a.active).length > 0 && (
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">
+                      Conta Institucional de Destino
+                    </label>
+                    <select
+                      value={
+                        activityForm.contributionAccountId ||
+                        resolveDefaultInflowAccount(state.accounts, state.settings)?.id ||
+                        ''
+                      }
+                      onChange={(e) =>
+                        setActivityForm({ ...activityForm, contributionAccountId: e.target.value })
+                      }
+                      className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900 bg-white"
+                    >
+                      {state.accounts
+                        .filter((a) => a.active)
+                        .map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.name} ({acc.type.toUpperCase()})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
               </div>
             )}
           </div>

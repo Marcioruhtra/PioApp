@@ -201,6 +201,8 @@ export interface FeeDefinition {
   periodicity: FeePeriodicity;
   amountInCents: number; // Em cêntimos de Kz (ex: 250000 = 2.500,00 Kz)
   targetCategory?: MemberCategory | 'todas';
+  accountId?: string; // Conta institucional de destino associada à rubrica
+  accountName?: string; // Nome da conta institucional de destino
   active: boolean;
   year: number;
 }
@@ -688,6 +690,8 @@ export interface QuotaConfig {
   cycleStartDate: string; // Data de início da contagem (AAAA-MM-DD)
   respectMemberJoinDate: boolean; // Se true, membros admitidos após cycleStartDate pagam a partir da admissão
   activeQuotaFeeId?: string; // ID da rubrica oficial vinculada às quotas
+  defaultAccountId?: string; // Conta financeira onde os valores das quotas são alocados
+  defaultAccountName?: string; // Nome da conta onde os valores das quotas são alocados
   updatedAt?: string;
   updatedByUserId?: string;
   updatedByName?: string;
@@ -809,6 +813,7 @@ export interface ClubSettings {
   enrollmentConfig?: EnrollmentScheduleConfig;
   viceTreasurerConfig?: ViceTreasurerDelegationConfig;
   accountSplitConfig?: AccountSplitConfig;
+  defaultInflowAccountId?: string; // Conta padrão definida pelo Tesoureiro onde os valores de entrada devem estar
 }
 
 export type ChaplaincyCategory = 'pedido_oracao' | 'aconselhamento' | 'visita_apoio' | 'outro';

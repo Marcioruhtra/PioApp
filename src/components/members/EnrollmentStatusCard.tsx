@@ -48,6 +48,7 @@ import {
   isAutoArchivedForNonReconfirmation,
   resolveMemberDocumentationStatus,
 } from '../../services/enrollmentService';
+import { resolveFeeTargetAccountDetail } from '../../services/quotaService';
 import { processProofFile } from '../../utils/fileUpload';
 import {
   analyzeFileQuality,
@@ -123,7 +124,15 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
   const [candidateEditSuccessMsg, setCandidateEditSuccessMsg] = useState<string | null>(null);
 
   const activeAccounts = (state.accounts || []).filter((a) => a.active);
+  const reconfTargetDetail = resolveFeeTargetAccountDetail({
+    feeDefinitionId: state.settings.enrollmentConfig?.enrollmentFeeDefinitionId,
+    fees: state.fees,
+    accounts: state.accounts,
+    settings: state.settings,
+    fallbackAccountId: state.settings.enrollmentConfig?.enrollmentFeeAccountId,
+  });
   const defaultReconfAccount =
+    reconfTargetDetail.account ||
     (state.settings.enrollmentConfig?.enrollmentFeeAccountId &&
       activeAccounts.find((a) => a.id === state.settings.enrollmentConfig?.enrollmentFeeAccountId)) ||
     activeAccounts[0];
@@ -917,17 +926,23 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                             <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
                               Conta de Destino
                             </label>
-                            <select
-                              value={reconfResubAccountId}
-                              onChange={(e) => setReconfResubAccountId(e.target.value)}
-                              className="w-full p-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded text-xs"
-                            >
-                              {activeAccounts.map((acc) => (
-                                <option key={acc.id} value={acc.id}>
-                                  {acc.name}
-                                </option>
-                              ))}
-                            </select>
+                            {reconfTargetDetail.isLinkedToRubric && reconfTargetDetail.account ? (
+                              <div className="p-2 border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 rounded text-xs text-blue-950 dark:text-blue-200 font-semibold">
+                                {reconfTargetDetail.account.name} (Rubrica)
+                              </div>
+                            ) : (
+                              <select
+                                value={reconfResubAccountId}
+                                onChange={(e) => setReconfResubAccountId(e.target.value)}
+                                className="w-full p-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded text-xs"
+                              >
+                                {activeAccounts.map((acc) => (
+                                  <option key={acc.id} value={acc.id}>
+                                    {acc.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </div>
                         </div>
 

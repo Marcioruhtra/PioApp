@@ -229,6 +229,9 @@ import {
   resolveQuotaConfig,
   reverseReceiptFromTreasuryAccounts,
   resolveGeneralAccountId,
+  resolveDefaultInflowAccount,
+  resolveFeeTargetAccount,
+  resolveFeeTargetAccountDetail,
   resolveInflowAccountCredits,
   applyCreditsToTreasuryAccounts,
   calculateMonthlyFiscalSummary,
@@ -830,6 +833,11 @@ interface ClubContextValue {
   updateAccountSplitConfig: (config: AccountSplitConfig) => {
     success: boolean;
     config?: AccountSplitConfig;
+    error?: string;
+  };
+  updateDefaultInflowAccount: (accountId: string) => {
+    success: boolean;
+    account?: TreasuryAccount;
     error?: string;
   };
   deleteFeeDefinition: (id: string) => { success: boolean; error?: string };
@@ -2560,6 +2568,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const feeProofResult = buildEnrollmentFeeProofReport({
       request: builtRequest,
       accounts: baseState.accounts || [],
+      fees: baseState.fees || [],
+      settings: baseState.settings,
       nowISO: builtRequest.submittedAt,
     });
     const newRequest = feeProofResult ? feeProofResult.updatedRequest : builtRequest;
@@ -2770,6 +2780,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const rebuiltFee = buildEnrollmentFeeProofReport({
           request: builtResubmitted,
           accounts: baseState.accounts || [],
+          fees: baseState.fees || [],
+          settings: baseState.settings,
           nowISO: builtResubmitted.submittedAt,
           resubmittedFromProofId: prevProof?.id,
         });
@@ -4740,6 +4752,31 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
+    const resolvedFeeDefId =
+      schedule.enrollmentFeeDefinitionId !== undefined
+        ? schedule.enrollmentFeeDefinitionId || undefined
+        : existingCfg?.enrollmentFeeDefinitionId;
+    const feeLinkedTarget = resolvedFeeEnabled
+      ? resolveFeeTargetAccountDetail({
+          feeDefinitionId: resolvedFeeDefId,
+          fees: state.fees,
+          accounts: state.accounts,
+          settings: state.settings,
+          fallbackAccountId:
+            schedule.enrollmentFeeAccountId !== undefined
+              ? schedule.enrollmentFeeAccountId || undefined
+              : existingCfg?.enrollmentFeeAccountId,
+        })
+      : undefined;
+
+    const resolvedFeeAccountId =
+      (schedule.enrollmentFeeAccountId !== undefined
+        ? schedule.enrollmentFeeAccountId || undefined
+        : existingCfg?.enrollmentFeeAccountId) || feeLinkedTarget?.account?.id;
+    const matchedFeeAccount = resolvedFeeAccountId
+      ? state.accounts.find((a) => a.id === resolvedFeeAccountId)
+      : feeLinkedTarget?.account;
+
     const nextConfig: EnrollmentScheduleConfig = {
       isOpen: true,
       periodId,
@@ -4758,27 +4795,21 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         schedule.enrollmentFeeRequired !== undefined
           ? Boolean(schedule.enrollmentFeeRequired)
           : existingCfg?.enrollmentFeeRequired,
-      enrollmentFeeDefinitionId:
-        schedule.enrollmentFeeDefinitionId !== undefined
-          ? schedule.enrollmentFeeDefinitionId || undefined
-          : existingCfg?.enrollmentFeeDefinitionId,
+      enrollmentFeeDefinitionId: resolvedFeeDefId,
       enrollmentFeeTitle:
         schedule.enrollmentFeeTitle !== undefined
           ? schedule.enrollmentFeeTitle.trim() || 'Taxa de Inscrição'
           : existingCfg?.enrollmentFeeTitle,
       enrollmentFeeAmountInCents: resolvedFeeAmount,
-      enrollmentFeeAccountId:
-        schedule.enrollmentFeeAccountId !== undefined
-          ? schedule.enrollmentFeeAccountId || undefined
-          : existingCfg?.enrollmentFeeAccountId,
+      enrollmentFeeAccountId: resolvedFeeAccountId,
       enrollmentFeeAccountName:
-        schedule.enrollmentFeeAccountName !== undefined
+        (schedule.enrollmentFeeAccountName !== undefined
           ? schedule.enrollmentFeeAccountName.trim() || undefined
-          : existingCfg?.enrollmentFeeAccountName,
+          : existingCfg?.enrollmentFeeAccountName) || matchedFeeAccount?.name,
       enrollmentFeeAccountNumber:
-        schedule.enrollmentFeeAccountNumber !== undefined
+        (schedule.enrollmentFeeAccountNumber !== undefined
           ? schedule.enrollmentFeeAccountNumber.trim() || undefined
-          : existingCfg?.enrollmentFeeAccountNumber,
+          : existingCfg?.enrollmentFeeAccountNumber) || matchedFeeAccount?.accountNumber,
       enrollmentFeeInstructions:
         schedule.enrollmentFeeInstructions !== undefined
           ? schedule.enrollmentFeeInstructions.trim() || undefined
@@ -5193,6 +5224,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           feeInput: data,
           enrollmentConfig: enrollmentCfg,
           accounts: baseState.accounts || [],
+          fees: baseState.fees || [],
+          settings: baseState.settings,
           nowISO: now,
           resubmittedFromProofId: targetMember.reconfirmationFeeProofId,
         })
@@ -6825,13 +6858,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       memberName = member.fullName;
     }
 
-    const targetAccountId = (data.accountId && liveState.accounts.some(a => a.id === data.accountId))
-      ? data.accountId
-      : (data.paymentMethod === 'numerario'
-          ? liveState.accounts.find(a => a.type === 'caixa')?.id || liveState.accounts.find(a => a.active)?.id || liveState.accounts[0]?.id
-          : liveState.accounts.find(a => a.type === 'banco')?.id || liveState.accounts.find(a => a.active)?.id || liveState.accounts[0]?.id)
-        || liveState.accounts[0]?.id;
-    const targetAccount = liveState.accounts.find(a => a.id === targetAccountId) || liveState.accounts[0];
+    const targetAccount =
+      (data.accountId && liveState.accounts.find((a) => a.id === data.accountId)) ||
+      resolveFeeTargetAccount({
+        feeDefinitionId: fee.id,
+        fees: liveState.fees,
+        accounts: liveState.accounts,
+        settings: liveState.settings,
+        paymentMethod: data.paymentMethod,
+      }) ||
+      liveState.accounts.find((a) => a.active) ||
+      liveState.accounts[0];
     if (!targetAccount) {
       return { success: false, error: 'Conta financeira institucional de destino não encontrada. Adicione uma conta em Contas e Balanço.' };
     }
@@ -7005,12 +7042,28 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const targetFeeId = configData.activeQuotaFeeId || baseConfig.activeQuotaFeeId || DEFAULT_QUOTA_FEE_ID;
     const frequency = configData.frequency || baseConfig.frequency || 'domingo';
 
+    const requestedQuotaAccount =
+      configData.defaultAccountId !== undefined
+        ? liveState.accounts.find((a) => a.id === configData.defaultAccountId && a.active) ||
+          liveState.accounts.find((a) => a.id === configData.defaultAccountId)
+        : baseConfig.defaultAccountId
+        ? liveState.accounts.find((a) => a.id === baseConfig.defaultAccountId)
+        : resolveDefaultInflowAccount(liveState.accounts, liveState.settings);
+
     const nextConfig: QuotaConfig = {
       ...baseConfig,
       ...configData,
       amountInCents: sanitizedAmount,
       frequency,
       activeQuotaFeeId: targetFeeId,
+      defaultAccountId:
+        configData.defaultAccountId === ''
+          ? undefined
+          : requestedQuotaAccount?.id || baseConfig.defaultAccountId,
+      defaultAccountName:
+        configData.defaultAccountId === ''
+          ? undefined
+          : requestedQuotaAccount?.name || configData.defaultAccountName || baseConfig.defaultAccountName,
       updatedAt: now,
       updatedByUserId: currentUser.id,
       updatedByName: currentUser.name,
@@ -7034,6 +7087,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   category: quotaFeeCategory,
                   periodicity: quotaFeePeriodicity,
                   amountInCents: sanitizedAmount,
+                  accountId: nextConfig.defaultAccountId,
+                  accountName: nextConfig.defaultAccountName,
                   active: true,
                   year: prev.settings.currentYear,
                 }
@@ -7048,6 +7103,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
               periodicity: quotaFeePeriodicity,
               amountInCents: sanitizedAmount,
               targetCategory: 'todas',
+              accountId: nextConfig.defaultAccountId,
+              accountName: nextConfig.defaultAccountName,
               active: true,
               year: prev.settings.currentYear,
             },
@@ -7071,7 +7128,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     logAction(
       'treasury',
       'ATUALIZACAO_VALOR_QUOTA',
-      `Valor da quota definido para ${formatKz(sanitizedAmount)} (${frequency === 'domingo' ? 'Cada Domingo' : 'Mensal'}) por ${currentUser.name}`,
+      `Valor da quota definido para ${formatKz(sanitizedAmount)} (${frequency === 'domingo' ? 'Cada Domingo' : 'Mensal'}${nextConfig.defaultAccountName ? ` · Conta alocada: ${nextConfig.defaultAccountName}` : ''}) por ${currentUser.name}`,
       targetFeeId,
       quotaFeeTitle
     );
@@ -7152,18 +7209,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       quotaFee = createdFeeToAdd;
     }
 
-    const targetAccountId =
-      (data.accountId && liveState.accounts.some((a) => a.id === data.accountId))
-        ? data.accountId
-        : (data.paymentMethod === 'numerario'
-            ? liveState.accounts.find((a) => a.type === 'caixa')?.id ||
-              liveState.accounts.find((a) => a.active)?.id ||
-              liveState.accounts[0]?.id
-            : liveState.accounts.find((a) => a.type === 'banco')?.id ||
-              liveState.accounts.find((a) => a.active)?.id ||
-              liveState.accounts[0]?.id) || liveState.accounts[0]?.id;
-
-    const targetAccount = liveState.accounts.find((a) => a.id === targetAccountId) || liveState.accounts[0];
+    const targetAccount =
+      (data.accountId && liveState.accounts.find((a) => a.id === data.accountId)) ||
+      resolveFeeTargetAccount({
+        feeDefinitionId: quotaFee?.id || feeId,
+        fees: liveState.fees,
+        accounts: liveState.accounts,
+        settings: liveState.settings,
+        paymentMethod: data.paymentMethod,
+      }) ||
+      liveState.accounts.find((a) => a.active) ||
+      liveState.accounts[0];
     if (!targetAccount) {
       return {
         success: false,
@@ -7307,8 +7363,16 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
+    const quotaConfig = resolveQuotaConfig(curState.settings, curState.fees);
     const targetAccount =
-      curState.accounts.find((a) => a.id === data.accountId) ||
+      (data.accountId && curState.accounts.find((a) => a.id === data.accountId)) ||
+      resolveFeeTargetAccount({
+        feeDefinitionId: quotaConfig.activeQuotaFeeId || DEFAULT_QUOTA_FEE_ID,
+        fees: curState.fees,
+        accounts: curState.accounts,
+        settings: curState.settings,
+        paymentMethod: data.paymentMethod,
+      }) ||
       curState.accounts.find((a) => a.active) ||
       curState.accounts[0];
     if (!targetAccount) {
@@ -7318,7 +7382,6 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    const quotaConfig = resolveQuotaConfig(curState.settings, curState.fees);
     const feeId = quotaConfig.activeQuotaFeeId || DEFAULT_QUOTA_FEE_ID;
     let quotaFee =
       curState.fees.find((f) => f.id === feeId) ||
@@ -11659,7 +11722,15 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const memberName = linkedMember.fullName || currentUser.name;
 
     const nextId = `PRF-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
-    const selectedAccount = liveState.accounts.find((a) => a.id === data.accountId) || liveState.accounts[0];
+    const resolvedAccountDetail = resolveFeeTargetAccountDetail({
+      feeDefinitionId: data.feeDefinitionId,
+      fees: liveState.fees,
+      accounts: liveState.accounts,
+      settings: liveState.settings,
+      paymentMethod: data.paymentMethod,
+      fallbackAccountId: data.accountId,
+    });
+    const selectedAccount = resolvedAccountDetail.account || liveState.accounts[0];
 
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 8);
@@ -11870,12 +11941,20 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const existingRecNumbers = liveState.receipts.map((r) => r.receiptNumber);
       const receiptNumber = generateNextDocumentNumber('REC', currentYear, existingRecNumbers);
 
+      const resolvedProofAccount = resolveFeeTargetAccountDetail({
+        feeDefinitionId: proof.feeDefinitionId,
+        fees: liveState.fees,
+        accounts: liveState.accounts,
+        settings: liveState.settings,
+        paymentMethod: proof.paymentMethod,
+        fallbackAccountId: proof.accountId,
+      }).account;
       const stipulatedAccount =
         (targetAccountIdOverride
           ? liveState.accounts.find((a) => a.id === targetAccountIdOverride && a.active) ||
             liveState.accounts.find((a) => a.id === targetAccountIdOverride)
           : undefined) ||
-        liveState.accounts.find((a) => a.id === proof.accountId) ||
+        resolvedProofAccount ||
         liveState.accounts.find((a) => a.active) ||
         liveState.accounts[0];
       const stipulatedAccountId = stipulatedAccount?.id || proof.accountId || '';
@@ -12568,6 +12647,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       feeInput: fullFeeInput,
       enrollmentConfig: enrollmentCfg,
       accounts: baseState.accounts || [],
+      fees: baseState.fees || [],
+      settings: baseState.settings,
       nowISO: now,
       resubmittedFromProofId: targetMember.reconfirmationFeeProofId,
     });
@@ -13677,13 +13758,75 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true, config: nextConfig };
   };
 
+  const updateDefaultInflowAccount = (accountId: string) => {
+    if (
+      currentUser.role === 'vice_tesoureiro' ||
+      (!can('treasury', 'EDIT') &&
+        !can('treasury', 'CONFIGURE_ACCOUNT_SPLITS') &&
+        !can('treasury', 'CONFIGURE_QUOTAS') &&
+        !can('treasury', 'CREATE_ACCOUNT') &&
+        currentUser.role !== 'admin_tecnico')
+    ) {
+      return {
+        success: false,
+        error: 'Não possui permissão para definir a conta padrão onde os valores de entrada devem estar.',
+      };
+    }
+
+    const liveState = stateRef.current;
+    const targetAcc =
+      liveState.accounts.find((a) => a.id === accountId && a.active) ||
+      liveState.accounts.find((a) => a.id === accountId);
+    if (!targetAcc) {
+      return {
+        success: false,
+        error: 'Selecione uma conta financeira institucional válida e ativa.',
+      };
+    }
+
+    const now = getNowISOString();
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'treasury',
+      'DEFINICAO_CONTA_PADRAO_ENTRADA',
+      `Conta padrão de entradas definida para "${targetAcc.name}" por ${currentUser.name}.`,
+      targetAcc.id,
+      targetAcc.name
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        settings: {
+          ...prev.settings,
+          defaultInflowAccountId: targetAcc.id,
+        },
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    return { success: true, account: targetAcc };
+  };
+
   const createFeeDefinition = (data: Omit<FeeDefinition, 'id'>) => {
     if (!can('treasury', 'CREATE_RUBRIC')) {
       return { success: false, error: 'Não possui permissão para criar novas rubricas financeiras.' };
     }
     const now = getNowISOString();
+    const liveState = stateRef.current;
+    const resolvedAccount =
+      (data.accountId
+        ? liveState.accounts.find((a) => a.id === data.accountId)
+        : undefined) || resolveDefaultInflowAccount(liveState.accounts, liveState.settings);
+
     const newFee: FeeDefinition = {
       ...data,
+      accountId: resolvedAccount?.id || undefined,
+      accountName: resolvedAccount?.name || data.accountName || undefined,
       id: `FEE-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
     };
     const auditEntry = createAuditLog(
@@ -13692,7 +13835,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUser.role,
       'treasury',
       'CRIACAO_RUBRICA',
-      `Nova rubrica criada: ${data.title}`,
+      `Nova rubrica criada: ${data.title}${resolvedAccount ? ` (Conta de destino: ${resolvedAccount.name})` : ''}`,
       newFee.id,
       data.title
     );
@@ -13713,13 +13856,26 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Não possui permissão para atualizar rubricas financeiras.' };
     }
     const now = getNowISOString();
+    const liveState = stateRef.current;
+    const resolvedUpdates: Partial<FeeDefinition> = { ...data };
+    if (data.accountId !== undefined) {
+      if (!data.accountId) {
+        resolvedUpdates.accountId = undefined;
+        resolvedUpdates.accountName = undefined;
+      } else {
+        const matched = liveState.accounts.find((a) => a.id === data.accountId);
+        resolvedUpdates.accountId = matched?.id || data.accountId;
+        resolvedUpdates.accountName = matched?.name || data.accountName;
+      }
+    }
+
     const auditEntry = createAuditLog(
       currentUser.id,
       currentUser.name,
       currentUser.role,
       'treasury',
       'ATUALIZACAO_RUBRICA',
-      `Rubrica atualizada: ${id}`,
+      `Rubrica atualizada: ${data.title || id}${resolvedUpdates.accountName ? ` (Conta: ${resolvedUpdates.accountName})` : ''}`,
       id,
       data.title || ''
     );
@@ -13727,21 +13883,32 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (prev) => {
         const activeQuotaId = resolveQuotaConfig(prev.settings, prev.fees).activeQuotaFeeId;
         const shouldSyncQuotaAmount =
-          id === activeQuotaId && typeof data.amountInCents === 'number' && data.amountInCents >= 0;
+          id === activeQuotaId && typeof resolvedUpdates.amountInCents === 'number' && resolvedUpdates.amountInCents >= 0;
+        const shouldSyncQuotaAccount =
+          id === activeQuotaId && data.accountId !== undefined;
 
-        const updatedFees = prev.fees.map((f) => (f.id === id ? { ...f, ...data } : f));
-        const nextSettings = shouldSyncQuotaAmount
-          ? {
-              ...prev.settings,
-              quotaConfig: {
-                ...resolveQuotaConfig(prev.settings, updatedFees),
-                amountInCents: Math.round(data.amountInCents!),
-                updatedAt: now,
-                updatedByUserId: currentUser.id,
-                updatedByName: currentUser.name,
-              },
-            }
-          : prev.settings;
+        const updatedFees = prev.fees.map((f) => (f.id === id ? { ...f, ...resolvedUpdates } : f));
+        const nextSettings =
+          shouldSyncQuotaAmount || shouldSyncQuotaAccount
+            ? {
+                ...prev.settings,
+                quotaConfig: {
+                  ...resolveQuotaConfig(prev.settings, updatedFees),
+                  ...(shouldSyncQuotaAmount
+                    ? { amountInCents: Math.round(resolvedUpdates.amountInCents!) }
+                    : {}),
+                  ...(shouldSyncQuotaAccount
+                    ? {
+                        defaultAccountId: resolvedUpdates.accountId,
+                        defaultAccountName: resolvedUpdates.accountName,
+                      }
+                    : {}),
+                  updatedAt: now,
+                  updatedByUserId: currentUser.id,
+                  updatedByName: currentUser.name,
+                },
+              }
+            : prev.settings;
 
         return {
           ...prev,
@@ -15412,6 +15579,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         deleteTreasuryAccount,
         transferTreasuryFunds,
         updateAccountSplitConfig,
+        updateDefaultInflowAccount,
         createUserAccount,
         createSelfServiceMemberAccount,
         approvePendingMemberAccount,
