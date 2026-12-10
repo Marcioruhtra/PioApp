@@ -59,6 +59,7 @@ import {
   calculateMemberQuotaSummary,
   calculateMonthlyReconciliationPreview,
   findMatchingReceiptForProof,
+  findMatchingReceiptsForProof,
   getRubricsCatalogFees,
   getSelectableInstitutionalFees,
   getTodayISODate,
@@ -2418,9 +2419,9 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                               req.protocolNumber === p.memberId ||
                               `INS-${req.protocolNumber}` === p.memberId)
                         );
-                        const matchingReceipt = isConfirmed
-                          ? findMatchingReceiptForProof(p, state.receipts)
-                          : undefined;
+                        const matchingReceipts = isConfirmed
+                          ? findMatchingReceiptsForProof(p, state.receipts).allReceipts
+                          : [];
 
                         return (
                           <div
@@ -2460,6 +2461,11 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                 {p.isReconfirmationFee && (
                                   <span className="text-[10px] px-2 py-0.5 rounded font-semibold bg-indigo-50 text-indigo-900 border border-indigo-200">
                                     Taxa de Reconfirmação
+                                  </span>
+                                )}
+                                {p.combinedQuotaSettlement?.includeOverdueQuotas && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded font-semibold bg-purple-50 text-purple-900 border border-purple-200">
+                                    Liquidação Conjunta (Taxa + Quotas)
                                   </span>
                                 )}
                                 {linkedEnrollment && (
@@ -2530,6 +2536,24 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                 </span>
                               </div>
 
+                              {p.combinedQuotaSettlement?.includeOverdueQuotas && (
+                                <div className="text-[11px] text-purple-900 bg-purple-50 px-2.5 py-1.5 rounded border border-purple-200 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                  {p.combinedQuotaSettlement.baseFeeAmountInCents > 0 && (
+                                    <span>
+                                      {p.combinedQuotaSettlement.baseFeeTitle}:{' '}
+                                      <strong>{formatKz(p.combinedQuotaSettlement.baseFeeAmountInCents)}</strong>
+                                    </span>
+                                  )}
+                                  {p.combinedQuotaSettlement.quotaAmountInCents > 0 && (
+                                    <span>
+                                      {p.combinedQuotaSettlement.quotaFeeTitle} (
+                                      {p.combinedQuotaSettlement.quotaPeriodsCount} período(s)):{' '}
+                                      <strong>{formatKz(p.combinedQuotaSettlement.quotaAmountInCents)}</strong>
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
                               {p.notes && (
                                 <div className="text-[11px] text-slate-600 bg-slate-50 px-2.5 py-1.5 rounded border border-slate-200 mt-1">
                                   <strong>Nota do membro:</strong> {p.notes}
@@ -2561,8 +2585,9 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                 </span>
                               </button>
 
-                              {matchingReceipt && (
+                              {matchingReceipts.map((matchingReceipt) => (
                                 <button
+                                  key={matchingReceipt.id}
                                   type="button"
                                   onClick={() => {
                                     const member = state.members.find(
@@ -2600,7 +2625,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                   <Printer className="w-3.5 h-3.5" />
                                   <span>Recibo {matchingReceipt.receiptNumber}</span>
                                 </button>
-                              )}
+                              ))}
 
                               {isPending && canAnalyzeProofs && (() => {
                                 const proofAccountDetail = resolveFeeTargetAccountDetail({

@@ -11,7 +11,12 @@ import {
 } from '../../services/enrollmentService';
 import { useClub } from '../../context/ClubContext';
 import { MemberRegistrationForm } from './MemberRegistrationForm';
-import { resolveFeeTargetAccountDetail } from '../../services/quotaService';
+import {
+  calculateMemberQuotaSummary,
+  DEFAULT_QUOTA_FEE_ID,
+  resolveFeeTargetAccountDetail,
+  resolveQuotaConfig,
+} from '../../services/quotaService';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -94,6 +99,55 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
         member.reconfirmationFeeStatus === 'isento_diretor')
   );
   const showFeeInSummary = isFeeEnabled && !alreadyFeeSettledThisPeriod;
+
+  const activeQuotaCfg = resolveQuotaConfig(state.settings, state.fees || []);
+  const quotaFeeId = activeQuotaCfg.activeQuotaFeeId || DEFAULT_QUOTA_FEE_ID;
+  const quotaFeeDef = (state.fees || []).find((f) => f.id === quotaFeeId);
+  const quotaSummary = calculateMemberQuotaSummary(
+    member,
+    activeQuotaCfg,
+    state.fees || [],
+    state.receipts || [],
+    getTodayISODate(),
+    state.quotaWaivers || []
+  );
+  const hasOverdueQuotas = quotaSummary.balanceDueInCents > 0;
+  const quotaTargetAccountDetail = resolveFeeTargetAccountDetail({
+    feeDefinitionId: quotaFeeId,
+    fees: state.fees,
+    accounts: state.accounts,
+    settings: state.settings,
+  });
+  const overdueQuotasPeriodsCount = Math.max(1, quotaSummary.remainingPeriods || 1);
+  const overdueQuotasFeeTitle = quotaFeeDef?.title || 'Quota Institucional';
+  const overdueQuotasPeriodLabel = `Quotas em Atraso (${overdueQuotasPeriodsCount} ${
+    quotaSummary.frequency === 'mensal' ? 'mês/meses' : 'domingo(s)'
+  })`;
+  const overdueQuotasInfo = hasOverdueQuotas
+    ? {
+        amountInCents: quotaSummary.balanceDueInCents,
+        periodsCount: overdueQuotasPeriodsCount,
+        frequency: quotaSummary.frequency,
+        feeDefinitionId: quotaFeeId,
+        feeTitle: overdueQuotasFeeTitle,
+        periodLabel: overdueQuotasPeriodLabel,
+        targetAccountName: quotaTargetAccountDetail.account?.name,
+      }
+    : undefined;
+
+  const [includeOverdueQuotas, setIncludeOverdueQuotas] = useState(false);
+  const isCombinedQuotaSelected = Boolean(hasOverdueQuotas && includeOverdueQuotas);
+  const showSummaryPaymentSection = showFeeInSummary || hasOverdueQuotas;
+  const showSummaryPaymentControls = showFeeInSummary || isCombinedQuotaSelected;
+  const isSummaryPaymentMandatory = Boolean(
+    (showFeeInSummary && isFeeRequired) || isCombinedQuotaSelected
+  );
+  const summaryBaseFeeInCents = showFeeInSummary
+    ? enrollmentFeeConfig?.enrollmentFeeAmountInCents || 0
+    : 0;
+  const summaryTotalPaymentInCents =
+    summaryBaseFeeInCents +
+    (isCombinedQuotaSelected ? quotaSummary.balanceDueInCents : 0);
 
   const [feeMode, setFeeMode] = useState<'pagar_agora' | 'numerario_presencial' | 'pagar_depois'>(
     'pagar_agora'
@@ -194,16 +248,20 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
     if (!eligibility.canQuickReconfirm || isQuickSubmitting) return;
     setQuickError(null);
 
-    if (showFeeInSummary) {
-      if (isFeeRequired && feeMode !== 'pagar_agora' && feeMode !== 'numerario_presencial') {
+    if (showSummaryPaymentControls) {
+      if (isSummaryPaymentMandatory && feeMode !== 'pagar_agora' && feeMode !== 'numerario_presencial') {
         setQuickError(
-          'A taxa de inscrição é obrigatória no ato da reconfirmação. Escolha pagamento digital com comprovativo ou entrega em numerário na Tesouraria.'
+          isCombinedQuotaSelected
+            ? 'Para liquidar as quotas em atraso em conjunto, selecione pagamento com comprovativo ou entrega em numerário na Tesouraria.'
+            : 'A taxa de inscrição é obrigatória no ato da reconfirmação. Escolha pagamento digital com comprovativo ou entrega em numerário na Tesouraria.'
         );
         return;
       }
       if (feeMode === 'pagar_agora' && (!feeAttachmentBase64 || !feeAttachmentFileName)) {
         setQuickError(
-          'Anexe o comprovativo de pagamento da taxa de inscrição para concluir a reconfirmação.'
+          isCombinedQuotaSelected
+            ? 'Anexe o comprovativo único do pagamento para concluir a reconfirmação.'
+            : 'Anexe o comprovativo de pagamento da taxa de inscrição para concluir a reconfirmação.'
         );
         return;
       }
@@ -212,21 +270,49 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
     setIsQuickSubmitting(true);
     try {
       const basePayload = buildQuickUnchangedReconfirmationInput(member);
-      const payload: MemberReconfirmationInput = showFeeInSummary
+      const effectiveAccount = showFeeInSummary
+        ? defaultAccount
+        : quotaTargetAccountDetail.account || defaultAccount;
+      const payload: MemberReconfirmationInput = showSummaryPaymentControls
         ? {
             ...basePayload,
             enrollmentFeePaymentMode: feeMode,
             enrollmentFeeDefinitionId: enrollmentFeeConfig?.enrollmentFeeDefinitionId,
             enrollmentFeeTitle:
               enrollmentFeeConfig?.enrollmentFeeTitle || 'Taxa de Inscrição (Reconfirmação)',
-            enrollmentFeeAmountInCents: enrollmentFeeConfig?.enrollmentFeeAmountInCents || 0,
+            enrollmentFeeAmountInCents: summaryBaseFeeInCents,
+            includeOverdueQuotasInPayment: isCombinedQuotaSelected,
+            overdueQuotasAmountInCents:
+              isCombinedQuotaSelected && overdueQuotasInfo
+                ? overdueQuotasInfo.amountInCents
+                : undefined,
+            overdueQuotasPeriodsCount:
+              isCombinedQuotaSelected && overdueQuotasInfo
+                ? overdueQuotasInfo.periodsCount
+                : undefined,
+            overdueQuotasFeeDefinitionId:
+              isCombinedQuotaSelected && overdueQuotasInfo
+                ? overdueQuotasInfo.feeDefinitionId
+                : undefined,
+            overdueQuotasFeeTitle:
+              isCombinedQuotaSelected && overdueQuotasInfo
+                ? overdueQuotasInfo.feeTitle
+                : undefined,
+            overdueQuotasPeriodLabel:
+              isCombinedQuotaSelected && overdueQuotasInfo
+                ? overdueQuotasInfo.periodLabel
+                : undefined,
             enrollmentFeePaymentMethod:
               feeMode === 'numerario_presencial'
                 ? 'numerario'
                 : normalizeEnrollmentPaymentMethod(feeMethod),
             enrollmentFeePaymentDate: feeDate || getTodayISODate(),
-            enrollmentFeeAccountId: feeAccountId || defaultAccount?.id || '',
-            enrollmentFeeAccountName: feeAccountName || defaultAccount?.name || '',
+            enrollmentFeeAccountId: showFeeInSummary
+              ? feeAccountId || effectiveAccount?.id || ''
+              : effectiveAccount?.id || feeAccountId || '',
+            enrollmentFeeAccountName: showFeeInSummary
+              ? feeAccountName || effectiveAccount?.name || ''
+              : effectiveAccount?.name || feeAccountName || '',
             enrollmentFeeAttachmentFileName:
               feeMode === 'pagar_agora' ? feeAttachmentFileName : undefined,
             enrollmentFeeAttachmentBase64:
@@ -286,8 +372,15 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
         data.enrollmentFeeTitle ||
         enrollmentFeeConfig?.enrollmentFeeTitle ||
         'Taxa de Inscrição (Reconfirmação)',
-      enrollmentFeeAmountInCents:
-        data.enrollmentFeeAmountInCents || enrollmentFeeConfig?.enrollmentFeeAmountInCents,
+      enrollmentFeeAmountInCents: showFeeInSummary
+        ? data.enrollmentFeeAmountInCents || enrollmentFeeConfig?.enrollmentFeeAmountInCents
+        : 0,
+      includeOverdueQuotasInPayment: data.includeOverdueQuotasInPayment,
+      overdueQuotasAmountInCents: data.overdueQuotasAmountInCents,
+      overdueQuotasPeriodsCount: data.overdueQuotasPeriodsCount,
+      overdueQuotasFeeDefinitionId: data.overdueQuotasFeeDefinitionId,
+      overdueQuotasFeeTitle: data.overdueQuotasFeeTitle,
+      overdueQuotasPeriodLabel: data.overdueQuotasPeriodLabel,
       enrollmentFeePaymentMethod: data.enrollmentFeePaymentMethod,
       enrollmentFeePaymentDate: data.enrollmentFeePaymentDate,
       enrollmentFeeAccountId: data.enrollmentFeeAccountId,
@@ -572,162 +665,230 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
               </div>
             </div>
 
-            {/* SECÇÃO DE TAXA DE INSCRIÇÃO NA RECONFIRMAÇÃO (1 CLIQUE) */}
-            {showFeeInSummary && enrollmentFeeConfig && (
+            {/* SECÇÃO DE TAXA E/OU LIQUIDAÇÃO CONJUNTA COM QUOTAS NA RECONFIRMAÇÃO (1 CLIQUE) */}
+            {showSummaryPaymentSection && (
               <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-slate-800/70 space-y-3.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                     <Banknote className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>Taxa de Inscrição na Reconfirmação</span>
+                    <span>
+                      {showFeeInSummary
+                        ? isCombinedQuotaSelected
+                          ? 'Liquidação Conjunta: Taxa de Reconfirmação + Quotas em Atraso'
+                          : 'Taxa de Inscrição na Reconfirmação'
+                        : 'Quotas em Atraso · Liquidação na Reconfirmação'}
+                    </span>
                   </div>
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                      isFeeRequired
-                        ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700'
-                        : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700'
-                    }`}
-                  >
-                    {isFeeRequired
-                      ? 'Pagamento Obrigatório no Ato (Libera Login após Tesouraria)'
-                      : 'Opcional no Ato (Ou Regularizar Depois)'}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-start justify-between gap-3 bg-white dark:bg-slate-900/70 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800/50">
-                  <div>
-                    <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                      {enrollmentFeeConfig.enrollmentFeeTitle || 'Taxa de Inscrição'}
-                    </div>
-                    <div className="text-lg font-black text-emerald-800 dark:text-emerald-300 font-mono">
-                      {formatKz(enrollmentFeeConfig.enrollmentFeeAmountInCents || 0)}
-                    </div>
-                  </div>
-                  {(enrollmentFeeConfig.enrollmentFeeAccountName ||
-                    enrollmentFeeConfig.enrollmentFeeAccountNumber) && (
-                    <div className="text-left sm:text-right">
-                      <div className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                        <Building2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-                        <span>{enrollmentFeeConfig.enrollmentFeeAccountName || 'Conta do Clube'}</span>
-                      </div>
-                      {enrollmentFeeConfig.enrollmentFeeAccountNumber && (
-                        <div className="font-mono text-[11px] font-bold text-blue-900 dark:text-blue-300 mt-0.5">
-                          {enrollmentFeeConfig.enrollmentFeeAccountNumber}
-                        </div>
-                      )}
-                    </div>
+                  {showFeeInSummary && enrollmentFeeConfig && (
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                        isFeeRequired
+                          ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700'
+                          : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700'
+                      }`}
+                    >
+                      {isFeeRequired
+                        ? 'Pagamento Obrigatório no Ato (Libera Login após Tesouraria)'
+                        : 'Opcional no Ato (Ou Regularizar Depois)'}
+                    </span>
                   )}
                 </div>
 
-                {enrollmentFeeConfig.enrollmentFeeInstructions && (
-                  <p className="text-[11px] text-slate-700 dark:text-slate-300 bg-white/80 dark:bg-slate-900/50 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 leading-relaxed">
-                    <strong>Instruções da Tesouraria:</strong>{' '}
-                    {enrollmentFeeConfig.enrollmentFeeInstructions}
-                  </p>
+                {hasOverdueQuotas && overdueQuotasInfo && (
+                  <label
+                    className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
+                      isCombinedQuotaSelected
+                        ? 'bg-blue-50/90 dark:bg-blue-950/40 border-blue-400 dark:border-blue-700'
+                        : 'bg-white dark:bg-slate-900/70 border-amber-300 dark:border-amber-700 hover:bg-amber-50/40 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isCombinedQuotaSelected}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setIncludeOverdueQuotas(checked);
+                        if (checked && feeMode === 'pagar_depois') {
+                          setFeeMode('pagar_agora');
+                        }
+                      }}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer"
+                    />
+                    <div className="flex-1 min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {showFeeInSummary
+                            ? 'Liquidar Quotas em Atraso em Conjunto (1 único comprovativo)'
+                            : 'Liquidar Quotas em Atraso juntamente com a Reconfirmação'}
+                        </span>
+                        <span className="font-mono font-black text-amber-800 dark:text-amber-300">
+                          +{formatKz(overdueQuotasInfo.amountInCents)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                        Dívida detetada:{' '}
+                        <strong>
+                          {overdueQuotasInfo.periodsCount}{' '}
+                          {overdueQuotasInfo.frequency === 'mensal' ? 'mês/meses' : 'domingo(s)'}
+                        </strong>{' '}
+                        em atraso ({overdueQuotasInfo.feeTitle}).
+                        {overdueQuotasInfo.targetAccountName
+                          ? ` Crédito alocado para: ${overdueQuotasInfo.targetAccountName}.`
+                          : ''}
+                      </p>
+                    </div>
+                  </label>
                 )}
 
-                {isFeeRequired && (
-                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-[11px]">
-                    <strong>Atenção ao Login:</strong> Como a taxa é obrigatória neste período, o seu acesso ao sistema com as suas credenciais permanecerá bloqueado até que o Tesoureiro aprove o comprovativo ou confirme o recebimento em numerário (ou o Diretor dispense o pagamento).
-                  </div>
-                )}
-
-                {isFeeRequired ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFeeAttachmentError(null);
-                        setFeeMode('pagar_agora');
-                      }}
-                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
-                        feeMode === 'pagar_agora'
-                          ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
-                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
-                      }`}
-                    >
-                      <div className="font-bold flex items-center gap-1.5">
-                        <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                        <span>Pagar agora e anexar comprovativo</span>
+                {showSummaryPaymentControls && (
+                  <>
+                    <div className="flex flex-wrap items-start justify-between gap-3 bg-white dark:bg-slate-900/70 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800/50">
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                          {showFeeInSummary && isCombinedQuotaSelected
+                            ? 'Total Conjunto a Liquidar'
+                            : showFeeInSummary
+                            ? enrollmentFeeConfig?.enrollmentFeeTitle || 'Taxa de Inscrição'
+                            : `${overdueQuotasFeeTitle} (${overdueQuotasPeriodsCount} período(s))`}
+                        </div>
+                        <div className="text-lg font-black text-emerald-800 dark:text-emerald-300 font-mono">
+                          {formatKz(summaryTotalPaymentInCents)}
+                        </div>
+                        {showFeeInSummary && isCombinedQuotaSelected && overdueQuotasInfo && (
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                            Taxa Base: <strong>{formatKz(summaryBaseFeeInCents)}</strong> + Quotas (
+                            {overdueQuotasInfo.periodsCount}{' '}
+                            {overdueQuotasInfo.frequency === 'mensal' ? 'mês/meses' : 'domingo(s)'}):{' '}
+                            <strong>{formatKz(overdueQuotasInfo.amountInCents)}</strong>
+                          </div>
+                        )}
                       </div>
-                      <p className="text-[11px] opacity-80 mt-0.5">
-                        Transferência Bancária, Depósito ou Multicaixa Express com envio de talão.
-                      </p>
-                    </button>
+                      {(enrollmentFeeConfig?.enrollmentFeeAccountName ||
+                        enrollmentFeeConfig?.enrollmentFeeAccountNumber) && (
+                        <div className="text-left sm:text-right">
+                          <div className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                            <Building2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                            <span>{enrollmentFeeConfig.enrollmentFeeAccountName || 'Conta do Clube'}</span>
+                          </div>
+                          {enrollmentFeeConfig.enrollmentFeeAccountNumber && (
+                            <div className="font-mono text-[11px] font-bold text-blue-900 dark:text-blue-300 mt-0.5">
+                              {enrollmentFeeConfig.enrollmentFeeAccountNumber}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFeeAttachmentError(null);
-                        setFeeMode('numerario_presencial');
-                      }}
-                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
-                        feeMode === 'numerario_presencial'
-                          ? 'border-amber-600 bg-amber-50 dark:bg-amber-900/30 text-amber-950 dark:text-amber-200 ring-1 ring-amber-500'
-                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-amber-400'
-                      }`}
-                    >
-                      <div className="font-bold flex items-center gap-1.5">
-                        <Banknote className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
-                        <span>Entregar em Numerário na Tesouraria</span>
-                      </div>
-                      <p className="text-[11px] opacity-80 mt-0.5">
-                        Ficará pendente de confirmação presencial de entrega pelo Tesoureiro.
+                    {enrollmentFeeConfig?.enrollmentFeeInstructions && (
+                      <p className="text-[11px] text-slate-700 dark:text-slate-300 bg-white/80 dark:bg-slate-900/50 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 leading-relaxed">
+                        <strong>Instruções da Tesouraria:</strong>{' '}
+                        {enrollmentFeeConfig.enrollmentFeeInstructions}
                       </p>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFeeAttachmentError(null);
-                        setFeeMode('pagar_agora');
-                      }}
-                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
-                        feeMode === 'pagar_agora'
-                          ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
-                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
-                      }`}
-                    >
-                      <div className="font-bold flex items-center gap-1.5">
-                        <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                        <span>Pagar agora e enviar comprovativo</span>
-                      </div>
-                      <p className="text-[11px] opacity-80 mt-0.5">
-                        Segue diretamente para conferência em Comprovativos Reportados.
-                      </p>
-                    </button>
+                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFeeAttachmentError(null);
-                        setFeeMode('pagar_depois');
-                      }}
-                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
-                        feeMode === 'pagar_depois'
-                          ? 'border-blue-700 bg-blue-50 dark:bg-blue-900/30 text-blue-950 dark:text-blue-200 ring-1 ring-blue-600'
-                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-400'
-                      }`}
-                    >
-                      <div className="font-bold flex items-center gap-1.5">
-                        <Banknote className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-                        <span>Regularizar depois na Tesouraria</span>
+                    {showFeeInSummary && isFeeRequired && (
+                      <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-[11px]">
+                        <strong>Atenção ao Login:</strong> Como a taxa é obrigatória neste período, o seu acesso ao sistema com as suas credenciais permanecerá bloqueado até que o Tesoureiro aprove o comprovativo ou confirme o recebimento em numerário (ou o Diretor dispense o pagamento).
                       </div>
-                      <p className="text-[11px] opacity-80 mt-0.5">
-                        Conclua a reconfirmação agora e regularize a taxa posteriormente.
-                      </p>
-                    </button>
-                  </div>
-                )}
+                    )}
 
-                {feeMode === 'numerario_presencial' && (
-                  <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-lg space-y-2.5 text-amber-950 dark:text-amber-200">
-                    <p className="text-[11px] leading-relaxed">
-                      Ao marcar esta opção, declara que entregará{' '}
-                      <strong>{formatKz(enrollmentFeeConfig.enrollmentFeeAmountInCents || 0)}</strong>{' '}
-                      em numerário diretamente ao Tesoureiro. A sua ficha reconfirmada aguardará a confirmação presencial pelo Tesoureiro para liberar o login.
-                    </p>
+                    {isSummaryPaymentMandatory ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFeeAttachmentError(null);
+                            setFeeMode('pagar_agora');
+                          }}
+                          className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                            feeMode === 'pagar_agora'
+                              ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
+                          }`}
+                        >
+                          <div className="font-bold flex items-center gap-1.5">
+                            <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                            <span>Pagar agora e anexar comprovativo</span>
+                          </div>
+                          <p className="text-[11px] opacity-80 mt-0.5">
+                            Transferência Bancária, Depósito ou Multicaixa Express com envio de talão.
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFeeAttachmentError(null);
+                            setFeeMode('numerario_presencial');
+                          }}
+                          className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                            feeMode === 'numerario_presencial'
+                              ? 'border-amber-600 bg-amber-50 dark:bg-amber-900/30 text-amber-950 dark:text-amber-200 ring-1 ring-amber-500'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-amber-400'
+                          }`}
+                        >
+                          <div className="font-bold flex items-center gap-1.5">
+                            <Banknote className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                            <span>Entregar em Numerário na Tesouraria</span>
+                          </div>
+                          <p className="text-[11px] opacity-80 mt-0.5">
+                            Ficará pendente de confirmação presencial de entrega pelo Tesoureiro.
+                          </p>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFeeAttachmentError(null);
+                            setFeeMode('pagar_agora');
+                          }}
+                          className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                            feeMode === 'pagar_agora'
+                              ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
+                          }`}
+                        >
+                          <div className="font-bold flex items-center gap-1.5">
+                            <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                            <span>Pagar agora e enviar comprovativo</span>
+                          </div>
+                          <p className="text-[11px] opacity-80 mt-0.5">
+                            Segue diretamente para conferência em Comprovativos Reportados.
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFeeAttachmentError(null);
+                            setFeeMode('pagar_depois');
+                          }}
+                          className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                            feeMode === 'pagar_depois'
+                              ? 'border-blue-700 bg-blue-50 dark:bg-blue-900/30 text-blue-950 dark:text-blue-200 ring-1 ring-blue-600'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-400'
+                          }`}
+                        >
+                          <div className="font-bold flex items-center gap-1.5">
+                            <Banknote className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                            <span>Regularizar depois na Tesouraria</span>
+                          </div>
+                          <p className="text-[11px] opacity-80 mt-0.5">
+                            Conclua a reconfirmação agora e regularize a taxa posteriormente.
+                          </p>
+                        </button>
+                      </div>
+                    )}
+
+                    {feeMode === 'numerario_presencial' && (
+                      <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-lg space-y-2.5 text-amber-950 dark:text-amber-200">
+                        <p className="text-[11px] leading-relaxed">
+                          Ao marcar esta opção, declara que entregará{' '}
+                          <strong>{formatKz(summaryTotalPaymentInCents)}</strong>{' '}
+                          em numerário diretamente ao Tesoureiro. A entrega aguardará confirmação presencial pelo Tesoureiro.
+                        </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
@@ -800,7 +961,19 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
                         <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
                           Conta de Destino
                         </label>
-                        {feeTargetDetail.isLinkedToRubric && feeTargetDetail.account ? (
+                        {!showFeeInSummary &&
+                        isCombinedQuotaSelected &&
+                        quotaTargetAccountDetail.isLinkedToRubric &&
+                        quotaTargetAccountDetail.account ? (
+                          <div className="p-2 border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 rounded-lg text-xs text-blue-950 dark:text-blue-200">
+                            <div className="font-bold">{quotaTargetAccountDetail.account.name}</div>
+                            <div className="text-[10px] opacity-80">
+                              Vinculada automaticamente à rubrica das quotas.
+                            </div>
+                          </div>
+                        ) : showFeeInSummary &&
+                          feeTargetDetail.isLinkedToRubric &&
+                          feeTargetDetail.account ? (
                           <div className="p-2 border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 rounded-lg text-xs text-blue-950 dark:text-blue-200">
                             <div className="font-bold">{feeTargetDetail.account.name}</div>
                             <div className="text-[10px] opacity-80">
@@ -865,6 +1038,8 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
                           <span className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-300">
                             {isProcessingFeeAttachment
                               ? 'A processar comprovativo...'
+                              : isCombinedQuotaSelected
+                              ? 'Anexar Comprovativo Único (PDF, JPG, PNG)'
                               : 'Anexar Comprovativo da Taxa (PDF, JPG, PNG)'}
                           </span>
                           <input
@@ -877,6 +1052,8 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
                       )}
                     </div>
                   </div>
+                )}
+                  </>
                 )}
               </div>
             )}
@@ -942,11 +1119,17 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
                     <>
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>
-                        {showFeeInSummary
+                        {showSummaryPaymentControls
                           ? feeMode === 'numerario_presencial'
-                            ? 'Confirmar Dados e Declarar Numerário'
+                            ? isCombinedQuotaSelected
+                              ? 'Confirmar Dados e Declarar Numerário Conjunto'
+                              : 'Confirmar Dados e Declarar Numerário'
                             : feeMode === 'pagar_agora'
-                            ? 'Confirmar Dados e Enviar Taxa'
+                            ? isCombinedQuotaSelected && showFeeInSummary
+                              ? 'Confirmar Dados e Enviar Taxa + Quotas'
+                              : isCombinedQuotaSelected
+                              ? 'Confirmar Dados e Enviar Quotas'
+                              : 'Confirmar Dados e Enviar Taxa'
                             : 'Sim, os meus dados continuam iguais'
                           : 'Sim, os meus dados continuam iguais'}
                       </span>
@@ -982,6 +1165,7 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
             accounts={state.accounts || []}
             fees={state.fees || []}
             hideEnrollmentFeeSection={alreadyFeeSettledThisPeriod}
+            overdueQuotasInfo={overdueQuotasInfo}
             onSubmit={handleFormSubmit}
             onCancel={onCancel}
             submitLabel="Submeter Reconfirmação Atualizada"

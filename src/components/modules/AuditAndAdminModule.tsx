@@ -1210,7 +1210,7 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
                     <span>Limpeza do Sistema: Liberar Espaço no Armazenamento da Nuvem</span>
                   </h2>
                   <p className="text-xs text-amber-950 mt-1 max-w-2xl leading-relaxed">
-                    Executa a eliminação de registos e publicações volumosas (documentos oficiais gerados, comprovativos de pagamento reportados no portal, atividades, reuniões, atas, avisos, editais, solicitações, sugestões para a Direção, recibos, despesas e registos de auditoria), reduzindo o consumo de espaço no banco de dados na nuvem.
+                    Executa a eliminação de registos e publicações volumosas (documentos oficiais gerados, comprovativos de inscrição/reconfirmação bem-sucedida, comprovativos de pagamento reportados no portal, atividades, reuniões, atas, avisos, editais, solicitações, sugestões para a Direção, recibos, despesas e registos de auditoria), reduzindo o consumo de espaço no banco de dados na nuvem.
                     <br />
                     <span className="font-semibold text-emerald-800 mt-1 inline-block">
                       ✓ Mantém 100% intactos: Saldo das contas bancárias, Membros registados (ativos e arquivados), Módulos, Medalhas e Desenvolvimento dos Membros, Uploads e Documentos anexados nas fichas dos membros e Contas de login no sistema.
@@ -1753,7 +1753,7 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
                   <span>O que será ELIMINADO (Espaço):</span>
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-[11px] text-amber-900/90 pl-1">
-                  <li><strong>Solicitações de Inscrição Já Analisadas</strong>: Todas as inscrições validadas ou recusadas são limpas para libertar espaço na nuvem (os uploads já transferidos para a ficha do membro continuam preservados).</li>
+                  <li><strong>Solicitações de Inscrição Já Analisadas e Comprovativos de Inscrição/Reconfirmação</strong>: Todas as inscrições validadas ou recusadas e os comprovativos de inscrição/reconfirmação bem-sucedida são limpos para libertar espaço na nuvem (os uploads já transferidos para a ficha do membro continuam preservados).</li>
                   <li><strong>Todos os Documentos Oficiais</strong> gerados e ficheiros de arquivo.</li>
                   <li><strong>Comprovativos de Pagamento Reportados no Portal</strong> (uploads anexados nas fichas dos membros não são apagados).</li>
                   <li><strong>Todas as Atividades e Reuniões</strong>, atas oficiais e tarefas.</li>

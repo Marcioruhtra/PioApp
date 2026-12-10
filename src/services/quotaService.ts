@@ -1577,13 +1577,25 @@ export function findMatchingReceiptForProof(
   receipts: PaymentReceipt[] = []
 ): PaymentReceipt | undefined {
   if (!proof || !Array.isArray(receipts)) return undefined;
+  if (proof.linkedReceiptId) {
+    const exact = receipts.find((r) => r.id === proof.linkedReceiptId);
+    if (exact) return exact;
+  }
+  if (proof.linkedQuotaReceiptId) {
+    const exactQuota = receipts.find((r) => r.id === proof.linkedQuotaReceiptId);
+    if (exactQuota) return exactQuota;
+  }
+  const combinedBaseAmount = proof.combinedQuotaSettlement?.includeOverdueQuotas
+    ? proof.combinedQuotaSettlement.baseFeeAmountInCents
+    : undefined;
   return (
     receipts.find(
       (r) =>
         r.memberId === proof.memberId &&
         Boolean(proof.referenceCode) &&
         r.referenceOrProof === proof.referenceCode &&
-        r.amountPaidInCents === proof.amountInCents
+        (r.amountPaidInCents === proof.amountInCents ||
+          (combinedBaseAmount !== undefined && combinedBaseAmount > 0 && r.amountPaidInCents === combinedBaseAmount))
     ) ||
     receipts.find(
       (r) =>
@@ -1593,4 +1605,54 @@ export function findMatchingReceiptForProof(
         (!proof.createdAt || !r.paidAt || r.paidAt >= proof.createdAt)
     )
   );
+}
+
+/**
+ * Localiza os recibos emitidos a partir de um comprovativo confirmado (incluindo liquidação conjunta de taxa + quotas em atraso).
+ */
+export function findMatchingReceiptsForProof(
+  proof: PaymentProofReport,
+  receipts: PaymentReceipt[] = []
+): { mainReceipt?: PaymentReceipt; quotaReceipt?: PaymentReceipt; allReceipts: PaymentReceipt[] } {
+  if (!proof || !Array.isArray(receipts)) {
+    return { allReceipts: [] };
+  }
+
+  let mainReceipt = proof.linkedReceiptId
+    ? receipts.find((r) => r.id === proof.linkedReceiptId)
+    : undefined;
+  let quotaReceipt = proof.linkedQuotaReceiptId
+    ? receipts.find((r) => r.id === proof.linkedQuotaReceiptId)
+    : undefined;
+
+  if (!mainReceipt) {
+    mainReceipt = findMatchingReceiptForProof(proof, receipts);
+  }
+
+  if (!quotaReceipt && proof.combinedQuotaSettlement?.includeOverdueQuotas && proof.combinedQuotaSettlement.quotaAmountInCents > 0) {
+    const settlement = proof.combinedQuotaSettlement;
+    quotaReceipt = receipts.find(
+      (r) =>
+        r.id !== mainReceipt?.id &&
+        r.memberId === proof.memberId &&
+        r.feeDefinitionId === settlement.quotaFeeDefinitionId &&
+        r.amountPaidInCents === settlement.quotaAmountInCents &&
+        (Boolean(proof.referenceCode) && r.referenceOrProof === proof.referenceCode
+          ? true
+          : !proof.createdAt || !r.paidAt || r.paidAt >= proof.createdAt)
+    );
+  }
+
+  if (mainReceipt && quotaReceipt && mainReceipt.id === quotaReceipt.id) {
+    // Caso o comprovativo seja exclusivamente de quotas em atraso sem taxa base
+    mainReceipt = undefined;
+  }
+
+  const allReceipts: PaymentReceipt[] = [];
+  if (mainReceipt) allReceipts.push(mainReceipt);
+  if (quotaReceipt && !allReceipts.some((r) => r.id === quotaReceipt!.id)) {
+    allReceipts.push(quotaReceipt);
+  }
+
+  return { mainReceipt, quotaReceipt, allReceipts };
 }

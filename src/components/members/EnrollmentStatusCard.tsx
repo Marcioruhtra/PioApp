@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Download,
   Edit3,
   Eye,
   EyeOff,
@@ -17,6 +18,7 @@ import {
   Lock,
   MessageSquare,
   Paperclip,
+  Printer,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -27,15 +29,26 @@ import {
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { Modal } from '../common/Modal';
+import { PrintDocumentModal } from '../common/PrintDocumentModal';
+import { ProtocolSheetModal } from './ProtocolSheetModal';
 import { MemberRegistrationForm } from './MemberRegistrationForm';
 import {
   AttachmentQualityStatus,
+  EnrollmentCompletionCertificate,
   Member,
   MemberEnrollmentRequest,
+  OfficialDocument,
   PaymentMethod,
+  PaymentReceipt,
   UserAccount,
 } from '../../types';
-import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO, getTodayISODate } from '../../utils/date';
+import {
+  evaluateIdentityCardValidity,
+  formatDateAO,
+  formatDateTimeAO,
+  getAngolaCurrentYear,
+  getTodayISODate,
+} from '../../utils/date';
 import { formatKz } from '../../utils/currency';
 import {
   ALL_ENROLLMENT_EDIT_SCOPES,
@@ -46,9 +59,13 @@ import {
   formatRequestedDocumentsSummary,
   getEnrollmentPhaseInfo,
   isAutoArchivedForNonReconfirmation,
+  normalizeIdentityCardNumber,
   resolveMemberDocumentationStatus,
 } from '../../services/enrollmentService';
-import { resolveFeeTargetAccountDetail } from '../../services/quotaService';
+import {
+  findMatchingReceiptsForProof,
+  resolveFeeTargetAccountDetail,
+} from '../../services/quotaService';
 import { processProofFile } from '../../utils/fileUpload';
 import {
   analyzeFileQuality,
@@ -60,6 +77,11 @@ import {
 } from '../common/AttachmentQualityBadge';
 import { ROLE_LABELS } from '../../services/permissionService';
 import { canMemberCreateSelfServiceAccount } from '../../services/accountSyncService';
+import {
+  downloadEnrollmentCompletionCertificatePdf,
+  downloadOfficialReceiptPdf,
+  downloadProtocolSheetPdf,
+} from '../../utils/officialPdfDownload';
 
 interface EnrollmentStatusCardProps {
   request?: MemberEnrollmentRequest;
@@ -122,6 +144,8 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
   const [isResubmitModalOpen, setIsResubmitModalOpen] = useState(false);
   const [isCandidateEditModalOpen, setIsCandidateEditModalOpen] = useState(false);
   const [candidateEditSuccessMsg, setCandidateEditSuccessMsg] = useState<string | null>(null);
+  const [printedReceiptDoc, setPrintedReceiptDoc] = useState<OfficialDocument | null>(null);
+  const [protocolSheetMode, setProtocolSheetMode] = useState<'member' | 'request' | null>(null);
 
   const activeAccounts = (state.accounts || []).filter((a) => a.active);
   const reconfTargetDetail = resolveFeeTargetAccountDetail({
@@ -213,6 +237,158 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
           p.memberId === request.protocolNumber
       )
     : undefined;
+
+  const requestConfirmedReceipts: PaymentReceipt[] = React.useMemo(() => {
+    if (!request) return [];
+    const results: PaymentReceipt[] = [];
+    const pushUnique = (rec?: PaymentReceipt) => {
+      if (!rec || rec.isCancelled) return;
+      if (!results.some((x) => x.id === rec.id)) {
+        results.push(rec);
+      }
+    };
+    if (linkedFeeProof && linkedFeeProof.status === 'confirmado') {
+      findMatchingReceiptsForProof(linkedFeeProof, state.receipts).allReceipts.forEach(pushUnique);
+    }
+    const enrollFeeId =
+      request.enrollmentFeeReported?.feeDefinitionId ||
+      state.settings.enrollmentConfig?.enrollmentFeeDefinitionId ||
+      'FEE-INSCRICAO';
+    for (const r of state.receipts || []) {
+      if (r.isCancelled) continue;
+      const matchesProto = r.memberId === request.protocolNumber;
+      const matchesCreatedMemberFee =
+        Boolean(request.createdMemberId) &&
+        r.memberId === request.createdMemberId &&
+        (r.feeDefinitionId === enrollFeeId ||
+          (Boolean(linkedFeeProof?.referenceCode) &&
+            r.referenceOrProof === linkedFeeProof?.referenceCode));
+      if (matchesProto || matchesCreatedMemberFee) {
+        pushUnique(r);
+      }
+    }
+    return results;
+  }, [request, linkedFeeProof, state.receipts, state.settings.enrollmentConfig]);
+
+  const registeredMemberReconfProof = React.useMemo(() => {
+    if (!registeredMember) return undefined;
+    const proofs = state.paymentProofs || [];
+    if (registeredMember.reconfirmationFeeProofId) {
+      const exact = proofs.find((p) => p.id === registeredMember.reconfirmationFeeProofId);
+      if (exact) return exact;
+    }
+    return proofs
+      .filter(
+        (p) =>
+          p.isReconfirmationFee &&
+          (p.memberId === registeredMember.id || p.memberId === registeredMember.manualNumber)
+      )
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))[0];
+  }, [registeredMember, state.paymentProofs]);
+
+  const memberConfirmedReceipts: PaymentReceipt[] = React.useMemo(() => {
+    if (!registeredMember) return [];
+    const results: PaymentReceipt[] = [];
+    const pushUnique = (rec?: PaymentReceipt) => {
+      if (!rec || rec.isCancelled) return;
+      if (!results.some((x) => x.id === rec.id)) {
+        results.push(rec);
+      }
+    };
+    const proofsForMember = (state.paymentProofs || [])
+      .filter(
+        (p) =>
+          p.status === 'confirmado' &&
+          (p.id === registeredMember.reconfirmationFeeProofId ||
+            (p.isReconfirmationFee &&
+              (p.memberId === registeredMember.id || p.memberId === registeredMember.manualNumber)) ||
+            (Boolean(registeredMember.enrollmentProtocol) &&
+              p.enrollmentProtocol === registeredMember.enrollmentProtocol))
+      )
+      .sort((a, b) => (b.verifiedAt || b.createdAt || '').localeCompare(a.verifiedAt || a.createdAt || ''));
+
+    for (const prf of proofsForMember) {
+      findMatchingReceiptsForProof(prf, state.receipts).allReceipts.forEach(pushUnique);
+    }
+
+    const enrollFeeId =
+      state.settings.enrollmentConfig?.enrollmentFeeDefinitionId || 'FEE-INSCRICAO';
+    for (const r of state.receipts || []) {
+      if (r.isCancelled) continue;
+      if (
+        (r.memberId === registeredMember.id || r.memberId === registeredMember.manualNumber) &&
+        (r.feeDefinitionId === enrollFeeId ||
+          (registeredMemberReconfProof?.referenceCode &&
+            r.referenceOrProof === registeredMemberReconfProof.referenceCode))
+      ) {
+        pushUnique(r);
+      }
+    }
+    return results;
+  }, [
+    registeredMember,
+    registeredMemberReconfProof,
+    state.paymentProofs,
+    state.receipts,
+    state.settings.enrollmentConfig,
+  ]);
+
+  const matchingCertificates = React.useMemo(() => {
+    const list = state.enrollmentCertificates || [];
+    const normBI = normalizeIdentityCardNumber(
+      registeredMember?.identityCardNumber || request?.identityCardNumber || ''
+    );
+    const proto = registeredMember?.enrollmentProtocol || request?.protocolNumber;
+    const matched = list.filter((c) => {
+      if (!c) return false;
+      if (
+        registeredMember &&
+        (c.memberId === registeredMember.id || c.memberManualNumber === registeredMember.manualNumber)
+      ) {
+        return true;
+      }
+      if (request?.createdMemberId && c.memberId === request.createdMemberId) {
+        return true;
+      }
+      if (proto && c.enrollmentProtocol === proto) {
+        return true;
+      }
+      if (normBI && normalizeIdentityCardNumber(c.identityCardNumber) === normBI) {
+        return true;
+      }
+      return false;
+    });
+    const uniqueMap = new Map<string, EnrollmentCompletionCertificate>();
+    for (const cert of matched) {
+      if (!uniqueMap.has(cert.id)) uniqueMap.set(cert.id, cert);
+    }
+    return Array.from(uniqueMap.values()).sort((a, b) =>
+      (b.issuedAt || '').localeCompare(a.issuedAt || '')
+    );
+  }, [state.enrollmentCertificates, registeredMember, request]);
+
+  const buildReceiptDocument = (receipt: PaymentReceipt, memberRef?: Member): OfficialDocument => ({
+    id: receipt.id,
+    documentNumber: receipt.receiptNumber,
+    documentType: 'recibo',
+    title: `Recibo Oficial - ${receipt.memberName}`,
+    year: state.settings.currentYear || getAngolaCurrentYear(),
+    issuedToName: receipt.memberName,
+    issuedToMemberId: memberRef?.manualNumber || receipt.memberId,
+    issuedByUserId: receipt.treasurerUserId,
+    issuedByName: receipt.treasurerName,
+    issuedByRole: receipt.treasurerRole,
+    issuedAt: receipt.paidAt,
+    contentData: {
+      valor: formatKz(receipt.amountPaidInCents),
+      mes: receipt.periodLabel,
+      metodo: receipt.paymentMethod,
+      memberId: memberRef?.manualNumber || receipt.memberId,
+      rubrica: receipt.feeTitle,
+    },
+    isCancelled: receipt.isCancelled || false,
+    cancellationReason: receipt.cancellationReason,
+  });
 
   const accountEligibility =
     selfServiceAccount && registeredMember
@@ -773,7 +949,11 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                     <Banknote className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
                     <span>
                       {registeredMember.reconfirmationFeePaymentMode === 'numerario_presencial'
-                        ? 'Taxa de Reconfirmação: Aguardando Confirmação de Numerário pelo Tesoureiro'
+                        ? registeredMemberReconfProof?.combinedQuotaSettlement?.includeOverdueQuotas
+                          ? 'Liquidação Conjunta (Taxa + Quotas): Aguardando Confirmação de Numerário'
+                          : 'Taxa de Reconfirmação: Aguardando Confirmação de Numerário pelo Tesoureiro'
+                        : registeredMemberReconfProof?.combinedQuotaSettlement?.includeOverdueQuotas
+                        ? 'Liquidação Conjunta (Taxa + Quotas): Comprovativo em Conferência'
                         : 'Taxa de Reconfirmação: Comprovativo em Conferência pela Tesouraria'}
                     </span>
                   </div>
@@ -782,7 +962,23 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                       ? 'Selecionou entregar o valor em numerário presencialmente ao Tesoureiro. O seu acesso com credenciais permanecerá bloqueado até o Tesoureiro confirmar a receção dos valores.'
                       : 'O seu comprovativo de pagamento encontra-se em "Comprovativos Reportados" a aguardar verificação do Tesoureiro. O seu acesso com credenciais será desbloqueado assim que for confirmado.'}
                   </p>
-                  {registeredMember.reconfirmationFeeAmountInCents ? (
+                  {registeredMemberReconfProof?.combinedQuotaSettlement?.includeOverdueQuotas ? (
+                    <div className="p-2 rounded bg-white/80 dark:bg-slate-900/60 border border-amber-200 dark:border-amber-800/60 text-[11px] space-y-0.5">
+                      <div>
+                        <strong>Taxa base:</strong>{' '}
+                        {formatKz(
+                          registeredMemberReconfProof.combinedQuotaSettlement.baseFeeAmountInCents
+                        )}{' '}
+                        + <strong>Quotas em atraso ({registeredMemberReconfProof.combinedQuotaSettlement.quotaPeriodsCount} período(s)):</strong>{' '}
+                        {formatKz(
+                          registeredMemberReconfProof.combinedQuotaSettlement.quotaAmountInCents
+                        )}
+                      </div>
+                      <div className="font-bold">
+                        Total conjunto reportado: {formatKz(registeredMemberReconfProof.amountInCents)}
+                      </div>
+                    </div>
+                  ) : registeredMember.reconfirmationFeeAmountInCents ? (
                     <p className="text-[11px] font-semibold">
                       Valor da Taxa: {formatKz(registeredMember.reconfirmationFeeAmountInCents)}
                     </p>
@@ -825,10 +1021,29 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                       </p>
                     )}
                     <p className="text-[11px] text-slate-700 dark:text-slate-300">
-                      Montante da taxa:{' '}
+                      {registeredMemberReconfProof?.combinedQuotaSettlement?.includeOverdueQuotas ? (
+                        <>
+                          Montante da liquidação conjunta (Taxa{' '}
+                          <strong>
+                            {formatKz(
+                              registeredMemberReconfProof.combinedQuotaSettlement.baseFeeAmountInCents
+                            )}
+                          </strong>{' '}
+                          + Quotas em atraso{' '}
+                          <strong>
+                            {formatKz(
+                              registeredMemberReconfProof.combinedQuotaSettlement.quotaAmountInCents
+                            )}
+                          </strong>
+                          ):{' '}
+                        </>
+                      ) : (
+                        <>Montante da taxa:{' '}</>
+                      )}
                       <strong className="text-indigo-900 dark:text-indigo-300">
                         {formatKz(
-                          registeredMember.reconfirmationFeeAmountInCents ||
+                          registeredMemberReconfProof?.amountInCents ||
+                            registeredMember.reconfirmationFeeAmountInCents ||
                             state.settings.enrollmentConfig?.enrollmentFeeAmountInCents ||
                             0
                         )}
@@ -1075,6 +1290,103 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
               )}
             </div>
           )}
+
+          {/* DOCUMENTOS OFICIAIS & RECIBOS DO MEMBRO */}
+          <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 text-[11px]">
+                <FileText className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
+                <span>Documentos Oficiais e Recibos para Download / Impressão</span>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setProtocolSheetMode('member')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/60 text-blue-950 dark:text-blue-200 border border-blue-200 dark:border-blue-800 font-bold text-[11px] transition-colors cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Ver / Imprimir Ficha-Protocolo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadProtocolSheetPdf({
+                    settings: state.settings,
+                    registeredMember,
+                    request,
+                    linkedProof: registeredMemberReconfProof,
+                    receipts: memberConfirmedReceipts,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-bold text-[11px] transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Baixar Ficha-Protocolo (PDF)</span>
+              </button>
+
+              {memberConfirmedReceipts.map((rec) => (
+                <React.Fragment key={rec.id}>
+                  <button
+                    type="button"
+                    onClick={() => setPrintedReceiptDoc(buildReceiptDocument(rec, registeredMember))}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 font-bold text-[11px] transition-colors cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Recibo {rec.receiptNumber}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadOfficialReceiptPdf({
+                        receipt: rec,
+                        settings: state.settings,
+                        member: registeredMember,
+                        users: state.users,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] transition-colors cursor-pointer"
+                    title={`Baixar PDF do Recibo ${rec.receiptNumber}`}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>PDF ({rec.receiptNumber})</span>
+                  </button>
+                </React.Fragment>
+              ))}
+            </div>
+
+            {matchingCertificates.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                  <FileCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Comprovativo(s) Oficial(is) de Conclusão Bem-Sucedida Disponível(is):</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {matchingCertificates.map((cert) => (
+                    <button
+                      key={cert.id}
+                      type="button"
+                      onClick={() =>
+                        downloadEnrollmentCompletionCertificatePdf({
+                          certificate: cert,
+                          settings: state.settings,
+                          member: registeredMember,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {cert.type === 'inscricao'
+                          ? `Baixar Comprovativo de Inscrição (${cert.certificateNumber})`
+                          : `Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
 
           {reconfirmationInfo?.isReconfirmationOpen &&
             registeredMember.status !== 'transferido' &&
@@ -2166,8 +2478,119 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
               </div>
             )}
           </div>
+
+          {/* DOCUMENTOS OFICIAIS & RECIBO DO CANDIDATO (INSCRIÇÃO) */}
+          <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 text-[11px]">
+                <FileText className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
+                <span>Ficha-Protocolo de Inscrição &amp; Recibo Oficial</span>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setProtocolSheetMode('request')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/60 text-blue-950 dark:text-blue-200 border border-blue-200 dark:border-blue-800 font-bold text-[11px] transition-colors cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Ver / Imprimir Ficha-Protocolo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadProtocolSheetPdf({
+                    settings: state.settings,
+                    request,
+                    registeredMember,
+                    linkedProof: linkedFeeProof,
+                    receipts: requestConfirmedReceipts,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-bold text-[11px] transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Baixar Ficha-Protocolo (PDF)</span>
+              </button>
+
+              {requestConfirmedReceipts.map((rec) => (
+                <React.Fragment key={rec.id}>
+                  <button
+                    type="button"
+                    onClick={() => setPrintedReceiptDoc(buildReceiptDocument(rec, registeredMember))}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 font-bold text-[11px] transition-colors cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Recibo {rec.receiptNumber}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadOfficialReceiptPdf({
+                        receipt: rec,
+                        settings: state.settings,
+                        member: registeredMember,
+                        users: state.users,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] transition-colors cursor-pointer"
+                    title={`Baixar PDF do Recibo ${rec.receiptNumber}`}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>PDF ({rec.receiptNumber})</span>
+                  </button>
+                </React.Fragment>
+              ))}
+            </div>
+
+            {matchingCertificates.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                  <FileCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Comprovativo(s) Oficial(is) de Conclusão Bem-Sucedida Disponível(is):</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {matchingCertificates.map((cert) => (
+                    <button
+                      key={cert.id}
+                      type="button"
+                      onClick={() =>
+                        downloadEnrollmentCompletionCertificatePdf({
+                          certificate: cert,
+                          settings: state.settings,
+                          member: registeredMember,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {cert.type === 'inscricao'
+                          ? `Baixar Comprovativo de Inscrição (${cert.certificateNumber})`
+                          : `Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
+
+      <PrintDocumentModal
+        document={printedReceiptDoc}
+        onClose={() => setPrintedReceiptDoc(null)}
+      />
+
+      <ProtocolSheetModal
+        isOpen={protocolSheetMode !== null}
+        onClose={() => setProtocolSheetMode(null)}
+        request={protocolSheetMode === 'request' ? request : undefined}
+        registeredMember={protocolSheetMode === 'member' ? registeredMember : undefined}
+        linkedProof={protocolSheetMode === 'member' ? registeredMemberReconfProof : linkedFeeProof}
+        receipts={protocolSheetMode === 'member' ? memberConfirmedReceipts : requestConfirmedReceipts}
+      />
     </div>
   );
 };

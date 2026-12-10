@@ -7,6 +7,7 @@
       "properties": {
         "id": { "type": "string" },
         "musicItems": { "type": "array" },
+        "enrollmentCertificates": { "type": "array" },
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "updatedAt"]
@@ -206,6 +207,37 @@
         "reconfirmationCount": { "type": "number" }
       },
       "required": ["id", "manualNumber", "fullName", "birthDate", "identityCardNumber"]
+    },
+    "EnrollmentCompletionCertificate": {
+      "title": "EnrollmentCompletionCertificate",
+      "description": "Automatic official proof certificate generated upon successful completion of enrollment or reconfirmation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "certificateNumber": { "type": "string" },
+        "type": { "type": "string", "enum": ["inscricao", "reconfirmacao"] },
+        "title": { "type": "string" },
+        "memberId": { "type": "string" },
+        "memberName": { "type": "string" },
+        "memberManualNumber": { "type": "string" },
+        "identityCardNumber": { "type": "string" },
+        "birthDate": { "type": "string" },
+        "category": { "type": "string" },
+        "unitOrTeam": { "type": "string" },
+        "enrollmentProtocol": { "type": "string" },
+        "reconfirmationPeriodId": { "type": "string" },
+        "reconfirmationPeriodLabel": { "type": "string" },
+        "reconfirmationReviewId": { "type": "string" },
+        "feeReceiptNumbers": { "type": "array", "items": { "type": "string" } },
+        "feePaidAmountInCents": { "type": "number" },
+        "isFeeExemptByDirector": { "type": "boolean" },
+        "issuedAt": { "type": "string" },
+        "validatedByUserId": { "type": "string" },
+        "validatedByName": { "type": "string" },
+        "validatedByRole": { "type": "string" },
+        "notes": { "type": "string" }
+      },
+      "required": ["id", "certificateNumber", "type", "title", "memberId", "memberName", "memberManualNumber", "identityCardNumber", "category", "issuedAt"]
     },
     "Message": {
       "title": "Message",

@@ -212,6 +212,45 @@ export const ProofDocumentViewerModal: React.FC<ProofDocumentViewerModalProps> =
             </div>
           </div>
 
+          {proof.combinedQuotaSettlement?.includeOverdueQuotas && (
+            <div className="mt-3 p-3 rounded-lg bg-indigo-50 border border-indigo-200 text-xs space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-indigo-950">
+                  Liquidação Conjunta (Taxa + Quotas em Atraso)
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-100 text-indigo-900 border border-indigo-200">
+                  Recibos separados gerados na aprovação
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-indigo-900">
+                {proof.combinedQuotaSettlement.baseFeeAmountInCents > 0 && (
+                  <div className="bg-white/80 px-2.5 py-1.5 rounded border border-indigo-100 flex items-center justify-between gap-2">
+                    <span className="truncate">{proof.combinedQuotaSettlement.baseFeeTitle}</span>
+                    <strong className="font-mono shrink-0">
+                      {formatKz(proof.combinedQuotaSettlement.baseFeeAmountInCents)}
+                    </strong>
+                  </div>
+                )}
+                {proof.combinedQuotaSettlement.quotaAmountInCents > 0 && (
+                  <div className="bg-white/80 px-2.5 py-1.5 rounded border border-indigo-100 flex items-center justify-between gap-2">
+                    <span className="truncate">
+                      {proof.combinedQuotaSettlement.quotaFeeTitle} (
+                      {proof.combinedQuotaSettlement.quotaPeriodsCount} período(s))
+                    </span>
+                    <strong className="font-mono shrink-0">
+                      {formatKz(proof.combinedQuotaSettlement.quotaAmountInCents)}
+                    </strong>
+                  </div>
+                )}
+              </div>
+              {proof.status === 'confirmado' && (proof.linkedReceiptId || proof.linkedQuotaReceiptId) && (
+                <div className="text-[10px] text-indigo-900/90 font-medium">
+                  Registos emitidos em separado para Tesouraria e quitação de quotas do membro.
+                </div>
+              )}
+            </div>
+          )}
+
           {proof.attachmentFileName && (
             <div className="mt-3 pt-2.5 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-600">
               <span className="flex items-center gap-1.5">

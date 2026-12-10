@@ -42,6 +42,7 @@ import {
   TeamAward,
   ViceSecretaryAuthorizationRequest,
   TreasuryAccountTransfer,
+  EnrollmentCompletionCertificate,
 } from '../types';
 import {
   INITIAL_ACCOUNTS,
@@ -105,6 +106,7 @@ export interface ClubDatabaseState {
   musicItems?: MusicItem[];
   enrollmentRequests?: MemberEnrollmentRequest[];
   reconfirmationRequests?: MemberReconfirmationReviewRequest[];
+  enrollmentCertificates?: EnrollmentCompletionCertificate[];
   viceSecretaryAuthorizations?: ViceSecretaryAuthorizationRequest[];
   requests?: MemberPortalRequest[];
   teamChatMessages?: TeamChatMessage[];
@@ -163,6 +165,7 @@ export function createCleanCloudShellState(): ClubDatabaseState {
     musicItems: [],
     enrollmentRequests: [],
     reconfirmationRequests: [],
+    enrollmentCertificates: [],
     viceSecretaryAuthorizations: [],
     requests: [],
     teamChatMessages: [],
@@ -229,6 +232,7 @@ export function loadInitialState(): ClubDatabaseState {
     musicItems: INITIAL_MUSIC_ITEMS,
     enrollmentRequests: [],
     reconfirmationRequests: [],
+    enrollmentCertificates: [],
     viceSecretaryAuthorizations: [],
     requests: [],
     teamChatMessages: [],
@@ -275,6 +279,7 @@ export function resetToDemoData(): ClubDatabaseState {
     musicItems: INITIAL_MUSIC_ITEMS,
     enrollmentRequests: [],
     reconfirmationRequests: [],
+    enrollmentCertificates: [],
     viceSecretaryAuthorizations: [],
     requests: [],
     teamChatMessages: [],
@@ -370,6 +375,7 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
     musicItems: [],
     enrollmentRequests: [],
     reconfirmationRequests: [],
+    enrollmentCertificates: [],
     viceSecretaryAuthorizations: [],
     requests: [],
     teamChatMessages: [],
@@ -519,6 +525,7 @@ export function cleanSystemStorageSpace(
     reconfirmationRequests: (currentState.reconfirmationRequests || []).filter(
       (req) => req.status === 'pendente'
     ),
+    enrollmentCertificates: [],
     viceSecretaryAuthorizations: (currentState.viceSecretaryAuthorizations || []).filter(
       (req) => req.status === 'pendente'
     ),

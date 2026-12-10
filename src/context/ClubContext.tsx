@@ -191,6 +191,8 @@ import {
   validateReconfirmationFeeInput,
   buildReconfirmationFeeProofReport,
   buildQuickUnchangedReconfirmationInput,
+  buildEnrollmentCompletionCertificate,
+  upsertEnrollmentCompletionCertificate,
 } from '../services/enrollmentService';
 import { createAuditLog } from '../services/auditService';
 import { getAngolaCurrentYear, getNowISOString, formatDateAO, generateManualNumber } from '../utils/date';
@@ -487,6 +489,12 @@ interface ClubContextValue {
       | 'enrollmentFeeAttachmentQualityStatus'
       | 'enrollmentFeeAttachmentQualityNote'
       | 'enrollmentFeeNotes'
+      | 'includeOverdueQuotasInPayment'
+      | 'overdueQuotasAmountInCents'
+      | 'overdueQuotasPeriodsCount'
+      | 'overdueQuotasFeeDefinitionId'
+      | 'overdueQuotasFeeTitle'
+      | 'overdueQuotasPeriodLabel'
     >
   ) => Promise<{ success: boolean; member?: Member; error?: string }>;
   finalizeEnrollmentPeriodIfEnded: () => {
@@ -1176,6 +1184,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       musicItems: Array.isArray(remoteData.musicItems) ? remoteData.musicItems : (prev.musicItems || []),
       enrollmentRequests: reconciledEnrollments.enrollmentRequests,
       reconfirmationRequests: Array.isArray(remoteData.reconfirmationRequests) ? remoteData.reconfirmationRequests : [],
+      enrollmentCertificates: Array.isArray(remoteData.enrollmentCertificates) ? remoteData.enrollmentCertificates : [],
       requests: Array.isArray(remoteData.requests) ? remoteData.requests : [],
       teamChatMessages: Array.isArray(remoteData.teamChatMessages) ? remoteData.teamChatMessages : [],
       teamTasks: Array.isArray(remoteData.teamTasks) ? remoteData.teamTasks : [],
@@ -3587,6 +3596,43 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       options?.reason
     );
 
+    const linkedConfirmedProof =
+      linkedProof && linkedProof.status === 'confirmado' ? linkedProof : undefined;
+    const confirmedEnrollmentReceiptNumbers = linkedConfirmedProof
+      ? relinkedPayments.receipts
+          .filter(
+            (r) =>
+              !r.isCancelled &&
+              (r.id === linkedConfirmedProof.linkedReceiptId ||
+                r.id === linkedConfirmedProof.linkedQuotaReceiptId ||
+                r.receiptNumber === linkedConfirmedProof.linkedReceiptId ||
+                (Boolean(linkedConfirmedProof.referenceCode) &&
+                  r.referenceOrProof === linkedConfirmedProof.referenceCode &&
+                  (r.memberId === createdMember.id || r.memberId === targetReq.protocolNumber)))
+          )
+          .map((r) => r.receiptNumber)
+      : [];
+    const enrollmentCertificate = buildEnrollmentCompletionCertificate({
+      type: 'inscricao',
+      member: createdMember,
+      existingCertificates: state.enrollmentCertificates || [],
+      year: state.settings.currentYear || getAngolaCurrentYear(),
+      enrollmentProtocol: targetReq.protocolNumber,
+      feeReceiptNumbers: confirmedEnrollmentReceiptNumbers,
+      feePaidAmountInCents: linkedConfirmedProof?.amountInCents,
+      issuedAt: now,
+      validatedBy: {
+        id: currentUser.id,
+        name: currentUser.name,
+        role: currentUser.role,
+      },
+      notes: options?.reason?.trim() || undefined,
+    });
+    const nextEnrollmentCertificates = upsertEnrollmentCompletionCertificate(
+      state.enrollmentCertificates || [],
+      enrollmentCertificate
+    );
+
     const newState: ClubDatabaseState = {
       ...state,
       members: [createdMember, ...state.members],
@@ -3594,6 +3640,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       paymentProofs: relinkedPayments.paymentProofs,
       receipts: relinkedPayments.receipts,
       enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+      enrollmentCertificates: nextEnrollmentCertificates,
       auditLogs: [auditEntry, ...state.auditLogs],
       updatedAt: now,
     };
@@ -3932,6 +3979,42 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       options?.reason
     );
 
+    const linkedConfirmedProof =
+      linkedProof && linkedProof.status === 'confirmado' ? linkedProof : undefined;
+    const confirmedReentryReceiptNumbers = linkedConfirmedProof
+      ? relinkedPayments.receipts
+          .filter(
+            (r) =>
+              !r.isCancelled &&
+              (r.id === linkedConfirmedProof.linkedReceiptId ||
+                r.id === linkedConfirmedProof.linkedQuotaReceiptId ||
+                r.receiptNumber === linkedConfirmedProof.linkedReceiptId)
+          )
+          .map((r) => r.receiptNumber)
+      : [];
+    const reentryCertificate = buildEnrollmentCompletionCertificate({
+      type: 'inscricao',
+      member: updatedMember,
+      existingCertificates: state.enrollmentCertificates || [],
+      year: state.settings.currentYear || getAngolaCurrentYear(),
+      enrollmentProtocol: targetReq.protocolNumber,
+      feeReceiptNumbers: confirmedReentryReceiptNumbers,
+      feePaidAmountInCents: linkedConfirmedProof?.amountInCents,
+      issuedAt: now,
+      validatedBy: {
+        id: currentUser.id,
+        name: currentUser.name,
+        role: currentUser.role,
+      },
+      notes:
+        options?.reason?.trim() ||
+        `Reingresso validado na ficha existente (${updatedMember.manualNumber}).`,
+    });
+    const nextEnrollmentCertificates = upsertEnrollmentCompletionCertificate(
+      state.enrollmentCertificates || [],
+      reentryCertificate
+    );
+
     const newState: ClubDatabaseState = {
       ...state,
       members: nextMembers,
@@ -3939,6 +4022,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       paymentProofs: relinkedPayments.paymentProofs,
       receipts: relinkedPayments.receipts,
       enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+      enrollmentCertificates: nextEnrollmentCertificates,
       auditLogs: [auditEntry, ...state.auditLogs],
       updatedAt: now,
     };
@@ -4120,6 +4204,25 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         priority: 'alta',
       };
 
+      const directorEnrollmentCert = buildEnrollmentCompletionCertificate({
+        type: 'inscricao',
+        member: finalizedMember,
+        existingCertificates: state.enrollmentCertificates || [],
+        year: currentYear,
+        enrollmentProtocol: targetReq.protocolNumber,
+        issuedAt: now,
+        validatedBy: {
+          id: currentUser.id,
+          name: currentUser.name,
+          role: currentUser.role,
+        },
+        notes: finalReason,
+      });
+      const nextEnrollmentCertificates = upsertEnrollmentCompletionCertificate(
+        state.enrollmentCertificates || [],
+        directorEnrollmentCert
+      );
+
       const newState: ClubDatabaseState = {
         ...state,
         members: nextMembers,
@@ -4127,6 +4230,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         paymentProofs: relinked.paymentProofs,
         receipts: relinked.receipts,
         enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
+        enrollmentCertificates: nextEnrollmentCertificates,
         notifications: [notif, ...(state.notifications || [])],
         auditLogs: [auditEntry, ...state.auditLogs],
         updatedAt: now,
@@ -4308,6 +4412,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let accUsers = [...state.users];
     let accProofs = [...(state.paymentProofs || [])];
     let accReceipts = [...(state.receipts || [])];
+    let accCertificates = [...(state.enrollmentCertificates || [])];
     const currentYear = state.settings.currentYear || getAngolaCurrentYear();
     const activePeriodCfg = state.settings.enrollmentConfig;
     const activePeriodId =
@@ -4429,6 +4534,37 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       accProofs = relinked.paymentProofs;
       accReceipts = relinked.receipts;
 
+      const batchLinkedConfirmedProof =
+        linkedProof && linkedProof.status === 'confirmado' ? linkedProof : undefined;
+      const batchReceiptNums = batchLinkedConfirmedProof
+        ? accReceipts
+            .filter(
+              (r) =>
+                !r.isCancelled &&
+                (r.id === batchLinkedConfirmedProof.linkedReceiptId ||
+                  r.id === batchLinkedConfirmedProof.linkedQuotaReceiptId ||
+                  r.receiptNumber === batchLinkedConfirmedProof.linkedReceiptId)
+            )
+            .map((r) => r.receiptNumber)
+        : [];
+      const batchCert = buildEnrollmentCompletionCertificate({
+        type: 'inscricao',
+        member: createdMember,
+        existingCertificates: accCertificates,
+        year: currentYear,
+        enrollmentProtocol: req.protocolNumber,
+        feeReceiptNumbers: batchReceiptNums,
+        feePaidAmountInCents: batchLinkedConfirmedProof?.amountInCents,
+        issuedAt: now,
+        validatedBy: {
+          id: currentUser.id,
+          name: currentUser.name,
+          role: currentUser.role,
+        },
+        notes: options?.reason?.trim() || 'Inscrição validada em lote pela Secretaria.',
+      });
+      accCertificates = upsertEnrollmentCompletionCertificate(accCertificates, batchCert);
+
       approvedCount++;
       return markEnrollmentReviewed(req, 'aprovado', currentUser, {
         reason: options?.reason?.trim() || 'Inscrição validada em lote pela Secretaria',
@@ -4501,6 +4637,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       paymentProofs: accProofs,
       receipts: accReceipts,
       enrollmentRequests: nextRequests,
+      enrollmentCertificates: accCertificates,
       notifications: [...batchNotifications, ...(state.notifications || [])],
       auditLogs: [auditEntry, ...state.auditLogs],
       updatedAt: now,
@@ -5232,12 +5369,18 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       : null;
 
     const isFeeMandatory = Boolean(enrollmentCfg?.enrollmentFeeEnabled && enrollmentCfg?.enrollmentFeeRequired);
+    const hasBaseReconfFeeInProof = Boolean(
+      generatedFeeProof &&
+        (generatedFeeProof.combinedQuotaSettlement
+          ? generatedFeeProof.combinedQuotaSettlement.baseFeeAmountInCents > 0
+          : enrollmentCfg?.enrollmentFeeEnabled)
+    );
     const feePendingTreasury = Boolean(generatedFeeProof);
-    const deferActivationForMandatoryFee = Boolean(isFeeMandatory && feePendingTreasury);
+    const deferActivationForMandatoryFee = Boolean(isFeeMandatory && hasBaseReconfFeeInProof);
 
     const buildUpdatedMemberWithFeeMeta = (baseMember: Member): Member => {
       if (feeValidation.skipFeePayment) return baseMember;
-      if (generatedFeeProof) {
+      if (generatedFeeProof && hasBaseReconfFeeInProof) {
         return {
           ...baseMember,
           reconfirmationFeePeriodId: activePeriodId || baseMember.reconfirmationFeePeriodId,
@@ -5254,7 +5397,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           updatedAt: now,
         };
       }
-      if (feeValidation.resolvedMode === 'pagar_depois') {
+      if (feeValidation.resolvedMode === 'pagar_depois' && enrollmentCfg?.enrollmentFeeEnabled) {
         return {
           ...baseMember,
           reconfirmationFeePeriodId: activePeriodId || baseMember.reconfirmationFeePeriodId,
@@ -5350,16 +5493,20 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ];
 
       if (generatedFeeProof) {
+        const isCombinedProof = Boolean(generatedFeeProof.combinedQuotaSettlement?.includeOverdueQuotas);
         notificationsToAdd.push({
           id: `NOTIF-REC-FEE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          title:
-            feeValidation.resolvedMode === 'numerario_presencial'
-              ? 'Taxa de Reconfirmação Declarada em Numerário'
-              : 'Comprovativo de Taxa na Reconfirmação',
+          title: isCombinedProof
+            ? feeValidation.resolvedMode === 'numerario_presencial'
+              ? 'Liquidação Conjunta (Taxa + Quotas) em Numerário'
+              : 'Liquidação Conjunta (Taxa + Quotas) na Reconfirmação'
+            : feeValidation.resolvedMode === 'numerario_presencial'
+            ? 'Taxa de Reconfirmação Declarada em Numerário'
+            : 'Comprovativo de Taxa na Reconfirmação',
           message:
             feeValidation.resolvedMode === 'numerario_presencial'
-              ? `${targetMember.fullName} (${targetMember.manualNumber}) declarou entrega presencial em numerário (${formatKz(generatedFeeProof.amountInCents)}) na reconfirmação. Aguarda confirmação de entrega em Comprovativos Reportados.`
-              : `${targetMember.fullName} (${targetMember.manualNumber}) enviou o comprovativo da taxa de reconfirmação (${formatKz(generatedFeeProof.amountInCents)}) para validação da Tesouraria.`,
+              ? `${targetMember.fullName} (${targetMember.manualNumber}) declarou entrega presencial em numerário (${formatKz(generatedFeeProof.amountInCents)}${isCombinedProof ? ' · Taxa + Quotas em atraso' : ''}) na reconfirmação. Aguarda confirmação de entrega em Comprovativos Reportados.`
+              : `${targetMember.fullName} (${targetMember.manualNumber}) enviou ${isCombinedProof ? 'liquidação conjunta (Taxa + Quotas em atraso)' : 'o comprovativo da taxa de reconfirmação'} (${formatKz(generatedFeeProof.amountInCents)}) para validação da Tesouraria.`,
           timestamp: now,
           read: false,
           category: 'financial',
@@ -5466,16 +5613,20 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     ];
 
     if (generatedFeeProof) {
+      const isCombinedProof = Boolean(generatedFeeProof.combinedQuotaSettlement?.includeOverdueQuotas);
       notificationsToAdd.push({
         id: `NOTIF-REC-FEE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title:
-          feeValidation.resolvedMode === 'numerario_presencial'
-            ? 'Taxa de Reconfirmação Declarada em Numerário'
-            : 'Comprovativo de Taxa na Reconfirmação',
+        title: isCombinedProof
+          ? feeValidation.resolvedMode === 'numerario_presencial'
+            ? 'Liquidação Conjunta (Taxa + Quotas) em Numerário'
+            : 'Liquidação Conjunta (Taxa + Quotas) na Reconfirmação'
+          : feeValidation.resolvedMode === 'numerario_presencial'
+          ? 'Taxa de Reconfirmação Declarada em Numerário'
+          : 'Comprovativo de Taxa na Reconfirmação',
         message:
           feeValidation.resolvedMode === 'numerario_presencial'
-            ? `${updatedMember.fullName} (${updatedMember.manualNumber}) declarou entrega presencial em numerário (${formatKz(generatedFeeProof.amountInCents)}) na reconfirmação. Aguarda confirmação de entrega pelo Tesoureiro.`
-            : `${updatedMember.fullName} (${updatedMember.manualNumber}) enviou o comprovativo da taxa de reconfirmação (${formatKz(generatedFeeProof.amountInCents)}) para conferência da Tesouraria.`,
+            ? `${updatedMember.fullName} (${updatedMember.manualNumber}) declarou entrega presencial em numerário (${formatKz(generatedFeeProof.amountInCents)}${isCombinedProof ? ' · Taxa + Quotas em atraso' : ''}) na reconfirmação. Aguarda confirmação de entrega pelo Tesoureiro.`
+            : `${updatedMember.fullName} (${updatedMember.manualNumber}) enviou ${isCombinedProof ? 'liquidação conjunta (Taxa + Quotas em atraso)' : 'o comprovativo da taxa de reconfirmação'} (${formatKz(generatedFeeProof.amountInCents)}) para conferência da Tesouraria.`,
         timestamp: now,
         read: false,
         category: 'financial',
@@ -5501,6 +5652,34 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updatedMember.fullName
     );
 
+    const reconfYear = baseState.settings.currentYear || getAngolaCurrentYear();
+    const reconfPeriodLabel =
+      enrollmentCfg?.openDate && enrollmentCfg?.closeDate
+        ? `Ano ${reconfYear} (${formatDateAO(enrollmentCfg.openDate)} a ${formatDateAO(enrollmentCfg.closeDate)})`
+        : `Ano Social ${reconfYear}`;
+
+    let nextEnrollmentCertificates = baseState.enrollmentCertificates || [];
+    if (!deferActivationForMandatoryFee) {
+      const immediateReconfCert = buildEnrollmentCompletionCertificate({
+        type: 'reconfirmacao',
+        member: updatedMember,
+        existingCertificates: nextEnrollmentCertificates,
+        year: reconfYear,
+        reconfirmationPeriodId: activePeriodId,
+        reconfirmationPeriodLabel: reconfPeriodLabel,
+        issuedAt: now,
+        validatedBy:
+          currentUser?.id && currentUser.id !== 'USR-GUEST'
+            ? { id: currentUser.id, name: currentUser.name, role: currentUser.role }
+            : { name: 'Validação Automática do Sistema', role: 'membro' },
+        notes: 'Reconfirmação de dados concluída sem necessidade de análise adicional pela Secretaria.',
+      });
+      nextEnrollmentCertificates = upsertEnrollmentCompletionCertificate(
+        nextEnrollmentCertificates,
+        immediateReconfCert
+      );
+    }
+
     const newState: ClubDatabaseState = {
       ...baseState,
       members: nextMembers,
@@ -5509,6 +5688,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       paymentProofs: generatedFeeProof
         ? [generatedFeeProof, ...(baseState.paymentProofs || [])]
         : baseState.paymentProofs,
+      enrollmentCertificates: nextEnrollmentCertificates,
       notifications: [...notificationsToAdd, ...(baseState.notifications || [])],
       auditLogs: [auditEntry, ...(baseState.auditLogs || [])],
       updatedAt: now,
@@ -5601,6 +5781,63 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       reason
     );
 
+    const isBlockedByFee = isMemberBlockedByReconfirmationFee(
+      updatedMember,
+      state.settings.enrollmentConfig
+    ).blocked;
+    let nextEnrollmentCertificates = state.enrollmentCertificates || [];
+    if (!isBlockedByFee) {
+      const reconfYear = state.settings.currentYear || getAngolaCurrentYear();
+      const enrollmentCfg = state.settings.enrollmentConfig;
+      const reconfPeriodLabel =
+        enrollmentCfg?.openDate && enrollmentCfg?.closeDate
+          ? `Ano ${reconfYear} (${formatDateAO(enrollmentCfg.openDate)} a ${formatDateAO(enrollmentCfg.closeDate)})`
+          : `Ano Social ${reconfYear}`;
+      const linkedReconfProof = updatedReview.linkedFeeProofId
+        ? (state.paymentProofs || []).find((p) => p.id === updatedReview.linkedFeeProofId)
+        : undefined;
+      const confirmedReconfProof =
+        linkedReconfProof && linkedReconfProof.status === 'confirmado'
+          ? linkedReconfProof
+          : undefined;
+      const confirmedReceiptNumbers = confirmedReconfProof
+        ? (state.receipts || [])
+            .filter(
+              (r) =>
+                !r.isCancelled &&
+                (r.id === confirmedReconfProof.linkedReceiptId ||
+                  r.id === confirmedReconfProof.linkedQuotaReceiptId ||
+                  r.receiptNumber === confirmedReconfProof.linkedReceiptId)
+            )
+            .map((r) => r.receiptNumber)
+        : [];
+      const reconfReviewCert = buildEnrollmentCompletionCertificate({
+        type: 'reconfirmacao',
+        member: updatedMember,
+        existingCertificates: nextEnrollmentCertificates,
+        year: reconfYear,
+        reconfirmationPeriodId: updatedReview.periodId || enrollmentCfg?.periodId,
+        reconfirmationPeriodLabel: reconfPeriodLabel,
+        reconfirmationReviewId: updatedReview.id,
+        feeReceiptNumbers: confirmedReceiptNumbers,
+        feePaidAmountInCents: confirmedReconfProof?.amountInCents,
+        isFeeExemptByDirector: updatedMember.reconfirmationFeeStatus === 'isento_diretor',
+        issuedAt: now,
+        validatedBy: {
+          id: currentUser.id,
+          name: currentUser.name,
+          role: currentUser.role,
+        },
+        notes:
+          reason?.trim() ||
+          `Alterações da reconfirmação (${updatedReview.id}) validadas pela Secretaria.`,
+      });
+      nextEnrollmentCertificates = upsertEnrollmentCompletionCertificate(
+        nextEnrollmentCertificates,
+        reconfReviewCert
+      );
+    }
+
     const newState: ClubDatabaseState = {
       ...state,
       members: state.members.map((m) => (m.id === updatedMember.id ? updatedMember : m)),
@@ -5608,6 +5845,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       reconfirmationRequests: existingReviews.map((r) =>
         r.id === updatedReview.id ? updatedReview : r
       ),
+      enrollmentCertificates: nextEnrollmentCertificates,
       notifications: [newNotification, ...(state.notifications || [])],
       auditLogs: [auditEntry, ...state.auditLogs],
       updatedAt: now,
@@ -11939,10 +12177,18 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const existingRecNumbers = liveState.receipts.map((r) => r.receiptNumber);
-      const receiptNumber = generateNextDocumentNumber('REC', currentYear, existingRecNumbers);
+      const settlement = proof.combinedQuotaSettlement?.includeOverdueQuotas
+        ? proof.combinedQuotaSettlement
+        : undefined;
+      const baseFeeAmountInCents = settlement
+        ? Math.max(0, Math.round(settlement.baseFeeAmountInCents || 0))
+        : proof.amountInCents;
+      const quotaAmountInCents = settlement
+        ? Math.max(0, Math.round(settlement.quotaAmountInCents || 0))
+        : 0;
 
       const resolvedProofAccount = resolveFeeTargetAccountDetail({
-        feeDefinitionId: proof.feeDefinitionId,
+        feeDefinitionId: settlement?.baseFeeDefinitionId || proof.feeDefinitionId,
         fees: liveState.fees,
         accounts: liveState.accounts,
         settings: liveState.settings,
@@ -11959,37 +12205,107 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         liveState.accounts[0];
       const stipulatedAccountId = stipulatedAccount?.id || proof.accountId || '';
 
+      const quotaAccountDetail =
+        settlement && quotaAmountInCents > 0
+          ? resolveFeeTargetAccountDetail({
+              feeDefinitionId: settlement.quotaFeeDefinitionId,
+              fees: liveState.fees,
+              accounts: liveState.accounts,
+              settings: liveState.settings,
+              paymentMethod: proof.paymentMethod,
+              fallbackAccountId: stipulatedAccountId,
+            })
+          : undefined;
+      const quotaAccount =
+        (quotaAccountDetail?.isLinkedToRubric ? quotaAccountDetail.account : undefined) ||
+        stipulatedAccount ||
+        quotaAccountDetail?.account;
+      const quotaAccountId = quotaAccount?.id || stipulatedAccountId;
+
+      const isCashProof = proof.paymentMethod === 'numerario';
+      const resolvedMemberId =
+        finalizedMemberFromEnrollment?.id || matchingReconfMember?.id || proof.memberId;
+      const resolvedMemberName =
+        finalizedMemberFromEnrollment?.fullName || matchingReconfMember?.fullName || proof.memberName;
+
+      let baseReceipt: PaymentReceipt | undefined;
+      let quotaReceipt: PaymentReceipt | undefined;
+      let accumulatedRecNumbers = [...existingRecNumbers];
+
       const proofSplit = resolveInflowAccountCredits({
-        amountInCents: proof.amountInCents,
+        amountInCents: baseFeeAmountInCents,
         targetAccountId: stipulatedAccountId,
         accounts: liveState.accounts,
         splitConfig: liveState.settings.accountSplitConfig,
       });
 
-      const isCashProof = proof.paymentMethod === 'numerario';
-      const newReceipt: PaymentReceipt = {
-        id: receiptNumber,
-        receiptNumber,
-        memberId: finalizedMemberFromEnrollment?.id || matchingReconfMember?.id || proof.memberId,
-        memberName: finalizedMemberFromEnrollment?.fullName || matchingReconfMember?.fullName || proof.memberName,
-        feeDefinitionId: proof.feeDefinitionId,
-        feeTitle: proof.feeTitle,
-        periodLabel: isCashProof ? `Numerário · ${proof.referenceCode}` : `Ref: ${proof.referenceCode}`,
-        amountPaidInCents: proof.amountInCents,
-        paymentMethod: proof.paymentMethod,
-        referenceOrProof: proof.referenceCode,
-        treasurerUserId: currentUser.id,
-        treasurerName: currentUser.name,
-        treasurerRole: currentUser.role,
-        paidAt: now,
-        status: 'confirmado',
-        notes: isCashProof
-          ? `Recebimento em numerário confirmado presencialmente por ${currentUser.name} (Conta: ${proofSplit.primaryAccountName || proof.accountName || 'Geral'})`
-          : `Comprovativo validado por ${currentUser.name} (Conta: ${proofSplit.primaryAccountName || proof.accountName || 'Geral'})`,
-        accountId: proofSplit.primaryAccountId || stipulatedAccountId,
-        accountName: proofSplit.primaryAccountName || stipulatedAccount?.name || proof.accountName,
-        ...(proofSplit.isSplitApplied ? { splitAllocations: proofSplit.allocations } : {}),
-      };
+      if (baseFeeAmountInCents > 0) {
+        const receiptNumber = generateNextDocumentNumber('REC', currentYear, accumulatedRecNumbers);
+        accumulatedRecNumbers = [...accumulatedRecNumbers, receiptNumber];
+        baseReceipt = {
+          id: receiptNumber,
+          receiptNumber,
+          memberId: resolvedMemberId,
+          memberName: resolvedMemberName,
+          feeDefinitionId: settlement?.baseFeeDefinitionId || proof.feeDefinitionId,
+          feeTitle: settlement?.baseFeeTitle || proof.feeTitle,
+          periodLabel: isCashProof ? `Numerário · ${proof.referenceCode}` : `Ref: ${proof.referenceCode}`,
+          amountPaidInCents: baseFeeAmountInCents,
+          paymentMethod: proof.paymentMethod,
+          referenceOrProof: proof.referenceCode,
+          treasurerUserId: currentUser.id,
+          treasurerName: currentUser.name,
+          treasurerRole: currentUser.role,
+          paidAt: now,
+          status: 'confirmado',
+          notes: isCashProof
+            ? `Recebimento em numerário confirmado presencialmente por ${currentUser.name} (Conta: ${proofSplit.primaryAccountName || proof.accountName || 'Geral'})`
+            : `Comprovativo validado por ${currentUser.name} (Conta: ${proofSplit.primaryAccountName || proof.accountName || 'Geral'})`,
+          accountId: proofSplit.primaryAccountId || stipulatedAccountId,
+          accountName: proofSplit.primaryAccountName || stipulatedAccount?.name || proof.accountName,
+          ...(proofSplit.isSplitApplied ? { splitAllocations: proofSplit.allocations } : {}),
+        };
+      }
+
+      if (settlement && quotaAmountInCents > 0) {
+        const quotaRecNumber = generateNextDocumentNumber('REC', currentYear, accumulatedRecNumbers);
+        accumulatedRecNumbers = [...accumulatedRecNumbers, quotaRecNumber];
+        const quotaSplit = resolveInflowAccountCredits({
+          amountInCents: quotaAmountInCents,
+          targetAccountId: quotaAccountId,
+          accounts: liveState.accounts,
+          splitConfig: liveState.settings.accountSplitConfig,
+        });
+        quotaReceipt = {
+          id: quotaRecNumber,
+          receiptNumber: quotaRecNumber,
+          memberId: resolvedMemberId,
+          memberName: resolvedMemberName,
+          feeDefinitionId: settlement.quotaFeeDefinitionId,
+          feeTitle: settlement.quotaFeeTitle,
+          periodLabel:
+            settlement.quotaPeriodLabel ||
+            `Liquidação Conjunta (${settlement.quotaPeriodsCount} período(s))`,
+          amountPaidInCents: quotaAmountInCents,
+          paymentMethod: proof.paymentMethod,
+          referenceOrProof: proof.referenceCode,
+          treasurerUserId: currentUser.id,
+          treasurerName: currentUser.name,
+          treasurerRole: currentUser.role,
+          paidAt: now,
+          status: 'confirmado',
+          notes: `Quotas em atraso liquidadas em conjunto na reconfirmação (${settlement.quotaPeriodsCount} período(s)) · Validado por ${currentUser.name} (Conta: ${quotaSplit.primaryAccountName || quotaAccount?.name || 'Geral'}).`,
+          accountId: quotaSplit.primaryAccountId || quotaAccountId,
+          accountName: quotaSplit.primaryAccountName || quotaAccount?.name || proof.accountName,
+          ...(quotaSplit.isSplitApplied ? { splitAllocations: quotaSplit.allocations } : {}),
+        };
+      }
+
+      const generatedReceiptNumbers = [
+        ...(baseReceipt ? [baseReceipt.receiptNumber] : []),
+        ...(quotaReceipt ? [quotaReceipt.receiptNumber] : []),
+      ];
+      const generatedReceiptsSummary = generatedReceiptNumbers.join(' e ');
 
       commitState(
         (prev) => {
@@ -12003,23 +12319,40 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 verifiedAt: now,
                 accountId: stipulatedAccount?.id || p.accountId,
                 accountName: stipulatedAccount?.name || p.accountName,
+                linkedReceiptId: baseReceipt?.id || quotaReceipt?.id,
+                ...(quotaReceipt ? { linkedQuotaReceiptId: quotaReceipt.id } : {}),
               };
             }
             return p;
           });
 
-          const liveProofSplit = resolveInflowAccountCredits({
-            amountInCents: proof.amountInCents,
-            targetAccountId: stipulatedAccount?.id || stipulatedAccountId,
-            accounts: prev.accounts,
-            splitConfig: prev.settings.accountSplitConfig,
-          });
-          const updatedAccounts = applyCreditsToTreasuryAccounts(prev.accounts, liveProofSplit.allocations);
+          let updatedAccounts = prev.accounts;
+          if (baseFeeAmountInCents > 0) {
+            const liveProofSplit = resolveInflowAccountCredits({
+              amountInCents: baseFeeAmountInCents,
+              targetAccountId: stipulatedAccount?.id || stipulatedAccountId,
+              accounts: updatedAccounts,
+              splitConfig: prev.settings.accountSplitConfig,
+            });
+            updatedAccounts = applyCreditsToTreasuryAccounts(updatedAccounts, liveProofSplit.allocations);
+          }
+          if (settlement && quotaAmountInCents > 0) {
+            const liveQuotaSplit = resolveInflowAccountCredits({
+              amountInCents: quotaAmountInCents,
+              targetAccountId: quotaAccountId,
+              accounts: updatedAccounts,
+              splitConfig: prev.settings.accountSplitConfig,
+            });
+            updatedAccounts = applyCreditsToTreasuryAccounts(updatedAccounts, liveQuotaSplit.allocations);
+          }
 
           let nextMembers = prev.members;
           let nextUsers = prev.users;
           let nextPaymentProofs = updatedProofs;
-          let nextReceipts = [newReceipt, ...prev.receipts];
+          const newlyCreatedReceipts: PaymentReceipt[] = [];
+          if (quotaReceipt) newlyCreatedReceipts.push(quotaReceipt);
+          if (baseReceipt) newlyCreatedReceipts.push(baseReceipt);
+          let nextReceipts = [...newlyCreatedReceipts, ...prev.receipts];
           let nextEnrollments = prev.enrollmentRequests || [];
 
           if (matchingEnrollment) {
@@ -12093,8 +12426,18 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
             const activePeriodId =
               proof.reconfirmationPeriodId || prev.settings.enrollmentConfig?.periodId;
+            const updatesBaseReconfirmationFee =
+              proof.id === matchingReconfMember.reconfirmationFeeProofId ||
+              baseFeeAmountInCents > 0;
+
             nextMembers = prev.members.map((m) => {
               if (m.id !== matchingReconfMember.id) return m;
+              if (!updatesBaseReconfirmationFee) {
+                return {
+                  ...m,
+                  updatedAt: now,
+                };
+              }
               return {
                 ...m,
                 ...(hasPendingDataReview
@@ -12118,7 +12461,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
               };
             });
 
-            if (!hasPendingDataReview) {
+            if (updatesBaseReconfirmationFee && !hasPendingDataReview) {
               nextUsers = prev.users.map((u) => {
                 if (
                   u.linkedMemberId === matchingReconfMember.id &&
@@ -12134,6 +12477,76 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
 
+          let nextEnrollmentCertificates = prev.enrollmentCertificates || [];
+          const enrollmentCfgForCert = prev.settings.enrollmentConfig;
+          const certPeriodLabel =
+            enrollmentCfgForCert?.openDate && enrollmentCfgForCert?.closeDate
+              ? `Ano ${currentYear} (${formatDateAO(enrollmentCfgForCert.openDate)} a ${formatDateAO(enrollmentCfgForCert.closeDate)})`
+              : `Ano Social ${currentYear}`;
+
+          if (matchingEnrollment && finalizedMemberFromEnrollment && matchingEnrollment.status === 'aguardando_tesouraria') {
+            const treasuryEnrollCert = buildEnrollmentCompletionCertificate({
+              type: 'inscricao',
+              member: finalizedMemberFromEnrollment,
+              existingCertificates: nextEnrollmentCertificates,
+              year: currentYear,
+              enrollmentProtocol: matchingEnrollment.protocolNumber,
+              feeReceiptNumbers: generatedReceiptNumbers,
+              feePaidAmountInCents: proof.amountInCents,
+              issuedAt: now,
+              validatedBy: {
+                id: currentUser.id,
+                name: currentUser.name,
+                role: currentUser.role,
+              },
+              notes: isReactivationFromEnrollment
+                ? `Reingresso validado pela Secretaria e taxa confirmada pela Tesouraria (Protocolo ${matchingEnrollment.protocolNumber}).`
+                : `Inscrição validada pela Secretaria e taxa confirmada pela Tesouraria (Protocolo ${matchingEnrollment.protocolNumber}).`,
+            });
+            nextEnrollmentCertificates = upsertEnrollmentCompletionCertificate(
+              nextEnrollmentCertificates,
+              treasuryEnrollCert
+            );
+          } else if (matchingReconfMember) {
+            const hasPendingDataReview = (prev.reconfirmationRequests || []).some(
+              (r) => r.memberId === matchingReconfMember.id && r.status === 'pendente'
+            );
+            const activePeriodId =
+              proof.reconfirmationPeriodId || prev.settings.enrollmentConfig?.periodId;
+            const updatesBaseReconfirmationFee =
+              proof.id === matchingReconfMember.reconfirmationFeeProofId ||
+              baseFeeAmountInCents > 0;
+            const finalizedReconfMember = nextMembers.find(
+              (m) => m.id === matchingReconfMember.id
+            );
+
+            if (updatesBaseReconfirmationFee && !hasPendingDataReview && finalizedReconfMember) {
+              const treasuryReconfCert = buildEnrollmentCompletionCertificate({
+                type: 'reconfirmacao',
+                member: finalizedReconfMember,
+                existingCertificates: nextEnrollmentCertificates,
+                year: currentYear,
+                reconfirmationPeriodId: activePeriodId,
+                reconfirmationPeriodLabel: certPeriodLabel,
+                feeReceiptNumbers: generatedReceiptNumbers,
+                feePaidAmountInCents: proof.amountInCents,
+                issuedAt: now,
+                validatedBy: {
+                  id: currentUser.id,
+                  name: currentUser.name,
+                  role: currentUser.role,
+                },
+                notes: settlement
+                  ? 'Reconfirmação concluída após liquidação conjunta (Taxa + Quotas em atraso).'
+                  : 'Reconfirmação concluída após validação da taxa pela Tesouraria.',
+              });
+              nextEnrollmentCertificates = upsertEnrollmentCompletionCertificate(
+                nextEnrollmentCertificates,
+                treasuryReconfCert
+              );
+            }
+          }
+
           return {
             ...prev,
             updatedAt: now,
@@ -12143,6 +12556,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
             receipts: nextReceipts,
             accounts: updatedAccounts,
             enrollmentRequests: nextEnrollments,
+            enrollmentCertificates: nextEnrollmentCertificates,
           };
         },
         { saveLocal: true, pushCloud: true }
@@ -12151,15 +12565,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       logAction(
         'treasury',
         'VALIDACAO_COMPROVATIVO',
-        `${isCashProof ? 'Recebimento em numerário confirmado' : 'Comprovativo aprovado'}, recibo ${receiptNumber} gerado e creditado na conta ${proofSplit.primaryAccountName || proof.accountName || 'Geral'}${
+        `${isCashProof ? 'Recebimento em numerário confirmado' : 'Comprovativo aprovado'}, recibo(s) ${generatedReceiptsSummary} gerado(s) e creditado(s)${
+          settlement ? ' (Liquidação Conjunta: Taxa + Quotas em atraso)' : ''
+        }${
           finalizedMemberFromEnrollment
             ? ` · Inscrição ${matchingEnrollment?.protocolNumber} concluída para ${finalizedMemberFromEnrollment.fullName}`
             : matchingReconfMember
-            ? ` · Taxa de reconfirmação confirmada para ${matchingReconfMember.fullName}`
+            ? ` · Regularização confirmada para ${matchingReconfMember.fullName}`
             : ''
         }`,
         proofId,
-        receiptNumber
+        generatedReceiptNumbers[0]
       );
 
       if (finalizedMemberFromEnrollment) {
@@ -12174,10 +12590,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       } else if (matchingReconfMember) {
         addNotification({
-          title: isCashProof
+          title: settlement
+            ? 'Liquidação Conjunta Confirmada pela Tesouraria'
+            : isCashProof
             ? 'Taxa de Reconfirmação em Numerário Confirmada'
             : 'Taxa de Reconfirmação Confirmada pela Tesouraria',
-          message: `${isCashProof ? 'O recebimento presencial em numerário' : 'O comprovativo da taxa de reconfirmação'} de ${matchingReconfMember.fullName} (${matchingReconfMember.manualNumber}) foi aprovado pela Tesouraria e o acesso às credenciais foi desbloqueado.`,
+          message: settlement
+            ? `A Tesouraria confirmou a liquidação conjunta (Taxa + Quotas em atraso) de ${matchingReconfMember.fullName} (${matchingReconfMember.manualNumber}) e emitiu o(s) recibo(s) ${generatedReceiptsSummary}.`
+            : `${isCashProof ? 'O recebimento presencial em numerário' : 'O comprovativo da taxa de reconfirmação'} de ${matchingReconfMember.fullName} (${matchingReconfMember.manualNumber}) foi aprovado pela Tesouraria e o acesso às credenciais foi desbloqueado.`,
           category: 'member',
           targetModule: 'members',
           targetId: matchingReconfMember.id,
@@ -12206,7 +12626,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ? 'Entrega em Numerário Confirmada'
           : 'Comprovativo de Pagamento Validado',
         message: matchingReconfMember
-          ? isCashProof
+          ? settlement
+            ? `A Tesouraria confirmou a sua liquidação conjunta (Recibo(s): ${generatedReceiptsSummary}), regularizou as quotas em atraso e liberou o seu acesso ao sistema.`
+            : isCashProof
             ? 'A Tesouraria confirmou o recebimento presencial da sua taxa de reconfirmação, emitiu o recibo oficial e liberou o seu acesso ao sistema.'
             : 'O seu comprovativo da taxa de reconfirmação foi aprovado pela Tesouraria e o acesso às suas credenciais foi desbloqueado.'
           : isCashProof
@@ -12546,10 +12968,41 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       priority: 'alta',
     };
 
+    let nextEnrollmentCertificates = liveState.enrollmentCertificates || [];
+    if (!hasPendingDataReview) {
+      const dirYear = liveState.settings.currentYear || getAngolaCurrentYear();
+      const enrollmentCfg = liveState.settings.enrollmentConfig;
+      const dirPeriodLabel =
+        enrollmentCfg?.openDate && enrollmentCfg?.closeDate
+          ? `Ano ${dirYear} (${formatDateAO(enrollmentCfg.openDate)} a ${formatDateAO(enrollmentCfg.closeDate)})`
+          : `Ano Social ${dirYear}`;
+      const directorReconfCert = buildEnrollmentCompletionCertificate({
+        type: 'reconfirmacao',
+        member: updatedMember,
+        existingCertificates: nextEnrollmentCertificates,
+        year: dirYear,
+        reconfirmationPeriodId: activePeriodId,
+        reconfirmationPeriodLabel: dirPeriodLabel,
+        isFeeExemptByDirector: true,
+        issuedAt: now,
+        validatedBy: {
+          id: currentUser.id,
+          name: currentUser.name,
+          role: currentUser.role,
+        },
+        notes: resolvedNote,
+      });
+      nextEnrollmentCertificates = upsertEnrollmentCompletionCertificate(
+        nextEnrollmentCertificates,
+        directorReconfCert
+      );
+    }
+
     const nextState: ClubDatabaseState = {
       ...liveState,
       members: nextMembers,
       users: nextUsers,
+      enrollmentCertificates: nextEnrollmentCertificates,
       notifications: [notif, ...(liveState.notifications || [])],
       auditLogs: [auditEntry, ...liveState.auditLogs],
       updatedAt: now,
@@ -12575,6 +13028,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       | 'enrollmentFeeAttachmentQualityStatus'
       | 'enrollmentFeeAttachmentQualityNote'
       | 'enrollmentFeeNotes'
+      | 'includeOverdueQuotasInPayment'
+      | 'overdueQuotasAmountInCents'
+      | 'overdueQuotasPeriodsCount'
+      | 'overdueQuotasFeeDefinitionId'
+      | 'overdueQuotasFeeTitle'
+      | 'overdueQuotasPeriodLabel'
     >
   ): Promise<{ success: boolean; member?: Member; error?: string }> => {
     let baseState = state;
@@ -12630,15 +13089,41 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const enrollmentCfg = baseState.settings.enrollmentConfig;
     const now = getNowISOString();
     const resolvedPeriodId = targetMember.reconfirmationFeePeriodId || enrollmentCfg?.periodId;
-    const amountInCents =
-      targetMember.reconfirmationFeeAmountInCents ||
-      enrollmentCfg?.enrollmentFeeAmountInCents ||
+    const previousProof = (baseState.paymentProofs || []).find(
+      (p) => p.id === targetMember.reconfirmationFeeProofId
+    );
+    const prevCombined = previousProof?.combinedQuotaSettlement?.includeOverdueQuotas
+      ? previousProof.combinedQuotaSettlement
+      : undefined;
+
+    const baseFeeCents =
+      prevCombined?.baseFeeAmountInCents ??
+      enrollmentCfg?.enrollmentFeeAmountInCents ??
+      targetMember.reconfirmationFeeAmountInCents ??
       0;
+
+    const preserveCombined =
+      feeData.includeOverdueQuotasInPayment ?? Boolean(prevCombined?.includeOverdueQuotas);
 
     const fullFeeInput: MemberReconfirmationInput = {
       ...buildQuickUnchangedReconfirmationInput(targetMember),
       ...feeData,
-      enrollmentFeeAmountInCents: amountInCents,
+      enrollmentFeeAmountInCents: baseFeeCents,
+      ...(preserveCombined && (feeData.overdueQuotasAmountInCents || prevCombined?.quotaAmountInCents)
+        ? {
+            includeOverdueQuotasInPayment: true,
+            overdueQuotasAmountInCents:
+              feeData.overdueQuotasAmountInCents ?? prevCombined?.quotaAmountInCents,
+            overdueQuotasPeriodsCount:
+              feeData.overdueQuotasPeriodsCount ?? prevCombined?.quotaPeriodsCount,
+            overdueQuotasFeeDefinitionId:
+              feeData.overdueQuotasFeeDefinitionId ?? prevCombined?.quotaFeeDefinitionId,
+            overdueQuotasFeeTitle:
+              feeData.overdueQuotasFeeTitle ?? prevCombined?.quotaFeeTitle,
+            overdueQuotasPeriodLabel:
+              feeData.overdueQuotasPeriodLabel ?? prevCombined?.quotaPeriodLabel,
+          }
+        : {}),
     };
 
     const newProof = buildReconfirmationFeeProofReport({

@@ -80,6 +80,15 @@ interface MemberRegistrationFormProps {
   accounts?: TreasuryAccount[];
   fees?: FeeDefinition[];
   hideEnrollmentFeeSection?: boolean;
+  overdueQuotasInfo?: {
+    amountInCents: number;
+    periodsCount: number;
+    frequency: 'domingo' | 'mensal';
+    feeDefinitionId: string;
+    feeTitle: string;
+    periodLabel: string;
+    targetAccountName?: string;
+  };
 }
 
 const createEmptyFormData = (
@@ -178,6 +187,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
   accounts = [],
   fees: _fees = [],
   hideEnrollmentFeeSection = false,
+  overdueQuotasInfo,
 }) => {
   const defaultCategory: MemberCategory =
     initialCategory ||
@@ -248,10 +258,30 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
   const biValidity = evaluateIdentityCardValidity(formData.identityCardExpiryDate);
   const candidateAge = calculateAgeYears(formData.birthDate);
   const isMinorCandidate = candidateAge !== null && candidateAge < 18;
-  const showIntegratedFeeSection =
+  const hasOverdueQuotasOption =
+    mode === 'self_enrollment' &&
+    Boolean(overdueQuotasInfo && overdueQuotasInfo.amountInCents > 0);
+  const isBaseFeeVisible =
     mode === 'self_enrollment' &&
     Boolean(enrollmentFeeConfig?.enrollmentFeeEnabled) &&
     !hideEnrollmentFeeSection;
+  const showIntegratedFeeSection = isBaseFeeVisible || hasOverdueQuotasOption;
+  const isOverdueQuotasIncluded = Boolean(
+    hasOverdueQuotasOption && formData.includeOverdueQuotasInPayment
+  );
+  const baseFeeAmountInCents = isBaseFeeVisible
+    ? formData.enrollmentFeeAmountInCents ||
+      enrollmentFeeConfig?.enrollmentFeeAmountInCents ||
+      0
+    : 0;
+  const combinedPaymentTotalInCents =
+    baseFeeAmountInCents +
+    (isOverdueQuotasIncluded && overdueQuotasInfo ? overdueQuotasInfo.amountInCents : 0);
+  const showPaymentControls = isBaseFeeVisible || isOverdueQuotasIncluded;
+  const isPaymentChoiceMandatory = Boolean(
+    (isBaseFeeVisible && enrollmentFeeConfig?.enrollmentFeeRequired) ||
+      isOverdueQuotasIncluded
+  );
 
   const handleRegBirthDateChange = (dateVal: string) => {
     const autoNumber = generateManualNumber(formData.identityCardNumber, dateVal);
@@ -423,10 +453,32 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         formData.category === 'embaixador' || formData.category === 'lider'
           ? formData.investitureDate
           : '',
-      enrollmentFeeAmountInCents:
-        formData.enrollmentFeeAmountInCents ||
-        enrollmentFeeConfig?.enrollmentFeeAmountInCents ||
-        0,
+      enrollmentFeeAmountInCents: isBaseFeeVisible
+        ? formData.enrollmentFeeAmountInCents ||
+          enrollmentFeeConfig?.enrollmentFeeAmountInCents ||
+          0
+        : 0,
+      includeOverdueQuotasInPayment: isOverdueQuotasIncluded,
+      overdueQuotasAmountInCents:
+        isOverdueQuotasIncluded && overdueQuotasInfo
+          ? overdueQuotasInfo.amountInCents
+          : undefined,
+      overdueQuotasPeriodsCount:
+        isOverdueQuotasIncluded && overdueQuotasInfo
+          ? overdueQuotasInfo.periodsCount
+          : undefined,
+      overdueQuotasFeeDefinitionId:
+        isOverdueQuotasIncluded && overdueQuotasInfo
+          ? overdueQuotasInfo.feeDefinitionId
+          : undefined,
+      overdueQuotasFeeTitle:
+        isOverdueQuotasIncluded && overdueQuotasInfo
+          ? overdueQuotasInfo.feeTitle
+          : undefined,
+      overdueQuotasPeriodLabel:
+        isOverdueQuotasIncluded && overdueQuotasInfo
+          ? overdueQuotasInfo.periodLabel
+          : undefined,
       enrollmentFeeAccountId:
         formData.enrollmentFeeAccountId || resolvedFeeAccount?.id || '',
       enrollmentFeeAccountName:
@@ -442,8 +494,8 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
     };
 
     const validation = validateRegistrationFields(normalizedPayload, mode, {
-      enrollmentConfig: showIntegratedFeeSection ? enrollmentFeeConfig : undefined,
-      requireEnrollmentFeeCheck: showIntegratedFeeSection,
+      enrollmentConfig: isBaseFeeVisible ? enrollmentFeeConfig : undefined,
+      requireEnrollmentFeeCheck: isBaseFeeVisible,
     });
     if (!validation.valid) {
       setFormError(validation.error || 'Preencha todos os campos obrigatórios.');
@@ -1352,251 +1404,318 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         </div>
       </div>
 
-      {/* SECÇÃO 7: TAXA DE INSCRIÇÃO INTEGRADA */}
-      {showIntegratedFeeSection && enrollmentFeeConfig && (
+      {/* SECÇÃO 7: TAXA DE INSCRIÇÃO / LIQUIDAÇÃO CONJUNTA COM QUOTAS */}
+      {showIntegratedFeeSection && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-1">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
               <Banknote className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>Taxa de Inscrição (Integração com Tesouraria)</span>
+              <span>
+                {isBaseFeeVisible
+                  ? isOverdueQuotasIncluded
+                    ? 'Liquidação Conjunta: Taxa de Reconfirmação + Quotas em Atraso'
+                    : 'Taxa de Inscrição (Integração com Tesouraria)'
+                  : 'Liquidação de Quotas em Atraso na Reconfirmação'}
+              </span>
             </h4>
-            <span
-              className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                enrollmentFeeConfig.enrollmentFeeRequired
-                  ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700'
-                  : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700'
-              }`}
-            >
-              {enrollmentFeeConfig.enrollmentFeeRequired
-                ? 'Pagamento Obrigatório no Ato'
-                : 'Opcional no Ato (Ou Regularizar Depois)'}
-            </span>
+            {isBaseFeeVisible && enrollmentFeeConfig && (
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                  enrollmentFeeConfig.enrollmentFeeRequired
+                    ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700'
+                    : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700'
+                }`}
+              >
+                {enrollmentFeeConfig.enrollmentFeeRequired
+                  ? 'Pagamento Obrigatório no Ato'
+                  : 'Opcional no Ato (Ou Regularizar Depois)'}
+              </span>
+            )}
           </div>
 
           <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-slate-800/70 space-y-3.5 text-xs">
-            <div className="flex flex-wrap items-start justify-between gap-3 bg-white dark:bg-slate-900/70 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800/50">
-              <div>
-                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                  {formData.enrollmentFeeTitle ||
-                    enrollmentFeeConfig.enrollmentFeeTitle ||
-                    'Taxa de Inscrição'}
-                </div>
-                <div className="text-lg font-black text-emerald-800 dark:text-emerald-300 font-mono">
-                  {formatKz(
-                    formData.enrollmentFeeAmountInCents ||
-                      enrollmentFeeConfig.enrollmentFeeAmountInCents ||
-                      0
-                  )}
-                </div>
-              </div>
-
-              {(enrollmentFeeConfig.enrollmentFeeAccountName ||
-                enrollmentFeeConfig.enrollmentFeeAccountNumber) && (
-                <div className="text-left sm:text-right">
-                  <div className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                    <Building2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-                    <span>{enrollmentFeeConfig.enrollmentFeeAccountName || 'Conta do Clube'}</span>
+            {hasOverdueQuotasOption && overdueQuotasInfo && (
+              <label
+                className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
+                  isOverdueQuotasIncluded
+                    ? 'bg-blue-50/90 dark:bg-blue-950/40 border-blue-400 dark:border-blue-700'
+                    : 'bg-white dark:bg-slate-900/70 border-amber-300 dark:border-amber-700 hover:bg-amber-50/40 dark:hover:bg-slate-800'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={isOverdueQuotasIncluded}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setFormData((prev) => ({
+                      ...prev,
+                      includeOverdueQuotasInPayment: checked,
+                      enrollmentFeePaymentMode: checked
+                        ? prev.enrollmentFeePaymentMode === 'pagar_agora' ||
+                          prev.enrollmentFeePaymentMode === 'numerario_presencial'
+                          ? prev.enrollmentFeePaymentMode
+                          : 'pagar_agora'
+                        : isBaseFeeVisible
+                        ? prev.enrollmentFeePaymentMode
+                        : undefined,
+                    }));
+                  }}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer"
+                />
+                <div className="flex-1 min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {isBaseFeeVisible
+                        ? 'Liquidar Quotas em Atraso em Conjunto (1 único comprovativo)'
+                        : 'Liquidar Quotas em Atraso juntamente com a Reconfirmação'}
+                    </span>
+                    <span className="font-mono font-black text-amber-800 dark:text-amber-300">
+                      +{formatKz(overdueQuotasInfo.amountInCents)}
+                    </span>
                   </div>
-                  {enrollmentFeeConfig.enrollmentFeeAccountNumber && (
-                    <div className="font-mono text-[11px] font-bold text-blue-900 dark:text-blue-300 mt-0.5">
-                      {enrollmentFeeConfig.enrollmentFeeAccountNumber}
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Dívida detetada:{' '}
+                    <strong>
+                      {overdueQuotasInfo.periodsCount}{' '}
+                      {overdueQuotasInfo.frequency === 'mensal' ? 'mês/meses' : 'domingo(s)'}
+                    </strong>{' '}
+                    em atraso ({overdueQuotasInfo.feeTitle}).
+                    {overdueQuotasInfo.targetAccountName
+                      ? ` Alocação automática para: ${overdueQuotasInfo.targetAccountName}.`
+                      : ''}
+                  </p>
+                </div>
+              </label>
+            )}
+
+            {showPaymentControls && (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-3 bg-white dark:bg-slate-900/70 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800/50">
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                      {isBaseFeeVisible && isOverdueQuotasIncluded
+                        ? 'Total Conjunto (Taxa + Quotas em Atraso)'
+                        : isBaseFeeVisible
+                        ? formData.enrollmentFeeTitle ||
+                          enrollmentFeeConfig?.enrollmentFeeTitle ||
+                          'Taxa de Inscrição'
+                        : `${overdueQuotasInfo?.feeTitle || 'Quotas em Atraso'} (${
+                            overdueQuotasInfo?.periodsCount || 1
+                          } período(s))`}
+                    </div>
+                    <div className="text-lg font-black text-emerald-800 dark:text-emerald-300 font-mono">
+                      {formatKz(combinedPaymentTotalInCents)}
+                    </div>
+                    {isBaseFeeVisible && isOverdueQuotasIncluded && overdueQuotasInfo && (
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                        Taxa Base: <strong>{formatKz(baseFeeAmountInCents)}</strong> + Quotas (
+                        {overdueQuotasInfo.periodsCount}{' '}
+                        {overdueQuotasInfo.frequency === 'mensal' ? 'mês/meses' : 'domingo(s)'}):{' '}
+                        <strong>{formatKz(overdueQuotasInfo.amountInCents)}</strong>
+                      </div>
+                    )}
+                  </div>
+
+                  {(enrollmentFeeConfig?.enrollmentFeeAccountName ||
+                    enrollmentFeeConfig?.enrollmentFeeAccountNumber) && (
+                    <div className="text-left sm:text-right">
+                      <div className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        <Building2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                        <span>{enrollmentFeeConfig.enrollmentFeeAccountName || 'Conta do Clube'}</span>
+                      </div>
+                      {enrollmentFeeConfig.enrollmentFeeAccountNumber && (
+                        <div className="font-mono text-[11px] font-bold text-blue-900 dark:text-blue-300 mt-0.5">
+                          {enrollmentFeeConfig.enrollmentFeeAccountNumber}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
-              )}
-            </div>
 
-            {enrollmentFeeConfig.enrollmentFeeInstructions && (
-              <p className="text-[11px] text-slate-700 dark:text-slate-300 bg-white/80 dark:bg-slate-900/50 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 leading-relaxed">
-                <strong>Instruções da Tesouraria:</strong>{' '}
-                {enrollmentFeeConfig.enrollmentFeeInstructions}
-              </p>
-            )}
-
-            {enrollmentFeeConfig.enrollmentFeeRequired ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFormData((prev) => ({
-                      ...prev,
-                      enrollmentFeePaymentMode: 'pagar_agora',
-                      enrollmentFeePaymentMethod: normalizeEnrollmentPaymentMethod(
-                        prev.enrollmentFeePaymentMethod
-                      ),
-                    }))
-                  }
-                  className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
-                    formData.enrollmentFeePaymentMode === 'pagar_agora'
-                      ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
-                  }`}
-                >
-                  <div className="font-bold flex items-center gap-1.5">
-                    <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                    <span>Pagar agora e anexar comprovativo</span>
-                  </div>
-                  <p className="text-[11px] opacity-80 mt-0.5">
-                    Transferência Bancária, Depósito ou Multicaixa Express com envio de talão.
+                {enrollmentFeeConfig?.enrollmentFeeInstructions && (
+                  <p className="text-[11px] text-slate-700 dark:text-slate-300 bg-white/80 dark:bg-slate-900/50 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 leading-relaxed">
+                    <strong>Instruções da Tesouraria:</strong>{' '}
+                    {enrollmentFeeConfig.enrollmentFeeInstructions}
                   </p>
-                </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFeeAttachmentError(null);
-                    setFeeProofQualityReport(null);
-                    setFormData((prev) => ({
-                      ...prev,
-                      enrollmentFeePaymentMode: 'numerario_presencial',
-                      enrollmentFeePaymentMethod: 'numerario',
-                      enrollmentFeeAttachmentBase64: '',
-                      enrollmentFeeAttachmentFileName: '',
-                      enrollmentFeeAttachmentQualityStatus: undefined,
-                      enrollmentFeeAttachmentQualityNote: undefined,
-                    }));
-                  }}
-                  className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
-                    formData.enrollmentFeePaymentMode === 'numerario_presencial'
-                      ? 'border-amber-600 bg-amber-50 dark:bg-amber-900/30 text-amber-950 dark:text-amber-200 ring-1 ring-amber-500'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-amber-400'
-                  }`}
-                >
-                  <div className="font-bold flex items-center gap-1.5">
-                    <Banknote className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
-                    <span>Entregar em Numerário na Tesouraria</span>
-                  </div>
-                  <p className="text-[11px] opacity-80 mt-0.5">
-                    Marque se vai entregar o valor em dinheiro vivo; ficará pendente de confirmação presencial pelo Tesoureiro.
-                  </p>
-                </button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFormData((prev) => ({
-                      ...prev,
-                      enrollmentFeePaymentMode: 'pagar_agora',
-                      enrollmentFeePaymentMethod: normalizeEnrollmentPaymentMethod(
-                        prev.enrollmentFeePaymentMethod
-                      ),
-                    }))
-                  }
-                  className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
-                    formData.enrollmentFeePaymentMode === 'pagar_agora'
-                      ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
-                  }`}
-                >
-                  <div className="font-bold flex items-center gap-1.5">
-                    <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                    <span>Pagar agora e enviar comprovativo</span>
-                  </div>
-                  <p className="text-[11px] opacity-80 mt-0.5">
-                    O comprovativo segue diretamente para a fila de conferência da Tesouraria.
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFeeAttachmentError(null);
-                    setFeeProofQualityReport(null);
-                    setFormData((prev) => ({
-                      ...prev,
-                      enrollmentFeePaymentMode: 'pagar_depois',
-                    }));
-                  }}
-                  className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
-                    formData.enrollmentFeePaymentMode === 'pagar_depois'
-                      ? 'border-blue-700 bg-blue-50 dark:bg-blue-900/30 text-blue-950 dark:text-blue-200 ring-1 ring-blue-600'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-400'
-                  }`}
-                >
-                  <div className="font-bold flex items-center gap-1.5">
-                    <Banknote className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-                    <span>Regularizar depois na Tesouraria</span>
-                  </div>
-                  <p className="text-[11px] opacity-80 mt-0.5">
-                    Conclua a inscrição agora e pague a taxa presencialmente ou no Portal após aprovação.
-                  </p>
-                </button>
-              </div>
-            )}
-
-            {formData.enrollmentFeePaymentMode === 'numerario_presencial' && (
-              <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-lg space-y-3 text-amber-950 dark:text-amber-200">
-                <div className="flex items-start gap-2">
-                  <Banknote className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
-                  <div className="space-y-1 text-[11px] leading-relaxed">
-                    <div className="font-bold text-amber-900 dark:text-amber-100">
-                      Entrega em Numerário (Pendente de Confirmação Presencial)
-                    </div>
-                    <p>
-                      Ao marcar esta opção, declara que vai entregar{' '}
-                      <strong>
-                        {formatKz(
-                          formData.enrollmentFeeAmountInCents ||
-                            enrollmentFeeConfig.enrollmentFeeAmountInCents ||
-                            0
-                        )}
-                      </strong>{' '}
-                      em dinheiro vivo diretamente ao Tesoureiro. O registo segue para a fila de conferência da Tesouraria.
-                    </p>
-                    <p className="font-semibold">
-                      Se a Secretaria validar a sua ficha antes de o Tesoureiro confirmar o recebimento presencialmente, a sua inscrição aguardará a confirmação da Tesouraria para ser concluída.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-                      Data Prevista de Entrega
-                    </label>
-                    <input
-                      type="date"
-                      value={formData.enrollmentFeePaymentDate || getTodayISODate()}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          enrollmentFeePaymentDate: e.target.value,
-                        })
+                {isPaymentChoiceMandatory ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          enrollmentFeePaymentMode: 'pagar_agora',
+                          enrollmentFeePaymentMethod: normalizeEnrollmentPaymentMethod(
+                            prev.enrollmentFeePaymentMethod
+                          ),
+                        }))
                       }
-                      className={inputBaseClass}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-                      Observação para a Tesouraria (Opcional)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Ex: Entregarei em mão na reunião de sábado"
-                      value={formData.enrollmentFeeNotes || ''}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          enrollmentFeeNotes: e.target.value,
-                        })
-                      }
-                      className={inputBaseClass}
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
+                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                        formData.enrollmentFeePaymentMode === 'pagar_agora'
+                          ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                        <span>Pagar agora e anexar comprovativo</span>
+                      </div>
+                      <p className="text-[11px] opacity-80 mt-0.5">
+                        Transferência Bancária, Depósito ou Multicaixa Express com envio de talão.
+                      </p>
+                    </button>
 
-            {formData.enrollmentFeePaymentMode === 'pagar_agora' && (
-              <div className="space-y-3 pt-1">
-                {feeAttachmentError && (
-                  <div className="p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-lg text-[11px] flex items-center gap-2">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                    <span>{feeAttachmentError}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFeeAttachmentError(null);
+                        setFeeProofQualityReport(null);
+                        setFormData((prev) => ({
+                          ...prev,
+                          enrollmentFeePaymentMode: 'numerario_presencial',
+                          enrollmentFeePaymentMethod: 'numerario',
+                          enrollmentFeeAttachmentBase64: '',
+                          enrollmentFeeAttachmentFileName: '',
+                          enrollmentFeeAttachmentQualityStatus: undefined,
+                          enrollmentFeeAttachmentQualityNote: undefined,
+                        }));
+                      }}
+                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                        formData.enrollmentFeePaymentMode === 'numerario_presencial'
+                          ? 'border-amber-600 bg-amber-50 dark:bg-amber-900/30 text-amber-950 dark:text-amber-200 ring-1 ring-amber-500'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-amber-400'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        <Banknote className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                        <span>Entregar em Numerário na Tesouraria</span>
+                      </div>
+                      <p className="text-[11px] opacity-80 mt-0.5">
+                        Marque se vai entregar o valor em dinheiro vivo; ficará pendente de confirmação presencial pelo Tesoureiro.
+                      </p>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          enrollmentFeePaymentMode: 'pagar_agora',
+                          enrollmentFeePaymentMethod: normalizeEnrollmentPaymentMethod(
+                            prev.enrollmentFeePaymentMethod
+                          ),
+                        }))
+                      }
+                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                        formData.enrollmentFeePaymentMode === 'pagar_agora'
+                          ? 'border-emerald-600 bg-emerald-100/70 dark:bg-emerald-900/30 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                        <span>Pagar agora e enviar comprovativo</span>
+                      </div>
+                      <p className="text-[11px] opacity-80 mt-0.5">
+                        O comprovativo segue diretamente para a fila de conferência da Tesouraria.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFeeAttachmentError(null);
+                        setFeeProofQualityReport(null);
+                        setFormData((prev) => ({
+                          ...prev,
+                          enrollmentFeePaymentMode: 'pagar_depois',
+                        }));
+                      }}
+                      className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                        formData.enrollmentFeePaymentMode === 'pagar_depois'
+                          ? 'border-blue-700 bg-blue-50 dark:bg-blue-900/30 text-blue-950 dark:text-blue-200 ring-1 ring-blue-600'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-400'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        <Banknote className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                        <span>Regularizar depois na Tesouraria</span>
+                      </div>
+                      <p className="text-[11px] opacity-80 mt-0.5">
+                        Conclua a inscrição agora e pague a taxa presencialmente ou no Portal após aprovação.
+                      </p>
+                    </button>
                   </div>
                 )}
+
+                {formData.enrollmentFeePaymentMode === 'numerario_presencial' && (
+                  <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-lg space-y-3 text-amber-950 dark:text-amber-200">
+                    <div className="flex items-start gap-2">
+                      <Banknote className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1 text-[11px] leading-relaxed">
+                        <div className="font-bold text-amber-900 dark:text-amber-100">
+                          Entrega em Numerário (Pendente de Confirmação Presencial)
+                        </div>
+                        <p>
+                          Ao marcar esta opção, declara que vai entregar{' '}
+                          <strong>{formatKz(combinedPaymentTotalInCents)}</strong> em dinheiro vivo diretamente ao Tesoureiro. O registo segue para a fila de conferência da Tesouraria.
+                        </p>
+                        <p className="font-semibold">
+                          Se a Secretaria validar a sua ficha antes de o Tesoureiro confirmar o recebimento presencialmente, o processo aguardará a confirmação da Tesouraria para ser concluído.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                          Data Prevista de Entrega
+                        </label>
+                        <input
+                          type="date"
+                          value={formData.enrollmentFeePaymentDate || getTodayISODate()}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              enrollmentFeePaymentDate: e.target.value,
+                            })
+                          }
+                          className={inputBaseClass}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+                          Observação para a Tesouraria (Opcional)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Ex: Entregarei em mão na reunião de sábado"
+                          value={formData.enrollmentFeeNotes || ''}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              enrollmentFeeNotes: e.target.value,
+                            })
+                          }
+                          className={inputBaseClass}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {formData.enrollmentFeePaymentMode === 'pagar_agora' && (
+                  <div className="space-y-3 pt-1">
+                    {feeAttachmentError && (
+                      <div className="p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-lg text-[11px] flex items-center gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                        <span>{feeAttachmentError}</span>
+                      </div>
+                    )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -1647,8 +1766,18 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                       <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
                         Conta de Destino
                       </label>
-                      {enrollmentFeeTargetDetail.isLinkedToRubric &&
-                      enrollmentFeeTargetDetail.account ? (
+                      {!isBaseFeeVisible &&
+                      isOverdueQuotasIncluded &&
+                      overdueQuotasInfo?.targetAccountName ? (
+                        <div className="p-2 border border-blue-200 dark:border-blue-800 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 text-xs text-blue-950 dark:text-blue-200">
+                          <div className="font-bold">{overdueQuotasInfo.targetAccountName}</div>
+                          <div className="text-[10px] opacity-80">
+                            Conta vinculada automaticamente à rubrica das quotas pela Tesouraria.
+                          </div>
+                        </div>
+                      ) : isBaseFeeVisible &&
+                        enrollmentFeeTargetDetail.isLinkedToRubric &&
+                        enrollmentFeeTargetDetail.account ? (
                         <div className="p-2 border border-blue-200 dark:border-blue-800 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 text-xs text-blue-950 dark:text-blue-200">
                           <div className="font-bold">
                             {enrollmentFeeTargetDetail.account.name}
@@ -1804,6 +1933,8 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                   )}
                 </div>
               </div>
+                )}
+              </>
             )}
           </div>
         </div>

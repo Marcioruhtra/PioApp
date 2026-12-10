@@ -78,6 +78,7 @@ import {
   buildQuickProofItemsForMember,
   calculateMemberQuotaSummary,
   findMatchingReceiptForProof,
+  findMatchingReceiptsForProof,
   getSelectableInstitutionalFees,
   getTodayISODate,
   getUnresolvedRejectedProofs,
@@ -1941,8 +1942,10 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
               .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
               .map((prf) => {
                 const alreadyResubmitted = myProofs.some((p) => p.resubmittedFromProofId === prf.id);
-                const matchingReceipt =
-                  prf.status === 'confirmado' ? findMatchingReceiptForProof(prf, myReceipts) : undefined;
+                const matchingReceipts =
+                  prf.status === 'confirmado'
+                    ? findMatchingReceiptsForProof(prf, myReceipts).allReceipts
+                    : [];
                 return (
                   <div
                     key={prf.id}
@@ -1951,6 +1954,11 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-semibold text-slate-900">{prf.feeTitle}</span>
+                        {prf.combinedQuotaSettlement?.includeOverdueQuotas && (
+                          <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-900 border border-purple-200 text-[10px] font-bold">
+                            Liquidação Conjunta (Taxa + Quotas)
+                          </span>
+                        )}
                         {prf.resubmittedFromProofId && (
                           <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
                             Reenvio Corrigido
@@ -1984,8 +1992,9 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                           <span>Reenviar Corrigido</span>
                         </button>
                       )}
-                      {matchingReceipt && (
+                      {matchingReceipts.map((matchingReceipt) => (
                         <button
+                          key={matchingReceipt.id}
                           type="button"
                           onClick={() =>
                             setPrintedReceipt({
@@ -2016,7 +2025,7 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                           <Printer className="w-3 h-3" />
                           <span>Recibo {matchingReceipt.receiptNumber}</span>
                         </button>
-                      )}
+                      ))}
                       <button
                         type="button"
                         onClick={() => setSelectedProofToView(prf)}

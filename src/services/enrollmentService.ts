@@ -8,6 +8,7 @@ import {
   AttachmentQualityStatus,
   AuditLogEntry,
   ClubSettings,
+  CombinedQuotaSettlementDetail,
   DeletionRequest,
   EnrollmentDocumentDeliveryMethod,
   EnrollmentDocumentRequestMode,
@@ -16,6 +17,8 @@ import {
   EnrollmentRequestedDocItem,
   EnrollmentScheduleConfig,
   EnrollmentStatus,
+  EnrollmentCompletionCertificate,
+  EnrollmentCompletionCertificateType,
   FeeDefinition,
   Member,
   MemberAttachedDocument,
@@ -55,7 +58,12 @@ import {
   syncMemberChangesToUsers,
 } from './accountSyncService';
 import { hasExportEnrollmentReconfListsPermission } from './permissionService';
-import { resolveDefaultInflowAccount, resolveFeeTargetAccountDetail } from './quotaService';
+import {
+  DEFAULT_QUOTA_FEE_ID,
+  resolveDefaultInflowAccount,
+  resolveFeeTargetAccountDetail,
+  resolveQuotaConfig,
+} from './quotaService';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
@@ -105,6 +113,12 @@ export interface MemberRegistrationFormData {
   enrollmentFeeAttachmentQualityNote?: string;
   enrollmentFeeNotes?: string;
   enrollmentFeeLinkedProofId?: string;
+  includeOverdueQuotasInPayment?: boolean;
+  overdueQuotasAmountInCents?: number;
+  overdueQuotasPeriodsCount?: number;
+  overdueQuotasFeeDefinitionId?: string;
+  overdueQuotasFeeTitle?: string;
+  overdueQuotasPeriodLabel?: string;
   acceptedCommitment?: boolean;
   commitmentType?: 'adolescente' | 'adulto';
 }
@@ -364,25 +378,37 @@ export function validateRegistrationFields(
     }
 
     const feeCfg = options?.enrollmentConfig;
-    if (feeCfg?.enrollmentFeeEnabled && options?.requireEnrollmentFeeCheck !== false) {
+    const hasOverdueQuotasSettlement = Boolean(
+      data.includeOverdueQuotasInPayment && Math.round(data.overdueQuotasAmountInCents || 0) > 0
+    );
+    const quotaSettlementAmount = hasOverdueQuotasSettlement
+      ? Math.round(data.overdueQuotasAmountInCents || 0)
+      : 0;
+    const isBaseFeeActive = Boolean(
+      feeCfg?.enrollmentFeeEnabled && options?.requireEnrollmentFeeCheck !== false
+    );
+
+    if (isBaseFeeActive && feeCfg) {
       const paymentMode =
         data.enrollmentFeePaymentMode ||
-        (feeCfg.enrollmentFeeRequired ? 'pagar_agora' : undefined);
+        (feeCfg.enrollmentFeeRequired || hasOverdueQuotasSettlement ? 'pagar_agora' : undefined);
 
       if (
-        feeCfg.enrollmentFeeRequired &&
+        (feeCfg.enrollmentFeeRequired || hasOverdueQuotasSettlement) &&
         paymentMode !== 'pagar_agora' &&
         paymentMode !== 'numerario_presencial'
       ) {
         return {
           valid: false,
-          error:
-            'Neste período, a Taxa de Inscrição é obrigatória: escolha pagar agora com comprovativo ou marque que vai entregar em numerário na Tesouraria.',
+          error: hasOverdueQuotasSettlement
+            ? 'Para liquidar as quotas em atraso em conjunto na reconfirmação, selecione pagar agora com comprovativo ou entregar em numerário na Tesouraria.'
+            : 'Neste período, a Taxa de Inscrição é obrigatória: escolha pagar agora com comprovativo ou marque que vai entregar em numerário na Tesouraria.',
         };
       }
 
       if (
         !feeCfg.enrollmentFeeRequired &&
+        !hasOverdueQuotasSettlement &&
         paymentMode !== 'pagar_agora' &&
         paymentMode !== 'numerario_presencial' &&
         paymentMode !== 'pagar_depois'
@@ -394,28 +420,26 @@ export function validateRegistrationFields(
         };
       }
 
+      const baseAmount =
+        typeof data.enrollmentFeeAmountInCents === 'number' && data.enrollmentFeeAmountInCents > 0
+          ? data.enrollmentFeeAmountInCents
+          : feeCfg.enrollmentFeeAmountInCents || 0;
+      const totalAmount = baseAmount + quotaSettlementAmount;
+
       if (paymentMode === 'numerario_presencial') {
-        const resolvedAmount =
-          typeof data.enrollmentFeeAmountInCents === 'number' && data.enrollmentFeeAmountInCents > 0
-            ? data.enrollmentFeeAmountInCents
-            : feeCfg.enrollmentFeeAmountInCents || 0;
-        if (!Number.isFinite(resolvedAmount) || resolvedAmount <= 0) {
+        if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
           return {
             valid: false,
-            error: 'Informe um valor válido superior a 0 Kz para a Taxa de Inscrição.',
+            error: 'Informe um valor válido superior a 0 Kz para o pagamento.',
           };
         }
       }
 
       if (paymentMode === 'pagar_agora') {
-        const resolvedAmount =
-          typeof data.enrollmentFeeAmountInCents === 'number' && data.enrollmentFeeAmountInCents > 0
-            ? data.enrollmentFeeAmountInCents
-            : feeCfg.enrollmentFeeAmountInCents || 0;
-        if (!Number.isFinite(resolvedAmount) || resolvedAmount <= 0) {
+        if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
           return {
             valid: false,
-            error: 'Informe um valor válido superior a 0 Kz para a Taxa de Inscrição.',
+            error: 'Informe um valor válido superior a 0 Kz para o pagamento.',
           };
         }
         if (!data.enrollmentFeePaymentMethod || !isAllowedEnrollmentPaymentMethod(data.enrollmentFeePaymentMethod)) {
@@ -428,7 +452,7 @@ export function validateRegistrationFields(
         if (!(data.enrollmentFeePaymentDate || '').trim()) {
           return {
             valid: false,
-            error: 'Informe a data em que efetuou o pagamento da Taxa de Inscrição.',
+            error: 'Informe a data em que efetuou o pagamento.',
           };
         }
         const hasProofAttachment = Boolean(
@@ -438,7 +462,9 @@ export function validateRegistrationFields(
         if (!hasProofAttachment) {
           return {
             valid: false,
-            error: 'Anexe o comprovativo de pagamento da Taxa de Inscrição para validação pela Tesouraria.',
+            error: hasOverdueQuotasSettlement
+              ? 'Anexe o comprovativo único do pagamento conjunto para validação pela Tesouraria.'
+              : 'Anexe o comprovativo de pagamento da Taxa de Inscrição para validação pela Tesouraria.',
           };
         }
         if (data.enrollmentFeeAttachmentQualityStatus === 'rejeitado') {
@@ -446,7 +472,48 @@ export function validateRegistrationFields(
             valid: false,
             error:
               data.enrollmentFeeAttachmentQualityNote ||
-              'O comprovativo da Taxa de Inscrição foi reprovado na verificação de qualidade. Substitua por um ficheiro legível.',
+              'O comprovativo anexado foi reprovado na verificação de qualidade. Substitua por um ficheiro legível.',
+          };
+        }
+      }
+    } else if (hasOverdueQuotasSettlement) {
+      const paymentMode = data.enrollmentFeePaymentMode || 'pagar_agora';
+      if (paymentMode !== 'pagar_agora' && paymentMode !== 'numerario_presencial') {
+        return {
+          valid: false,
+          error:
+            'Para liquidar as quotas em atraso na reconfirmação, selecione pagar agora com comprovativo ou entrega em numerário na Tesouraria.',
+        };
+      }
+      if (paymentMode === 'pagar_agora') {
+        if (!data.enrollmentFeePaymentMethod || !isAllowedEnrollmentPaymentMethod(data.enrollmentFeePaymentMethod)) {
+          return {
+            valid: false,
+            error: 'Selecione um método de pagamento válido (Transferência Bancária, Depósito ou Multicaixa Express).',
+          };
+        }
+        if (!(data.enrollmentFeePaymentDate || '').trim()) {
+          return {
+            valid: false,
+            error: 'Informe a data em que efetuou o pagamento das quotas.',
+          };
+        }
+        const hasProofAttachment = Boolean(
+          (data.enrollmentFeeAttachmentBase64 || '').trim() &&
+            (data.enrollmentFeeAttachmentFileName || '').trim()
+        );
+        if (!hasProofAttachment) {
+          return {
+            valid: false,
+            error: 'Anexe o comprovativo de pagamento das quotas em atraso para validação pela Tesouraria.',
+          };
+        }
+        if (data.enrollmentFeeAttachmentQualityStatus === 'rejeitado') {
+          return {
+            valid: false,
+            error:
+              data.enrollmentFeeAttachmentQualityNote ||
+              'O comprovativo anexado foi reprovado na verificação de qualidade. Substitua por um ficheiro legível.',
           };
         }
       }
@@ -1945,6 +2012,12 @@ export interface MemberReconfirmationInput {
   enrollmentFeeAttachmentQualityStatus?: AttachmentQualityStatus;
   enrollmentFeeAttachmentQualityNote?: string;
   enrollmentFeeNotes?: string;
+  includeOverdueQuotasInPayment?: boolean;
+  overdueQuotasAmountInCents?: number;
+  overdueQuotasPeriodsCount?: number;
+  overdueQuotasFeeDefinitionId?: string;
+  overdueQuotasFeeTitle?: string;
+  overdueQuotasPeriodLabel?: string;
 }
 
 export function isMemberBlockedByReconfirmationFee(
@@ -1998,26 +2071,35 @@ export function validateReconfirmationFeeInput(params: {
   error?: string;
 } {
   const { data, member, enrollmentConfig } = params;
-  if (!enrollmentConfig?.enrollmentFeeEnabled) {
-    return { valid: true, skipFeePayment: true, requiresTreasuryValidation: false };
-  }
-
-  const periodId = String(enrollmentConfig.periodId || '').trim();
+  const periodId = String(enrollmentConfig?.periodId || '').trim();
   const alreadySettledThisPeriod = Boolean(
     (!periodId || member.reconfirmationFeePeriodId === periodId) &&
       (member.reconfirmationFeeStatus === 'confirmado' ||
         member.reconfirmationFeeStatus === 'isento_diretor')
   );
-  if (alreadySettledThisPeriod) {
+  const feeActiveAndUnpaid = Boolean(
+    enrollmentConfig?.enrollmentFeeEnabled && !alreadySettledThisPeriod
+  );
+  const hasOverdueQuotasSettlement = Boolean(
+    data.includeOverdueQuotasInPayment && Math.round(data.overdueQuotasAmountInCents || 0) > 0
+  );
+
+  if (!feeActiveAndUnpaid && !hasOverdueQuotasSettlement) {
     return { valid: true, skipFeePayment: true, requiresTreasuryValidation: false };
   }
 
-  const feeAmount = Math.round(
-    data.enrollmentFeeAmountInCents || enrollmentConfig.enrollmentFeeAmountInCents || 0
-  );
+  const baseFeeAmount = feeActiveAndUnpaid
+    ? Math.round(
+        data.enrollmentFeeAmountInCents || enrollmentConfig?.enrollmentFeeAmountInCents || 0
+      )
+    : 0;
+  const quotaAmount = hasOverdueQuotasSettlement
+    ? Math.round(data.overdueQuotasAmountInCents || 0)
+    : 0;
+  const totalAmount = baseFeeAmount + quotaAmount;
   const mode = data.enrollmentFeePaymentMode;
 
-  if (enrollmentConfig.enrollmentFeeRequired) {
+  if (feeActiveAndUnpaid && enrollmentConfig?.enrollmentFeeRequired) {
     if (mode !== 'pagar_agora' && mode !== 'numerario_presencial') {
       return {
         valid: false,
@@ -2028,17 +2110,26 @@ export function validateReconfirmationFeeInput(params: {
     }
   }
 
+  if (hasOverdueQuotasSettlement && mode === 'pagar_depois') {
+    return {
+      valid: false,
+      requiresTreasuryValidation: false,
+      error:
+        'Para liquidar as quotas em atraso em conjunto na reconfirmação, selecione «Pagar agora com comprovativo» ou «Entregar em Numerário na Tesouraria».',
+    };
+  }
+
   const effectiveMode: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois' =
     mode === 'pagar_agora' || mode === 'numerario_presencial'
       ? mode
       : 'pagar_depois';
 
   if (effectiveMode === 'pagar_agora') {
-    if (feeAmount <= 0) {
+    if (totalAmount <= 0) {
       return {
         valid: false,
         requiresTreasuryValidation: false,
-        error: 'O montante da taxa de inscrição para reconfirmação não está configurado corretamente.',
+        error: 'O montante do pagamento para reconfirmação não está configurado corretamente.',
       };
     }
     const cleanAttachment = String(data.enrollmentFeeAttachmentBase64 || '').trim();
@@ -2047,8 +2138,9 @@ export function validateReconfirmationFeeInput(params: {
       return {
         valid: false,
         requiresTreasuryValidation: false,
-        error:
-          'Anexe o comprovativo de pagamento da taxa de inscrição para concluir a reconfirmação.',
+        error: hasOverdueQuotasSettlement
+          ? 'Anexe o comprovativo único do pagamento conjunto para concluir a reconfirmação.'
+          : 'Anexe o comprovativo de pagamento da taxa de inscrição para concluir a reconfirmação.',
       };
     }
     return {
@@ -2059,11 +2151,11 @@ export function validateReconfirmationFeeInput(params: {
   }
 
   if (effectiveMode === 'numerario_presencial') {
-    if (feeAmount <= 0) {
+    if (totalAmount <= 0) {
       return {
         valid: false,
         requiresTreasuryValidation: false,
-        error: 'O montante da taxa de inscrição em numerário não está configurado corretamente.',
+        error: 'O montante da entrega em numerário na reconfirmação não está configurado corretamente.',
       };
     }
     return {
@@ -2108,15 +2200,32 @@ export function buildReconfirmationFeeProofReport(params: {
     return null;
   }
 
-  const amountInCents = Math.round(
-    feeInput.enrollmentFeeAmountInCents || enrollmentConfig?.enrollmentFeeAmountInCents || 0
+  const resolvedPeriodId = periodId || enrollmentConfig?.periodId || '';
+  const alreadySettledThisPeriod = Boolean(
+    (!resolvedPeriodId || member.reconfirmationFeePeriodId === resolvedPeriodId) &&
+      (member.reconfirmationFeeStatus === 'confirmado' ||
+        member.reconfirmationFeeStatus === 'isento_diretor')
   );
-  if (amountInCents <= 0) {
+  const includeBaseFee = Boolean(enrollmentConfig?.enrollmentFeeEnabled && !alreadySettledThisPeriod);
+  const baseFeeAmountInCents = includeBaseFee
+    ? Math.round(
+        feeInput.enrollmentFeeAmountInCents || enrollmentConfig?.enrollmentFeeAmountInCents || 0
+      )
+    : 0;
+
+  const includeQuotas = Boolean(
+    feeInput.includeOverdueQuotasInPayment && Math.round(feeInput.overdueQuotasAmountInCents || 0) > 0
+  );
+  const quotaAmountInCents = includeQuotas
+    ? Math.round(feeInput.overdueQuotasAmountInCents || 0)
+    : 0;
+
+  const totalAmountInCents = baseFeeAmountInCents + quotaAmountInCents;
+  if (totalAmountInCents <= 0) {
     return null;
   }
 
   const now = nowISO || getNowISOString();
-  const resolvedPeriodId = periodId || enrollmentConfig?.periodId || '';
   const proofId = `PRF-REC-${Date.now().toString().slice(-6)}-${Math.random()
     .toString(36)
     .slice(2, 5)
@@ -2126,8 +2235,29 @@ export function buildReconfirmationFeeProofReport(params: {
     feeInput.enrollmentFeeDefinitionId ||
     enrollmentConfig?.enrollmentFeeDefinitionId ||
     'FEE-INSCRICAO';
+  const resolvedFeeTitle =
+    feeInput.enrollmentFeeTitle ||
+    enrollmentConfig?.enrollmentFeeTitle ||
+    'Taxa de Inscrição (Reconfirmação)';
+
+  const activeQuotaCfg = resolveQuotaConfig(settings, fees);
+  const resolvedQuotaFeeId =
+    feeInput.overdueQuotasFeeDefinitionId ||
+    activeQuotaCfg.activeQuotaFeeId ||
+    DEFAULT_QUOTA_FEE_ID;
+  const matchedQuotaFee = fees.find((f) => f.id === resolvedQuotaFeeId);
+  const resolvedQuotaTitle =
+    feeInput.overdueQuotasFeeTitle ||
+    matchedQuotaFee?.title ||
+    'Quota Institucional';
+  const quotaPeriodsCount = Math.max(1, Math.round(feeInput.overdueQuotasPeriodsCount || 1));
+  const quotaPeriodLabel =
+    feeInput.overdueQuotasPeriodLabel ||
+    `Liquidação Conjunta (${quotaPeriodsCount} ${activeQuotaCfg.frequency === 'mensal' ? 'mês/meses' : 'domingo(s)'})`;
+
+  const primaryRubricId = baseFeeAmountInCents > 0 ? resolvedFeeId : resolvedQuotaFeeId;
   const rubricResolution = resolveFeeTargetAccountDetail({
-    feeDefinitionId: resolvedFeeId,
+    feeDefinitionId: primaryRubricId,
     fees,
     accounts,
     settings,
@@ -2166,19 +2296,41 @@ export function buildReconfirmationFeeProofReport(params: {
     ? `NUM-REC-${memberTag || '001'}`
     : `REC-${memberTag || '001'}`;
 
+  const combinedQuotaSettlement: CombinedQuotaSettlementDetail | undefined = includeQuotas
+    ? {
+        includeOverdueQuotas: true,
+        baseFeeAmountInCents,
+        baseFeeDefinitionId: resolvedFeeId,
+        baseFeeTitle: resolvedFeeTitle,
+        quotaFeeDefinitionId: resolvedQuotaFeeId,
+        quotaFeeTitle: resolvedQuotaTitle,
+        quotaAmountInCents,
+        quotaPeriodsCount,
+        quotaPeriodLabel,
+      }
+    : undefined;
+
+  const combinedFeeTitle = includeQuotas
+    ? baseFeeAmountInCents > 0
+      ? `${resolvedFeeTitle} + Quotas em Atraso (${quotaPeriodsCount})`
+      : `Quotas em Atraso (${quotaPeriodsCount} ${activeQuotaCfg.frequency === 'mensal' ? 'mês(es)' : 'domingo(s)'})`
+    : resolvedFeeTitle;
+
+  const defaultNotes = includeQuotas
+    ? baseFeeAmountInCents > 0
+      ? `${isCashDelivery ? 'Entrega presencial em numerário declarada' : 'Liquidação conjunta submetida'} na reconfirmação (${member.manualNumber || member.id}): Taxa (${(baseFeeAmountInCents / 100).toFixed(2)} Kz) + Quotas em atraso (${quotaPeriodsCount} período(s) · ${(quotaAmountInCents / 100).toFixed(2)} Kz).`
+      : `${isCashDelivery ? 'Entrega presencial em numerário declarada' : 'Pagamento de quotas em atraso submetido'} na reconfirmação (${member.manualNumber || member.id}): ${quotaPeriodsCount} período(s).`
+    : isCashDelivery
+    ? `Entrega presencial em numerário declarada na reconfirmação (${member.manualNumber || member.id}). Aguarda verificação e confirmação de entrega pelo Tesoureiro.`
+    : `Taxa submetida no ato da reconfirmação de dados (${member.manualNumber || member.id}).`;
+
   return {
     id: proofId,
     memberId: member.id,
     memberName: member.fullName,
-    feeDefinitionId:
-      feeInput.enrollmentFeeDefinitionId ||
-      enrollmentConfig?.enrollmentFeeDefinitionId ||
-      'FEE-INSCRICAO',
-    feeTitle:
-      feeInput.enrollmentFeeTitle ||
-      enrollmentConfig?.enrollmentFeeTitle ||
-      'Taxa de Inscrição (Reconfirmação)',
-    amountInCents,
+    feeDefinitionId: primaryRubricId,
+    feeTitle: combinedFeeTitle,
+    amountInCents: totalAmountInCents,
     paymentMethod: isCashDelivery
       ? 'numerario'
       : normalizeEnrollmentPaymentMethod(feeInput.enrollmentFeePaymentMethod),
@@ -2201,12 +2353,9 @@ export function buildReconfirmationFeeProofReport(params: {
     status: 'submetido',
     isReconfirmationFee: true,
     ...(resolvedPeriodId ? { reconfirmationPeriodId: resolvedPeriodId } : {}),
+    ...(combinedQuotaSettlement ? { combinedQuotaSettlement } : {}),
     ...(resubmittedFromProofId ? { resubmittedFromProofId } : {}),
-    notes:
-      (feeInput.enrollmentFeeNotes || '').trim() ||
-      (isCashDelivery
-        ? `Entrega presencial em numerário declarada na reconfirmação (${member.manualNumber || member.id}). Aguarda verificação e confirmação de entrega pelo Tesoureiro.`
-        : `Taxa submetida no ato da reconfirmação de dados (${member.manualNumber || member.id}).`),
+    notes: (feeInput.enrollmentFeeNotes || '').trim() || defaultNotes,
     createdAt: now,
   };
 }
@@ -4696,6 +4845,134 @@ export function reopenRejectedEnrollment(
     },
   };
 }
+
+export function generateNextCompletionCertificateNumber(
+  existingCertificates: EnrollmentCompletionCertificate[],
+  year: number
+): string {
+  const prefix = `CMP-${year}-`;
+  const pattern = new RegExp(`^CMP-${year}-(\\d+)$`);
+  let maxSeq = 0;
+  for (const cert of existingCertificates || []) {
+    const match = String(cert?.certificateNumber || cert?.id || '').match(pattern);
+    if (match) {
+      const seq = parseInt(match[1], 10);
+      if (seq > maxSeq) maxSeq = seq;
+    }
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+}
+
+export function buildEnrollmentCompletionCertificate(params: {
+  type: EnrollmentCompletionCertificateType;
+  member: Member;
+  existingCertificates: EnrollmentCompletionCertificate[];
+  year: number;
+  enrollmentProtocol?: string;
+  reconfirmationPeriodId?: string;
+  reconfirmationPeriodLabel?: string;
+  reconfirmationReviewId?: string;
+  feeReceiptNumbers?: string[];
+  feePaidAmountInCents?: number;
+  isFeeExemptByDirector?: boolean;
+  issuedAt?: string;
+  validatedBy?: {
+    id?: string;
+    name?: string;
+    role?: RoleType;
+  };
+  notes?: string;
+}): EnrollmentCompletionCertificate {
+  const issuedAt = params.issuedAt || getNowISOString();
+  const certNumber = generateNextCompletionCertificateNumber(
+    params.existingCertificates || [],
+    params.year
+  );
+  const title =
+    params.type === 'inscricao'
+      ? 'Comprovativo de Inscrição Bem-Sucedida'
+      : 'Comprovativo de Reconfirmação Bem-Sucedida';
+
+  const cleanReceipts = (params.feeReceiptNumbers || []).filter(Boolean);
+
+  return {
+    id: certNumber,
+    certificateNumber: certNumber,
+    type: params.type,
+    title,
+    memberId: params.member.id,
+    memberName: params.member.fullName,
+    memberManualNumber: params.member.manualNumber,
+    identityCardNumber: params.member.identityCardNumber,
+    ...(params.member.birthDate ? { birthDate: params.member.birthDate } : {}),
+    category: params.member.category,
+    ...(params.member.unitOrTeam ? { unitOrTeam: params.member.unitOrTeam } : {}),
+    ...(params.enrollmentProtocol || params.member.enrollmentProtocol
+      ? { enrollmentProtocol: params.enrollmentProtocol || params.member.enrollmentProtocol }
+      : {}),
+    ...(params.reconfirmationPeriodId ? { reconfirmationPeriodId: params.reconfirmationPeriodId } : {}),
+    ...(params.reconfirmationPeriodLabel
+      ? { reconfirmationPeriodLabel: params.reconfirmationPeriodLabel }
+      : {}),
+    ...(params.reconfirmationReviewId ? { reconfirmationReviewId: params.reconfirmationReviewId } : {}),
+    ...(cleanReceipts.length > 0 ? { feeReceiptNumbers: cleanReceipts } : {}),
+    ...(typeof params.feePaidAmountInCents === 'number' && params.feePaidAmountInCents > 0
+      ? { feePaidAmountInCents: params.feePaidAmountInCents }
+      : {}),
+    ...(params.isFeeExemptByDirector ? { isFeeExemptByDirector: true } : {}),
+    issuedAt,
+    ...(params.validatedBy?.id ? { validatedByUserId: params.validatedBy.id } : {}),
+    ...(params.validatedBy?.name ? { validatedByName: params.validatedBy.name } : {}),
+    ...(params.validatedBy?.role ? { validatedByRole: params.validatedBy.role } : {}),
+    ...(params.notes ? { notes: params.notes } : {}),
+  };
+}
+
+export function upsertEnrollmentCompletionCertificate(
+  existingCertificates: EnrollmentCompletionCertificate[],
+  nextCert: EnrollmentCompletionCertificate
+): EnrollmentCompletionCertificate[] {
+  const list = Array.isArray(existingCertificates) ? existingCertificates : [];
+  const sameScopeIdx = list.findIndex((c) => {
+    if (!c || c.type !== nextCert.type) return false;
+    if (nextCert.type === 'inscricao') {
+      if (nextCert.enrollmentProtocol && c.enrollmentProtocol) {
+        return c.enrollmentProtocol === nextCert.enrollmentProtocol;
+      }
+      return c.memberId === nextCert.memberId && !c.enrollmentProtocol && !nextCert.enrollmentProtocol;
+    }
+    // reconfirmacao
+    if (c.memberId !== nextCert.memberId) return false;
+    if (nextCert.reconfirmationPeriodId && c.reconfirmationPeriodId) {
+      return c.reconfirmationPeriodId === nextCert.reconfirmationPeriodId;
+    }
+    if (nextCert.reconfirmationReviewId && c.reconfirmationReviewId) {
+      return c.reconfirmationReviewId === nextCert.reconfirmationReviewId;
+    }
+    return String(c.issuedAt || '').slice(0, 10) === String(nextCert.issuedAt || '').slice(0, 10);
+  });
+
+  if (sameScopeIdx === -1) {
+    return [nextCert, ...list];
+  }
+
+  const prev = list[sameScopeIdx];
+  const mergedReceipts = Array.from(
+    new Set([...(prev.feeReceiptNumbers || []), ...(nextCert.feeReceiptNumbers || [])])
+  );
+  const updated: EnrollmentCompletionCertificate = {
+    ...prev,
+    ...nextCert,
+    id: prev.id,
+    certificateNumber: prev.certificateNumber,
+    ...(mergedReceipts.length > 0 ? { feeReceiptNumbers: mergedReceipts } : {}),
+    feePaidAmountInCents: nextCert.feePaidAmountInCents ?? prev.feePaidAmountInCents,
+    isFeeExemptByDirector: nextCert.isFeeExemptByDirector || prev.isFeeExemptByDirector,
+  };
+
+  return list.map((item, idx) => (idx === sameScopeIdx ? updated : item));
+}
+
 
 
 

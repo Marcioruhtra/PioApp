@@ -584,6 +584,18 @@ export interface MemberPortalRequest {
   updatedAt: string;
 }
 
+export interface CombinedQuotaSettlementDetail {
+  includeOverdueQuotas: boolean;
+  baseFeeAmountInCents: number;
+  baseFeeDefinitionId: string;
+  baseFeeTitle: string;
+  quotaFeeDefinitionId: string;
+  quotaFeeTitle: string;
+  quotaAmountInCents: number;
+  quotaPeriodsCount: number;
+  quotaPeriodLabel?: string;
+}
+
 export interface PaymentProofReport {
   id: string;
   memberId: string;
@@ -608,6 +620,9 @@ export interface PaymentProofReport {
   enrollmentProtocol?: string; // Protocolo de inscrição quando o comprovativo foi submetido no ato da inscrição
   isReconfirmationFee?: boolean;
   reconfirmationPeriodId?: string;
+  combinedQuotaSettlement?: CombinedQuotaSettlementDetail;
+  linkedReceiptId?: string;
+  linkedQuotaReceiptId?: string;
   expiresAt?: string;
   createdAt: string;
 }
@@ -1255,6 +1270,34 @@ export interface TeamAward {
   title: string;
   date: string;
   description?: string;
+}
+
+export type EnrollmentCompletionCertificateType = 'inscricao' | 'reconfirmacao';
+
+export interface EnrollmentCompletionCertificate {
+  id: string; // ex: CMP-2026-0001
+  certificateNumber: string; // ex: CMP-2026-0001
+  type: EnrollmentCompletionCertificateType;
+  title: string; // "Comprovativo de Inscrição Bem-Sucedida" | "Comprovativo de Reconfirmação Bem-Sucedida"
+  memberId: string;
+  memberName: string;
+  memberManualNumber: string;
+  identityCardNumber: string;
+  birthDate?: string;
+  category: MemberCategory;
+  unitOrTeam?: string;
+  enrollmentProtocol?: string;
+  reconfirmationPeriodId?: string;
+  reconfirmationPeriodLabel?: string;
+  reconfirmationReviewId?: string;
+  feeReceiptNumbers?: string[];
+  feePaidAmountInCents?: number;
+  isFeeExemptByDirector?: boolean;
+  issuedAt: string;
+  validatedByUserId?: string;
+  validatedByName?: string;
+  validatedByRole?: RoleType;
+  notes?: string;
 }
 
 

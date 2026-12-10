@@ -9,6 +9,7 @@ import {
   Clock,
   RefreshCw,
   Search,
+  Download,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { doc, getDoc, getDocFromServer } from 'firebase/firestore';
@@ -20,6 +21,7 @@ import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
 import { Member, MemberEnrollmentRequest, MemberReconfirmationReviewRequest } from '../../types';
 import { formatDateTimeAO, getAngolaCurrentYear } from '../../utils/date';
 import { formatKz } from '../../utils/currency';
+import { downloadEnrollmentCompletionCertificatePdf } from '../../utils/officialPdfDownload';
 import {
   evaluateEnrollmentAvailability,
   findMemberForReconfirmation,
@@ -950,6 +952,29 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                  {!(reconfResultMeta?.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired) &&
+                    (() => {
+                      const matchedCert = (state.enrollmentCertificates || [])
+                        .filter((c) => c.type === 'reconfirmacao' && c.memberId === reconfirmedMember.id)
+                        .sort((a, b) => (b.issuedAt || '').localeCompare(a.issuedAt || ''))[0];
+                      if (!matchedCert) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadEnrollmentCompletionCertificatePdf({
+                              certificate: matchedCert,
+                              settings: state.settings,
+                              member: reconfirmedMember,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Baixar Comprovativo ({matchedCert.certificateNumber})</span>
+                        </button>
+                      );
+                    })()}
                   <button
                     type="button"
                     onClick={() => {
