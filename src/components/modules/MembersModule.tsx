@@ -9646,6 +9646,19 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               )}
             </div>
 
+            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-center space-y-1">
+              <div className="font-black text-xs text-emerald-900">
+                {viewingCertificate.type === 'inscricao'
+                  ? 'Inscrição Concluída com Sucesso'
+                  : 'Reconfirmação Concluída com Sucesso'}
+              </div>
+              <p className="text-[11px] text-emerald-800 leading-relaxed">
+                {viewingCertificate.type === 'inscricao'
+                  ? `A inscrição de ${viewingCertificate.memberName} foi validada e concluída com êxito no sistema oficial, dispensando assinaturas físicas.`
+                  : `A reconfirmação de ${viewingCertificate.memberName} foi validada e concluída com êxito no sistema oficial, dispensando assinaturas físicas.`}
+              </p>
+            </div>
+
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"

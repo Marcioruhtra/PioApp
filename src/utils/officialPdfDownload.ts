@@ -570,21 +570,40 @@ export function downloadEnrollmentCompletionCertificatePdf(params: {
     },
   });
 
-  const finalY = ((doc as any).lastAutoTable?.finalY || tableStartY + 80) + 12;
+  const finalY = ((doc as any).lastAutoTable?.finalY || tableStartY + 80) + 10;
 
-  // Assinaturas lado a lado
-  const sigY = Math.min(258, Math.max(finalY + 14, 228));
-  const leftCenter = pageWidth * 0.28;
-  const rightCenter = pageWidth * 0.72;
-  doc.setDrawColor(100, 116, 139);
-  doc.line(leftCenter - 36, sigY, leftCenter + 36, sigY);
-  doc.line(rightCenter - 36, sigY, rightCenter + 36, sigY);
+  // Caixa oficial de confirmação de sucesso (sem espaços de assinatura)
+  const successTitle = isInscricao
+    ? 'INSCRIÇÃO CONCLUÍDA COM SUCESSO'
+    : 'RECONFIRMAÇÃO CONCLUÍDA COM SUCESSO';
+  const successMessage = isInscricao
+    ? `Parabéns! A inscrição de ${certificate.memberName} foi concluída e validada com sucesso no sistema oficial do ${clubName}. Este documento digital comprova a admissão ativa sem necessidade de assinatura física.`
+    : `A reconfirmação de ${certificate.memberName} foi concluída e validada com sucesso no sistema oficial do ${clubName}. Este documento digital comprova a continuidade do vínculo ativo sem necessidade de assinatura física.`;
 
-  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  const boxWidth = pageWidth - 28;
+  const successLines = doc.splitTextToSize(toPdfText(successMessage), boxWidth - 16);
+  const boxHeight = 14 + successLines.length * 4.5 + 4;
+  let boxY = finalY + 4;
+  if (boxY + boxHeight > 274) {
+    doc.addPage();
+    boxY = 20;
+  }
+
+  doc.setFillColor(236, 253, 245);
+  doc.setDrawColor(16, 185, 129);
+  doc.roundedRect(14, boxY, boxWidth, boxHeight, 2.5, 2.5, 'FD');
+
+  doc.setTextColor(6, 78, 59);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.text('Assinatura do Candidato / Membro', leftCenter, sigY + 5, { align: 'center' });
-  doc.text('Assinatura da Direção / Secretaria', rightCenter, sigY + 5, { align: 'center' });
+  doc.setFontSize(10.5);
+  doc.text(toPdfText(successTitle), pageWidth / 2, boxY + 8, { align: 'center' });
+
+  doc.setTextColor(4, 120, 87);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(successLines, pageWidth / 2, boxY + 14.5, { align: 'center' });
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
