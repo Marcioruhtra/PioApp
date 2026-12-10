@@ -851,7 +851,7 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
     ? getEligibleCommissionMembers(attendanceActivity, state.members, state.users)
     : activeMembers;
 
-  // Unidades/Equipas para filtros
+  // Equipas para filtros
   const availableUnits = Array.from(
     new Set(activeMembers.map((m) => getMemberTeamLabel(m, state.users)).filter(Boolean))
   );
@@ -2358,7 +2358,7 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
                     />
                   </div>
 
-                  {/* Filtro de Unidade / Equipa */}
+                  {/* Filtro de Equipa */}
                   <div className="flex items-center gap-1.5">
                     <Filter className="w-3.5 h-3.5 text-slate-400" />
                     <select
@@ -2584,11 +2584,11 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
                 </div>
               </div>
 
-              {/* Ranking por Equipas / Unidades */}
+              {/* Ranking por Equipas */}
               <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs space-y-4">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-2">
                   <Award className="w-4 h-4 text-blue-900" />
-                  <span>Ranking de Assiduidade por Equipas / Unidades</span>
+                  <span>Ranking de Assiduidade por Equipas</span>
                 </h3>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

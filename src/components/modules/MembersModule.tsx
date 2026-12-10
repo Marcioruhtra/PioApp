@@ -439,7 +439,12 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
   });
   const [enrollmentScheduleError, setEnrollmentScheduleError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
-  const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    certificate?: EnrollmentCompletionCertificate;
+  } | null>(null);
+  const feedbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   React.useEffect(() => {
     const timer = setInterval(() => setNowTick(new Date()), 15000);
@@ -639,9 +644,19 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     showFeedback('success', `${actionLabel}${summaryText}`);
   };
 
-  const showFeedback = (type: 'success' | 'error', message: string) => {
-    setActionFeedback({ type, message });
-    setTimeout(() => setActionFeedback(null), 5000);
+  const showFeedback = (
+    type: 'success' | 'error',
+    message: string,
+    certificate?: EnrollmentCompletionCertificate
+  ) => {
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
+    setActionFeedback({ type, message, certificate });
+    if (!certificate) {
+      feedbackTimerRef.current = setTimeout(() => setActionFeedback(null), 5000);
+    }
   };
 
   const handleDownloadEnrollmentReconfList = (listType: EnrollmentReconfirmationExportType) => {
@@ -1268,7 +1283,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       setViewingEnrollment(null);
       showFeedback(
         'success',
-        `Inscrição validada para "${res.member.fullName}"! Ficha adicionada automaticamente em Fichas de Membros (${res.member.manualNumber}).`
+        `Inscrição validada para "${res.member.fullName}"! Ficha adicionada automaticamente em Fichas de Membros (${res.member.manualNumber}).`,
+        res.certificate
       );
     } else {
       showFeedback('error', res.error || 'Erro ao validar solicitação de inscrição.');
@@ -1483,22 +1499,45 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       {/* Banner de Feedback de Ações */}
       {actionFeedback && (
         <div
-          className={`p-4 rounded-xl border text-xs font-semibold flex items-center justify-between shadow-xs transition-all ${
+          className={`p-4 rounded-xl border text-xs font-semibold flex flex-wrap items-center justify-between gap-3 shadow-xs transition-all ${
             actionFeedback.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : 'bg-rose-50 border-rose-200 text-rose-900'
           }`}
         >
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
+          <div className="flex items-center gap-2 flex-1 min-w-0">
+            {actionFeedback.type === 'success' ? (
+              <CheckCircle className="w-4 h-4 text-emerald-700 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
             <span>{actionFeedback.message}</span>
           </div>
-          <button
-            onClick={() => setActionFeedback(null)}
-            className="text-slate-500 hover:text-slate-700 text-xs px-2 py-0.5"
-          >
-            Fechar
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {actionFeedback.certificate && (
+              <button
+                type="button"
+                onClick={() =>
+                  downloadEnrollmentCompletionCertificatePdf({
+                    certificate: actionFeedback.certificate!,
+                    settings: state.settings,
+                    member: state.members.find((m) => m.id === actionFeedback.certificate!.memberId),
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Baixar Comprovativo ({actionFeedback.certificate.certificateNumber})</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setActionFeedback(null)}
+              className="text-slate-500 hover:text-slate-700 text-xs px-2 py-0.5 cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
         </div>
       )}
 
@@ -3470,7 +3509,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                                 if (res.success) {
                                   showFeedback(
                                     'success',
-                                    `Alterações da reconfirmação de ${rev.memberName} validadas e aplicadas com sucesso.`
+                                    `Alterações da reconfirmação de ${rev.memberName} validadas e aplicadas com sucesso.`,
+                                    res.certificate
                                   );
                                 } else {
                                   showFeedback('error', res.error || 'Erro ao validar alterações.');
@@ -4778,7 +4818,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                                         setViewingEnrollment(null);
                                         showFeedback(
                                           'success',
-                                          `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada e vinculada ao comprovativo.`
+                                          `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada e vinculada ao comprovativo.`,
+                                          res.certificate
                                         );
                                       } else if (res.success && res.pendingTreasury) {
                                         setViewingEnrollment(null);
@@ -5879,7 +5920,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                                   setViewingEnrollment(null);
                                   showFeedback(
                                     'success',
-                                    `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada.`
+                                    `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada.`,
+                                    res.certificate
                                   );
                                 } else {
                                   showFeedback('error', res.error || 'Erro ao concluir reingresso.');
@@ -6307,7 +6349,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                         setInspectingReconfReview(null);
                         showFeedback(
                           'success',
-                          `Alterações da reconfirmação de ${inspectingReconfReview.memberName} validadas e aplicadas.`
+                          `Alterações da reconfirmação de ${inspectingReconfReview.memberName} validadas e aplicadas.`,
+                          res.certificate
                         );
                       } else {
                         showFeedback('error', res.error || 'Erro ao validar alterações.');
@@ -6750,7 +6793,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
         </div>
       </Modal>
 
-      {/* MODAL: Gestão de Equipas / Unidades e Atribuição de Membros */}
+      {/* MODAL: Gestão de Equipas e Atribuição de Membros */}
       <Modal
         isOpen={isUnitsModalOpen}
         onClose={() => setIsUnitsModalOpen(false)}
@@ -9019,7 +9062,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                         : '';
                     showFeedback(
                       'success',
-                      `Lote processado: ${extraParts.join(', ')}.${failNote}`
+                      `Lote processado: ${extraParts.join(', ')}.${failNote}`,
+                      res.certificates && res.certificates.length === 1 ? res.certificates[0] : undefined
                     );
                   } else {
                     showFeedback('error', res.error || 'Não foi possível validar as inscrições selecionadas.');
@@ -9149,7 +9193,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                       'success',
                       directorDecisionModal.decision === 'aprovar' && res.member
                         ? `Decisão definitiva: Inscrição de "${res.member.fullName}" validada pelo Diretor!`
-                        : `Decisão definitiva: Inscrição de "${directorDecisionModal.request.fullName}" recusada por comprovativo não aprovado pela Tesouraria.`
+                        : `Decisão definitiva: Inscrição de "${directorDecisionModal.request.fullName}" recusada por comprovativo não aprovado pela Tesouraria.`,
+                      res.certificate
                     );
                   } else {
                     showFeedback('error', res.error || 'Não foi possível registar a decisão do Diretor.');
@@ -9297,7 +9342,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                       'success',
                       chosen === 'atenuar_isento'
                         ? `Taxa de reconfirmação de "${targetName}" atenuada pelo Diretor e login liberado com sucesso!`
-                        : `Pedido de reenvio / pagamento presencial enviado para "${targetName}" na aba "Consulta de estado de inscrição".`
+                        : `Pedido de reenvio / pagamento presencial enviado para "${targetName}" na aba "Consulta de estado de inscrição".`,
+                      res.certificate
                     );
                   } else {
                     showFeedback(

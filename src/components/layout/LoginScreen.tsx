@@ -18,10 +18,18 @@ import { Modal } from '../common/Modal';
 import { MemberRegistrationForm } from '../members/MemberRegistrationForm';
 import { MemberReconfirmationForm } from '../members/MemberReconfirmationForm';
 import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
-import { Member, MemberEnrollmentRequest, MemberReconfirmationReviewRequest } from '../../types';
+import {
+  EnrollmentCompletionCertificate,
+  Member,
+  MemberEnrollmentRequest,
+  MemberReconfirmationReviewRequest,
+} from '../../types';
 import { formatDateTimeAO, getAngolaCurrentYear } from '../../utils/date';
 import { formatKz } from '../../utils/currency';
-import { downloadEnrollmentCompletionCertificatePdf } from '../../utils/officialPdfDownload';
+import {
+  downloadEnrollmentCompletionCertificatePdf,
+  downloadProtocolSheetPdf,
+} from '../../utils/officialPdfDownload';
 import {
   evaluateEnrollmentAvailability,
   findMemberForReconfirmation,
@@ -83,6 +91,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [reconfResultMeta, setReconfResultMeta] = useState<{
     feePendingTreasury?: boolean;
     feePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
+    certificate?: EnrollmentCompletionCertificate;
   } | null>(null);
   const [isSearchingReconf, setIsSearchingReconf] = useState(false);
 
@@ -735,11 +744,45 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-2">
+                <div className="p-3 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200 text-[11px] leading-relaxed">
+                  <strong>Comprovativo Oficial de Inscrição:</strong> Assim que a Secretaria concluir a validação da sua inscrição (e a Tesouraria confirmar a taxa, quando aplicável), o seu{' '}
+                  <strong>Comprovativo de Inscrição Bem-Sucedida</strong> ficará imediatamente disponível para download na aba{' '}
+                  <strong>"Consultar Estado da Inscrição"</strong>.
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadProtocolSheetPdf({
+                        settings: state.settings,
+                        request: submittedRequest,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Baixar Ficha-Protocolo (PDF)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const reqCopy = submittedRequest;
+                      setStatusLookupBI(reqCopy.identityCardNumber || reqCopy.manualNumber);
+                      setStatusLookupBirth(reqCopy.birthDate);
+                      setLookupResult({ kind: 'enrollment_request', request: reqCopy });
+                      setSubmittedRequest(null);
+                      setEnrollmentModalTab('status');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-blue-900 dark:text-blue-300 bg-white dark:bg-slate-800 border border-blue-300 dark:border-blue-700 hover:bg-blue-50 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>Consultar Estado da Inscrição</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setSubmittedRequest(null)}
-                    className="px-4 py-2 text-xs font-semibold text-emerald-900 dark:text-emerald-300 bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                    className="px-4 py-2 text-xs font-semibold text-emerald-900 dark:text-emerald-300 bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
                   >
                     Fazer Outra Inscrição
                   </button>
@@ -749,7 +792,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       setIsEnrollmentModalOpen(false);
                       setSubmittedRequest(null);
                     }}
-                    className="px-4 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors"
+                    className="px-4 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
                   >
                     Concluir
                   </button>
@@ -828,6 +871,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       </div>
                     ))}
                   </div>
+                </div>
+
+                <div className="p-3 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200 text-[11px] leading-relaxed">
+                  <strong>Comprovativo Oficial de Reconfirmação:</strong> Assim que a Secretaria concluir a validação das alterações submetidas (e a Tesouraria confirmar qualquer taxa pendente), o seu{' '}
+                  <strong>Comprovativo de Reconfirmação Bem-Sucedida</strong> ficará disponível para download na aba{' '}
+                  <strong>"Consultar Estado da Inscrição"</strong>.
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
@@ -952,29 +1001,30 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-                  {!(reconfResultMeta?.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired) &&
-                    (() => {
-                      const matchedCert = (state.enrollmentCertificates || [])
+                  {(() => {
+                    const matchedCert =
+                      reconfResultMeta?.certificate ||
+                      (state.enrollmentCertificates || [])
                         .filter((c) => c.type === 'reconfirmacao' && c.memberId === reconfirmedMember.id)
                         .sort((a, b) => (b.issuedAt || '').localeCompare(a.issuedAt || ''))[0];
-                      if (!matchedCert) return null;
-                      return (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadEnrollmentCompletionCertificatePdf({
-                              certificate: matchedCert,
-                              settings: state.settings,
-                              member: reconfirmedMember,
-                            })
-                          }
-                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Baixar Comprovativo ({matchedCert.certificateNumber})</span>
-                        </button>
-                      );
-                    })()}
+                    if (!matchedCert) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadEnrollmentCompletionCertificatePdf({
+                            certificate: matchedCert,
+                            settings: state.settings,
+                            member: reconfirmedMember,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Baixar Comprovativo ({matchedCert.certificateNumber})</span>
+                      </button>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => {
@@ -1035,6 +1085,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       setReconfResultMeta({
                         feePendingTreasury: res.feePendingTreasury,
                         feePaymentMode: res.feePaymentMode,
+                        certificate: res.certificate,
                       });
                       if (res.pendingReview && res.reviewRequest) {
                         setReconfPendingReview(res.reviewRequest);

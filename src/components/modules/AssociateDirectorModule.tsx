@@ -491,7 +491,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
   const handleSaveUnit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!unitForm.name.trim()) {
-      showFeedback('error', 'Informe o nome da equipa ou unidade.');
+      showFeedback('error', 'Informe o nome da equipa.');
       return;
     }
     const res = editingUnitId
@@ -514,7 +514,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
       description:
         memberCount > 0
           ? `Esta equipa possui ${memberCount} membro(s) ativo(s). Ao confirmar, todos serão movidos automaticamente para a fila "Sem Equipa".`
-          : 'A equipa selecionada será removida permanentemente do registo de unidades do clube.',
+          : 'A equipa selecionada será removida permanentemente do registo de equipas do clube.',
     });
   };
 
@@ -1298,7 +1298,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
             <div className="bg-white rounded-xl border border-slate-200 overflow-hidden flex flex-col">
               <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-bold text-slate-900">Equipas / Unidades ({teamMetrics.length})</h2>
+                  <h2 className="text-sm font-bold text-slate-900">Equipas ({teamMetrics.length})</h2>
                   <p className="text-xs text-slate-500 mt-0.5">Selecione uma equipa para gerir o efetivo</p>
                 </div>
                 {canEdit && (
@@ -2383,7 +2383,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
       <Modal
         isOpen={unitModalOpen}
         onClose={() => setUnitModalOpen(false)}
-        title={editingUnitId ? 'Editar Equipa / Unidade' : 'Registar Nova Equipa / Unidade'}
+        title={editingUnitId ? 'Editar Equipa' : 'Registar Nova Equipa'}
         description="Configure o nome da equipa e o líder responsável. Todas as equipas acolhem Aspirantes, Líderes e Embaixadores (exceto Direção)."
       >
         <form onSubmit={handleSaveUnit} className="space-y-4 text-xs">
@@ -2394,7 +2394,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
               required
               value={unitForm.name}
               onChange={(e) => setUnitForm({ ...unitForm, name: e.target.value })}
-              placeholder="Ex.: Unidade Águias, Patrulha Leões"
+              placeholder="Ex.: Equipa Águias, Patrulha Leões"
               className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20"
             />
           </div>
@@ -2704,7 +2704,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
                 }
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
               >
-                <option value="unit">Equipa / Unidade</option>
+                <option value="unit">Equipa</option>
                 <option value="category">Categoria</option>
                 <option value="all">Todo o Clube</option>
               </select>
@@ -3149,7 +3149,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
                 }
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
               >
-                <option value="unit">Por Equipa / Unidade</option>
+                <option value="unit">Por Equipa</option>
                 <option value="category">Por Categoria</option>
                 <option value="sem_formacao">Membros Sem Formação ({membersWithoutTraining.length})</option>
                 <option value="manual">Seleção Manual de Membros</option>

@@ -86,7 +86,7 @@ export function isAssignedTeamLeader(
 }
 
 /**
- * Verifica se a ficha de membro pertence à equipa/unidade indicada.
+ * Verifica se a ficha de membro pertence à equipa indicada.
  */
 export function doesMemberBelongToUnit(
   member: Pick<Member, 'unitOrTeam' | 'status'> | null | undefined,

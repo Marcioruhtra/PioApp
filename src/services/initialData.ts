@@ -493,7 +493,7 @@ export const INITIAL_ACTIVITIES: ClubActivity[] = [
       },
       {
         id: 'TSK-2',
-        title: 'Imprimir folha de presença por unidade',
+        title: 'Imprimir folha de presença por equipa',
         assigneeName: 'Esperança Neto',
         dueDate: '2026-04-03',
         priority: 'media',
@@ -762,7 +762,7 @@ export const INITIAL_SPECIALTIES: SpecialtyHonor[] = [
     requirementsCount: 5,
     requirements: [
       'Definir as qualidades essenciais de um bom líder de equipa.',
-      'Dirigir uma dinâmica de grupo ou jogo educativo com a sua unidade.',
+      'Dirigir uma dinâmica de grupo ou jogo educativo com a sua equipa.',
       'Demonstrar pontualidade, disciplina e respeito pela cadeia hierárquica.',
       'Organizar e liderar uma atividade de equipa com sucesso.',
       'Apresentar autoavaliação e reflexão sobre resolução de conflitos interpessoais.'

@@ -818,7 +818,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
               ) : (
                 <input
                   type="text"
-                  placeholder="Nome da Equipa / Unidade (ex: Águias)"
+                  placeholder="Nome da Equipa (ex: Águias)"
                   value={formData.unitOrTeam}
                   onChange={(e) => setFormData({ ...formData, unitOrTeam: e.target.value })}
                   disabled={!canEditCategoriaSaude}

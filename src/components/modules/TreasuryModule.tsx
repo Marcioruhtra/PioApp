@@ -48,6 +48,7 @@ import {
   PaymentProofReport,
   QuotaBillingFrequency,
   MemberCategory,
+  EnrollmentCompletionCertificate,
 } from '../../types';
 import { formatKz, parseKzToCents } from '../../utils/currency';
 import { formatDateAO, formatDateTimeAO, getAngolaCurrentMonth, getAngolaCurrentYear, getMonthNamePT } from '../../utils/date';
@@ -78,6 +79,7 @@ import {
   getDocumentPreviewKind,
   processProofFile,
 } from '../../utils/fileUpload';
+import { downloadEnrollmentCompletionCertificatePdf } from '../../utils/officialPdfDownload';
 import { Modal } from '../common/Modal';
 import { EmptyState } from '../common/EmptyState';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
@@ -265,7 +267,12 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
   const [proofRejectError, setProofRejectError] = useState<string | null>(null);
   const [receiptFormError, setReceiptFormError] = useState<string | null>(null);
   const [expenseFormError, setExpenseFormError] = useState<string | null>(null);
-  const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    certificate?: EnrollmentCompletionCertificate;
+  } | null>(null);
+  const feedbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Transferência de Saldos entre Contas e Divisão Percentual (Conta Geral)
   const activeTreasuryAccounts = useMemo(
@@ -428,9 +435,19 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     accountId: '',
   });
 
-  const showFeedback = (type: 'success' | 'error', message: string) => {
-    setActionFeedback({ type, message });
-    setTimeout(() => setActionFeedback(null), 4000);
+  const showFeedback = (
+    type: 'success' | 'error',
+    message: string,
+    certificate?: EnrollmentCompletionCertificate
+  ) => {
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
+    setActionFeedback({ type, message, certificate });
+    if (!certificate) {
+      feedbackTimerRef.current = setTimeout(() => setActionFeedback(null), 4000);
+    }
   };
 
   // Formulário de Emissão de Recibo Manual
@@ -958,20 +975,38 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     <div className="space-y-6 w-full max-w-full min-w-0">
       {actionFeedback && (
         <div
-          className={`p-4 rounded-xl border text-xs font-semibold flex items-center justify-between shadow-xs transition-all ${
+          className={`p-4 rounded-xl border text-xs font-semibold flex flex-wrap items-center justify-between gap-3 shadow-xs transition-all ${
             actionFeedback.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : 'bg-rose-50 border-rose-200 text-rose-900'
           }`}
         >
-          <span>{actionFeedback.message}</span>
-          <button
-            type="button"
-            onClick={() => setActionFeedback(null)}
-            className="font-bold ml-2 text-sm hover:opacity-75"
-          >
-            ×
-          </button>
+          <span className="flex-1 min-w-0">{actionFeedback.message}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {actionFeedback.certificate && (
+              <button
+                type="button"
+                onClick={() =>
+                  downloadEnrollmentCompletionCertificatePdf({
+                    certificate: actionFeedback.certificate!,
+                    settings: state.settings,
+                    member: state.members.find((m) => m.id === actionFeedback.certificate!.memberId),
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Baixar Comprovativo ({actionFeedback.certificate.certificateNumber})</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setActionFeedback(null)}
+              className="font-bold ml-1 text-sm hover:opacity-75 cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
 
@@ -2684,15 +2719,21 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                         } else if (res.enrollmentApprovedName) {
                                           showFeedback(
                                             'success',
-                                            `Comprovativo validado, recibo emitido e inscrição de "${res.enrollmentApprovedName}" concluída em Membros Registados!`
+                                            `Comprovativo validado, recibo emitido e inscrição de "${res.enrollmentApprovedName}" concluída em Membros Registados!`,
+                                            res.certificate
                                           );
                                         } else if (res.reconfirmationApprovedName) {
                                           showFeedback(
                                             'success',
-                                            `Taxa de reconfirmação de "${res.reconfirmationApprovedName}" confirmada, recibo emitido e acesso às credenciais liberado!`
+                                            `Taxa de reconfirmação de "${res.reconfirmationApprovedName}" confirmada, recibo emitido e acesso às credenciais liberado!`,
+                                            res.certificate
                                           );
                                         } else {
-                                          showFeedback('success', 'Comprovativo aprovado e recibo emitido com sucesso.');
+                                          showFeedback(
+                                            'success',
+                                            'Comprovativo aprovado e recibo emitido com sucesso.',
+                                            res.certificate
+                                          );
                                         }
                                       }}
                                       className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
@@ -4375,7 +4416,8 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 ? `Recebimento confirmado, recibo emitido e inscrição de "${res.enrollmentApprovedName}" concluída em Membros Registados!`
                 : res.reconfirmationApprovedName
                 ? `Taxa de reconfirmação de "${res.reconfirmationApprovedName}" confirmada, recibo emitido e acesso às credenciais liberado!`
-                : 'Comprovativo aprovado e recibo emitido com sucesso.'
+                : 'Comprovativo aprovado e recibo emitido com sucesso.',
+              res.certificate
             );
             setSelectedProofToView(null);
           }

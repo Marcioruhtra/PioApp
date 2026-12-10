@@ -56,6 +56,7 @@ import {
   ViceTreasurerDelegationConfig,
   TreasuryAccountTransfer,
   AccountSplitConfig,
+  EnrollmentCompletionCertificate,
 } from '../types';
 import { offloadLargeBlobsFromCloudState } from '../services/cloudBlobService';
 import {
@@ -343,6 +344,7 @@ interface ClubContextValue {
     success: boolean;
     member?: Member;
     request?: MemberEnrollmentRequest;
+    certificate?: EnrollmentCompletionCertificate;
     pendingTreasury?: boolean;
     pendingDirector?: boolean;
     error?: string;
@@ -369,6 +371,7 @@ interface ClubContextValue {
     success: boolean;
     member?: Member;
     request?: MemberEnrollmentRequest;
+    certificate?: EnrollmentCompletionCertificate;
     pendingTreasury?: boolean;
     pendingDirector?: boolean;
     error?: string;
@@ -388,6 +391,7 @@ interface ClubContextValue {
     success: boolean;
     member?: Member;
     request?: MemberEnrollmentRequest;
+    certificate?: EnrollmentCompletionCertificate;
     error?: string;
   };
   batchMarkEnrollmentsUnderReview: (
@@ -406,6 +410,7 @@ interface ClubContextValue {
     approvedCount: number;
     pendingTreasuryCount?: number;
     pendingDirectorCount?: number;
+    certificates?: EnrollmentCompletionCertificate[];
     failedItems: Array<{ protocolNumber: string; fullName: string; reason: string }>;
     error?: string;
   };
@@ -460,12 +465,19 @@ interface ClubContextValue {
     reviewRequest?: MemberReconfirmationReviewRequest;
     feePendingTreasury?: boolean;
     feePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
+    certificate?: EnrollmentCompletionCertificate;
     error?: string;
   }>;
   approveMemberReconfirmationRequest: (
     reviewRequestId: string,
     reason?: string
-  ) => { success: boolean; member?: Member; request?: MemberReconfirmationReviewRequest; error?: string };
+  ) => {
+    success: boolean;
+    member?: Member;
+    request?: MemberReconfirmationReviewRequest;
+    certificate?: EnrollmentCompletionCertificate;
+    error?: string;
+  };
   rejectMemberReconfirmationRequest: (
     reviewRequestId: string,
     reason: string
@@ -474,7 +486,12 @@ interface ClubContextValue {
     memberId: string,
     decision: 'solicitar_reenvio' | 'atenuar_isento',
     note?: string
-  ) => { success: boolean; member?: Member; error?: string };
+  ) => {
+    success: boolean;
+    member?: Member;
+    certificate?: EnrollmentCompletionCertificate;
+    error?: string;
+  };
   resubmitReconfirmationFeeFromLookup: (
     memberId: string,
     feeData: Pick<
@@ -718,6 +735,7 @@ interface ClubContextValue {
     escalatedToDirectorName?: string;
     reconfirmationApprovedName?: string;
     reconfirmationRejectedEscalatedName?: string;
+    certificate?: EnrollmentCompletionCertificate;
     error?: string;
   };
   submitChaplaincyRequest: (data: { category: ChaplaincyCategory; subject: string; message: string; confidential: boolean }) => { success: boolean; error?: string };
@@ -3406,6 +3424,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     success: boolean;
     member?: Member;
     request?: MemberEnrollmentRequest;
+    certificate?: EnrollmentCompletionCertificate;
     pendingTreasury?: boolean;
     pendingDirector?: boolean;
     error?: string;
@@ -3649,7 +3668,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     saveStateToStorage(newState);
     pushToFirestore(newState);
 
-    return { success: true, member: createdMember, request: updatedRequest };
+    return {
+      success: true,
+      member: createdMember,
+      request: updatedRequest,
+      certificate: enrollmentCertificate,
+    };
   };
 
   const rejectEnrollmentRequest = (
@@ -3775,6 +3799,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     success: boolean;
     member?: Member;
     request?: MemberEnrollmentRequest;
+    certificate?: EnrollmentCompletionCertificate;
     pendingTreasury?: boolean;
     pendingDirector?: boolean;
     error?: string;
@@ -4031,7 +4056,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     saveStateToStorage(newState);
     pushToFirestore(newState);
 
-    return { success: true, member: updatedMember, request: updatedRequest };
+    return {
+      success: true,
+      member: updatedMember,
+      request: updatedRequest,
+      certificate: reentryCertificate,
+    };
   };
 
   const directorDecideEnrollmentWithRejectedFee = (
@@ -4049,6 +4079,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     success: boolean;
     member?: Member;
     request?: MemberEnrollmentRequest;
+    certificate?: EnrollmentCompletionCertificate;
     error?: string;
   } => {
     if (currentUser.role !== 'diretor' && currentUser.role !== 'admin_tecnico') {
@@ -4240,7 +4271,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       saveStateToStorage(newState);
       pushToFirestore(newState);
 
-      return { success: true, member: finalizedMember, request: updatedRequest };
+      return {
+        success: true,
+        member: finalizedMember,
+        request: updatedRequest,
+        certificate: directorEnrollmentCert,
+      };
     }
 
     const customNote = (options?.reason || '').trim();
@@ -4382,6 +4418,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     approvedCount: number;
     pendingTreasuryCount?: number;
     pendingDirectorCount?: number;
+    certificates?: EnrollmentCompletionCertificate[];
     failedItems: Array<{ protocolNumber: string; fullName: string; reason: string }>;
     error?: string;
   } => {
@@ -4427,6 +4464,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let pendingDirectorCount = 0;
     const failedItems: Array<{ protocolNumber: string; fullName: string; reason: string }> = [];
     const newMembersCreated: Member[] = [];
+    const batchCertificates: EnrollmentCompletionCertificate[] = [];
     const batchNotifications: ClubNotification[] = [];
 
     const nextRequests = existingRequests.map((req) => {
@@ -4564,6 +4602,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notes: options?.reason?.trim() || 'Inscrição validada em lote pela Secretaria.',
       });
       accCertificates = upsertEnrollmentCompletionCertificate(accCertificates, batchCert);
+      batchCertificates.push(batchCert);
 
       approvedCount++;
       return markEnrollmentReviewed(req, 'aprovado', currentUser, {
@@ -4652,6 +4691,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       approvedCount,
       pendingTreasuryCount,
       pendingDirectorCount,
+      certificates: batchCertificates,
       failedItems,
     };
   };
@@ -5303,6 +5343,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     reviewRequest?: MemberReconfirmationReviewRequest;
     feePendingTreasury?: boolean;
     feePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
+    certificate?: EnrollmentCompletionCertificate;
     error?: string;
   }> => {
     let baseState = state;
@@ -5659,8 +5700,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         : `Ano Social ${reconfYear}`;
 
     let nextEnrollmentCertificates = baseState.enrollmentCertificates || [];
+    let immediateReconfCert: EnrollmentCompletionCertificate | undefined;
     if (!deferActivationForMandatoryFee) {
-      const immediateReconfCert = buildEnrollmentCompletionCertificate({
+      immediateReconfCert = buildEnrollmentCompletionCertificate({
         type: 'reconfirmacao',
         member: updatedMember,
         existingCertificates: nextEnrollmentCertificates,
@@ -5707,13 +5749,20 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingReview: false,
       feePendingTreasury: deferActivationForMandatoryFee || feePendingTreasury,
       feePaymentMode: feeValidation.resolvedMode,
+      certificate: immediateReconfCert,
     };
   };
 
   const approveMemberReconfirmationRequest = (
     reviewRequestId: string,
     reason?: string
-  ): { success: boolean; member?: Member; request?: MemberReconfirmationReviewRequest; error?: string } => {
+  ): {
+    success: boolean;
+    member?: Member;
+    request?: MemberReconfirmationReviewRequest;
+    certificate?: EnrollmentCompletionCertificate;
+    error?: string;
+  } => {
     const canReview =
       currentUser.role === 'secretario' ||
       currentUser.role === 'admin_tecnico' ||
@@ -5786,6 +5835,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       state.settings.enrollmentConfig
     ).blocked;
     let nextEnrollmentCertificates = state.enrollmentCertificates || [];
+    let issuedReconfReviewCert: EnrollmentCompletionCertificate | undefined;
     if (!isBlockedByFee) {
       const reconfYear = state.settings.currentYear || getAngolaCurrentYear();
       const enrollmentCfg = state.settings.enrollmentConfig;
@@ -5811,7 +5861,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
             )
             .map((r) => r.receiptNumber)
         : [];
-      const reconfReviewCert = buildEnrollmentCompletionCertificate({
+      issuedReconfReviewCert = buildEnrollmentCompletionCertificate({
         type: 'reconfirmacao',
         member: updatedMember,
         existingCertificates: nextEnrollmentCertificates,
@@ -5834,7 +5884,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       nextEnrollmentCertificates = upsertEnrollmentCompletionCertificate(
         nextEnrollmentCertificates,
-        reconfReviewCert
+        issuedReconfReviewCert
       );
     }
 
@@ -5855,7 +5905,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     saveStateToStorage(newState);
     pushToFirestore(newState);
 
-    return { success: true, member: updatedMember, request: updatedReview };
+    return {
+      success: true,
+      member: updatedMember,
+      request: updatedReview,
+      certificate: issuedReconfReviewCert,
+    };
   };
 
   const rejectMemberReconfirmationRequest = (
@@ -10395,7 +10450,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     const trimmedName = name.trim();
     if (!trimmedName) {
-      return { success: false, error: 'Informe o nome da equipa ou unidade.' };
+      return { success: false, error: 'Informe o nome da equipa.' };
     }
     const duplicateUnit = state.settings.units.find(
       (u) => u.name.trim().toLowerCase() === trimmedName.toLowerCase()
@@ -10422,7 +10477,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUser.role,
       'settings',
       'CRIACAO_UNIDADE',
-      `Equipa/Unidade criada: ${trimmedName}`,
+      `Equipa criada: ${trimmedName}`,
       newUnit.id,
       trimmedName
     );
@@ -10454,7 +10509,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     const trimmedName = name.trim();
     if (!trimmedName) {
-      return { success: false, error: 'Informe o nome da equipa ou unidade.' };
+      return { success: false, error: 'Informe o nome da equipa.' };
     }
     const existingUnit = state.settings.units.find((u) => u.id === id);
     if (!existingUnit) {
@@ -10480,7 +10535,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUser.role,
       'settings',
       'ATUALIZACAO_UNIDADE',
-      `Equipa/Unidade atualizada: ${trimmedName}`,
+      `Equipa atualizada: ${trimmedName}`,
       id,
       trimmedName
     );
@@ -10549,7 +10604,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUser.role,
       'settings',
       'REMOCAO_UNIDADE',
-      `Equipa/Unidade removida: ${unitName}`,
+      `Equipa removida: ${unitName}`,
       id,
       unitName
     );
@@ -12044,6 +12099,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     escalatedToDirectorName?: string;
     reconfirmationApprovedName?: string;
     reconfirmationRejectedEscalatedName?: string;
+    certificate?: EnrollmentCompletionCertificate;
     error?: string;
   } => {
     const liveState = stateRef.current;
@@ -12306,6 +12362,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...(quotaReceipt ? [quotaReceipt.receiptNumber] : []),
       ];
       const generatedReceiptsSummary = generatedReceiptNumbers.join(' e ');
+      let generatedCompletionCertificate: EnrollmentCompletionCertificate | undefined;
 
       commitState(
         (prev) => {
@@ -12507,6 +12564,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
               nextEnrollmentCertificates,
               treasuryEnrollCert
             );
+            generatedCompletionCertificate = treasuryEnrollCert;
           } else if (matchingReconfMember) {
             const hasPendingDataReview = (prev.reconfirmationRequests || []).some(
               (r) => r.memberId === matchingReconfMember.id && r.status === 'pendente'
@@ -12544,6 +12602,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 nextEnrollmentCertificates,
                 treasuryReconfCert
               );
+              generatedCompletionCertificate = treasuryReconfCert;
             }
           }
 
@@ -12645,6 +12704,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         success: true,
         enrollmentApprovedName: finalizedMemberFromEnrollment?.fullName,
         reconfirmationApprovedName: matchingReconfMember?.fullName,
+        certificate: generatedCompletionCertificate,
       };
     }
 
@@ -12804,7 +12864,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     memberId: string,
     decision: 'solicitar_reenvio' | 'atenuar_isento',
     note?: string
-  ): { success: boolean; member?: Member; error?: string } => {
+  ): {
+    success: boolean;
+    member?: Member;
+    certificate?: EnrollmentCompletionCertificate;
+    error?: string;
+  } => {
     if (currentUser.role !== 'diretor' && currentUser.role !== 'admin_tecnico') {
       return {
         success: false,
@@ -12969,6 +13034,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     let nextEnrollmentCertificates = liveState.enrollmentCertificates || [];
+    let issuedDirectorReconfCert: EnrollmentCompletionCertificate | undefined;
     if (!hasPendingDataReview) {
       const dirYear = liveState.settings.currentYear || getAngolaCurrentYear();
       const enrollmentCfg = liveState.settings.enrollmentConfig;
@@ -12976,7 +13042,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         enrollmentCfg?.openDate && enrollmentCfg?.closeDate
           ? `Ano ${dirYear} (${formatDateAO(enrollmentCfg.openDate)} a ${formatDateAO(enrollmentCfg.closeDate)})`
           : `Ano Social ${dirYear}`;
-      const directorReconfCert = buildEnrollmentCompletionCertificate({
+      issuedDirectorReconfCert = buildEnrollmentCompletionCertificate({
         type: 'reconfirmacao',
         member: updatedMember,
         existingCertificates: nextEnrollmentCertificates,
@@ -12994,7 +13060,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       nextEnrollmentCertificates = upsertEnrollmentCompletionCertificate(
         nextEnrollmentCertificates,
-        directorReconfCert
+        issuedDirectorReconfCert
       );
     }
 
@@ -13011,7 +13077,11 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setState(nextState);
     saveStateToStorage(nextState);
     pushToFirestore(nextState);
-    return { success: true, member: updatedMember };
+    return {
+      success: true,
+      member: updatedMember,
+      certificate: issuedDirectorReconfCert,
+    };
   };
 
   const resubmitReconfirmationFeeFromLookup = async (

@@ -245,7 +245,7 @@ export const ProtocolSheetModal: React.FC<ProtocolSheetModalProps> = ({
                 </tr>
                 <tr>
                   <td className="p-2 border-r border-slate-300 font-semibold bg-slate-50">
-                    Equipa / Unidade
+                    Equipa
                   </td>
                   <td className="p-2">{unitOrTeam}</td>
                 </tr>

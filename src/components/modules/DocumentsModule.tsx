@@ -327,7 +327,7 @@ export const DocumentsModule: React.FC = () => {
                 <span className="bg-blue-100 dark:bg-slate-800 text-blue-900 dark:text-blue-200 px-1.5 py-0.5 rounded font-mono text-[11px]">&#123;id_membro&#125;</span>
                 <span className="bg-blue-100 dark:bg-slate-800 text-blue-900 dark:text-blue-200 px-1.5 py-0.5 rounded font-mono text-[11px]">&#123;bi&#125;</span>
                 <span className="bg-blue-100 dark:bg-slate-800 text-blue-900 dark:text-blue-200 px-1.5 py-0.5 rounded font-mono text-[11px]">&#123;categoria&#125;</span>
-                <span className="bg-blue-100 dark:bg-slate-800 text-blue-900 dark:text-blue-200 px-1.5 py-0.5 rounded font-mono text-[11px]">&#123;unidade&#125;</span>
+                <span className="bg-blue-100 dark:bg-slate-800 text-blue-900 dark:text-blue-200 px-1.5 py-0.5 rounded font-mono text-[11px]">&#123;equipa&#125;</span>
                 <span className="bg-blue-100 dark:bg-slate-800 text-blue-900 dark:text-blue-200 px-1.5 py-0.5 rounded font-mono text-[11px]">&#123;telefone&#125;</span>
                 <span className="bg-blue-100 dark:bg-slate-800 text-blue-900 dark:text-blue-200 px-1.5 py-0.5 rounded font-mono text-[11px]">&#123;email&#125;</span>
                 <span className="bg-blue-100 dark:bg-slate-800 text-blue-900 dark:text-blue-200 px-1.5 py-0.5 rounded font-mono text-[11px]">&#123;morada&#125;</span>

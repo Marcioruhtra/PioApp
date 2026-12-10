@@ -53,6 +53,7 @@ import {
   MemberPortalRequest,
   MemberPortalRequestSubtype,
   MemberPortalAttachmentTargetType,
+  EnrollmentCompletionCertificate,
 } from '../../types';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { ProofDocumentViewerModal } from '../common/ProofDocumentViewerModal';
@@ -93,6 +94,7 @@ import {
   getUnresolvedRejectedPortalRequests,
 } from '../../services/memberRequestService';
 import { ROLE_LABELS } from '../../services/permissionService';
+import { downloadEnrollmentCompletionCertificatePdf } from '../../utils/officialPdfDownload';
 import {
   ACTIVITY_TYPE_COLORS,
   COMMISSION_AUTOMATIC_ROLES,
@@ -555,6 +557,7 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
 
   const [proofSubmitError, setProofSubmitError] = useState<string | null>(null);
   const [portalActionSuccess, setPortalActionSuccess] = useState<string | null>(null);
+  const [portalActionCertificate, setPortalActionCertificate] = useState<EnrollmentCompletionCertificate | null>(null);
 
   const handleProofSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -774,15 +777,39 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
   return (
     <div className="space-y-6">
       {portalActionSuccess && (
-        <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl text-xs font-semibold flex items-center justify-between shadow-xs">
-          <span>{portalActionSuccess}</span>
-          <button
-            type="button"
-            onClick={() => setPortalActionSuccess(null)}
-            className="text-emerald-700 hover:text-emerald-950 font-bold ml-2 text-sm"
-          >
-            ×
-          </button>
+        <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl text-xs font-semibold flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2 flex-1 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{portalActionSuccess}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {portalActionCertificate && (
+              <button
+                type="button"
+                onClick={() =>
+                  downloadEnrollmentCompletionCertificatePdf({
+                    certificate: portalActionCertificate,
+                    settings: state.settings,
+                    member,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Baixar Comprovativo ({portalActionCertificate.certificateNumber})</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setPortalActionSuccess(null);
+                setPortalActionCertificate(null);
+              }}
+              className="text-emerald-700 hover:text-emerald-950 font-bold ml-1 text-sm cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
 
@@ -3802,6 +3829,14 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                 setIsReconfirmationModalOpen(false);
                 const isMandatoryFeePending =
                   res.feePendingTreasury && state.settings.enrollmentConfig?.enrollmentFeeRequired;
+                const resolvedCert =
+                  res.certificate ||
+                  (!res.pendingReview && !isMandatoryFeePending
+                    ? (state.enrollmentCertificates || [])
+                        .filter((c) => c.type === 'reconfirmacao' && c.memberId === member.id)
+                        .sort((a, b) => (b.issuedAt || '').localeCompare(a.issuedAt || ''))[0]
+                    : undefined);
+                setPortalActionCertificate(resolvedCert || null);
                 setPortalActionSuccess(
                   res.pendingReview
                     ? `Reconfirmação enviada para análise da Secretaria (${formatDateTimeAO(new Date().toISOString())})! Como houve alteração nos dados, a Secretaria irá validar ou rejeitar as alterações antes de atualizar a sua ficha.${isMandatoryFeePending ? ' A taxa de reconfirmação aguarda ainda validação da Tesouraria.' : ''}`
@@ -3809,7 +3844,9 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                     ? `Reconfirmação registada (${formatDateTimeAO(new Date().toISOString())})! O pagamento da taxa foi reportado à Tesouraria e o acesso às credenciais aguarda confirmação do Tesoureiro.`
                     : `Reconfirmação de dados concluída com sucesso (${formatDateTimeAO(new Date().toISOString())})! O seu estado encontra-se Ativo.`
                 );
-                setTimeout(() => setPortalActionSuccess(null), 8000);
+                if (!resolvedCert) {
+                  setTimeout(() => setPortalActionSuccess(null), 8000);
+                }
               }
               return res;
             }}

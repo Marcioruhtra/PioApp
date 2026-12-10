@@ -1742,7 +1742,7 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
                   <li><strong>Uploads e Documentos nas Fichas dos Membros</strong>: Todos os ficheiros anexados nas fichas (B.I., fotografia, cartão e outros documentos) permanecem intactos e só podem ser apagados pelo Diretor e Secretário com permissão na grelha do Administrador.</li>
                   <li><strong>Inscrições Pendentes e Em Análise</strong>: Todas as solicitações que ainda não foram concluídas pela Secretaria mantêm-se intactas, incluindo os seus ficheiros e comprovativos anexados (B.I. e fotografia).</li>
                   <li><strong>Contas de Login de Utilizadores</strong>: Todas as credenciais de acesso ao sistema.</li>
-                  <li><strong>Módulos, Medalhas e Desenvolvimento dos Membros</strong>: Todos os módulos, medalhas criados e o progresso formativo de cada membro mantêm-se intactos, bem como as unidades e parâmetros do clube.</li>
+                  <li><strong>Módulos, Medalhas e Desenvolvimento dos Membros</strong>: Todos os módulos, medalhas criados e o progresso formativo de cada membro mantêm-se intactos, bem como as equipas e parâmetros do clube.</li>
                 </ul>
               </div>
 
