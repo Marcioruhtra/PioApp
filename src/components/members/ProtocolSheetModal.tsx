@@ -335,7 +335,7 @@ export const ProtocolSheetModal: React.FC<ProtocolSheetModalProps> = ({
                     : 'bg-amber-50 text-amber-800 border-amber-200'
                 }`}
               >
-                {acceptedCommitment ? 'Aceite Digitalmente' : 'Pendente de Assinatura'}
+                {acceptedCommitment ? 'Aceite Digitalmente' : 'Compromisso Registado'}
               </span>
             </div>
             <p className="text-[11px] text-slate-700 leading-relaxed italic font-serif">
@@ -343,22 +343,22 @@ export const ProtocolSheetModal: React.FC<ProtocolSheetModalProps> = ({
             </p>
           </div>
 
-          {/* Assinaturas Lado a Lado */}
-          <div className="pt-8 grid grid-cols-2 gap-8 items-end">
-            <div className="text-center">
-              <div className="border-t border-slate-800 pt-1.5 text-[11px] font-bold text-slate-900">
-                Assinatura do Candidato / Membro
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">{fullName}</div>
+          {/* Confirmação de Sucesso (sem espaços de assinatura) */}
+          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-center space-y-1">
+            <div className="font-black text-xs text-emerald-900">
+              {registeredMember
+                ? isEnrollmentMode
+                  ? 'Inscrição Concluída com Sucesso'
+                  : 'Reconfirmação Concluída com Sucesso'
+                : 'Solicitação de Inscrição Registada com Sucesso'}
             </div>
-            <div className="text-center">
-              <div className="border-t border-slate-800 pt-1.5 text-[11px] font-bold text-slate-900">
-                Assinatura da Direção / Secretaria
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">
-                {clubName} · Ano {currentYear}
-              </div>
-            </div>
+            <p className="text-[11px] text-emerald-800 leading-relaxed">
+              {registeredMember
+                ? isEnrollmentMode
+                  ? `A inscrição de ${fullName} foi validada e concluída com êxito no sistema oficial do ${clubName}, dispensando assinaturas físicas.`
+                  : `A reconfirmação de ${fullName} foi validada e concluída com êxito no sistema oficial do ${clubName}, dispensando assinaturas físicas.`
+                : `A solicitação de inscrição de ${fullName} (Protocolo ${protocolCode}) foi registada com sucesso no sistema oficial do ${clubName}, dispensando assinaturas físicas.`}
+            </p>
           </div>
 
           <div className="pt-2 border-t border-slate-200 text-center text-[10px] text-slate-500">

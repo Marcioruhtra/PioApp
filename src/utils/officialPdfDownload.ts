@@ -357,7 +357,7 @@ export function downloadProtocolSheetPdf(params: {
     doc.setTextColor(30, 58, 138);
     doc.text(
       toPdfText(
-        `${commitmentDetails.heading} (${acceptedCommitment ? 'ACEITE DIGITALMENTE' : 'PENDENTE DE ASSINATURA'})`
+        `${commitmentDetails.heading} (${acceptedCommitment ? 'ACEITE DIGITALMENTE' : 'COMPROMISSO INSTITUCIONAL'})`
       ),
       18,
       nextY + 5.5
@@ -366,22 +366,48 @@ export function downloadProtocolSheetPdf(params: {
     doc.setFontSize(7.8);
     doc.setTextColor(51, 65, 85);
     doc.text(commitmentLines.slice(0, 8), 18, nextY + 10.5);
-    nextY += boxHeight + 16;
+    nextY += boxHeight + 8;
   }
 
-  // Assinaturas lado a lado
-  const sigY = Math.min(266, Math.max(nextY + 8, 245));
-  const leftCenter = pageWidth * 0.28;
-  const rightCenter = pageWidth * 0.72;
-  doc.setDrawColor(100, 116, 139);
-  doc.line(leftCenter - 35, sigY, leftCenter + 35, sigY);
-  doc.line(rightCenter - 35, sigY, rightCenter + 35, sigY);
+  // Caixa de confirmação de sucesso (sem espaços de assinatura)
+  const successHeadline = registeredMember
+    ? isEnrollmentMode
+      ? 'INSCRIÇÃO CONCLUÍDA COM SUCESSO'
+      : 'RECONFIRMAÇÃO CONCLUÍDA COM SUCESSO'
+    : 'FICHA DE INSCRIÇÃO SUBMETIDA COM SUCESSO';
+  const successBody = registeredMember
+    ? isEnrollmentMode
+      ? `A inscrição de ${fullName} foi concluída e validada com sucesso no sistema oficial do ${clubName}. Este comprovativo dispensa assinaturas físicas.`
+      : `A reconfirmação de ${fullName} foi concluída e validada com sucesso no sistema oficial do ${clubName}. Este comprovativo dispensa assinaturas físicas.`
+    : `A solicitação de inscrição de ${fullName} (Protocolo ${protocolCode}) foi registada com sucesso no sistema oficial do ${clubName} e encontra-se em processamento, dispensando assinaturas físicas.`;
 
-  doc.setTextColor(15, 23, 42);
-  doc.setFont('helvetica', 'bold');
+  doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.text('Assinatura do Candidato / Membro', leftCenter, sigY + 5, { align: 'center' });
-  doc.text('Assinatura da Direção / Secretaria', rightCenter, sigY + 5, { align: 'center' });
+  const confirmBoxWidth = pageWidth - 28;
+  const confirmLines = doc.splitTextToSize(toPdfText(successBody), confirmBoxWidth - 14);
+  const confirmBoxHeight = 13 + confirmLines.length * 4.2 + 3;
+  let confirmBoxY = Math.max(nextY + 4, 232);
+  if (confirmBoxY + confirmBoxHeight > 276) {
+    confirmBoxY = Math.max(nextY + 2, 276 - confirmBoxHeight);
+  }
+  if (confirmBoxY + confirmBoxHeight > 278) {
+    doc.addPage();
+    confirmBoxY = 20;
+  }
+
+  doc.setFillColor(236, 253, 245);
+  doc.setDrawColor(16, 185, 129);
+  doc.roundedRect(14, confirmBoxY, confirmBoxWidth, confirmBoxHeight, 2, 2, 'FD');
+
+  doc.setTextColor(6, 78, 59);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text(toPdfText(successHeadline), pageWidth / 2, confirmBoxY + 7.5, { align: 'center' });
+
+  doc.setTextColor(4, 120, 87);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(confirmLines, pageWidth / 2, confirmBoxY + 13, { align: 'center' });
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
