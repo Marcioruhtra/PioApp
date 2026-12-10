@@ -71,6 +71,24 @@ export const EnrollmentCertificatePrintModal: React.FC<EnrollmentCertificatePrin
     ? `${certificate.validatedByName}${validatorRoleLabel ? ` (${validatorRoleLabel})` : ''}`
     : 'Sistema Oficial do Clube';
 
+  const isFemale = (resolvedMember?.gender || certificate.gender) === 'F';
+
+  const declarationText = isInscricao
+    ? (isFemale
+        ? `Certificamos que a candidata ${certificate.memberName} concluiu com êxito todo o processo de inscrição no ${clubName}, encontrando-se oficialmente inscrita com a matrícula ${certificate.memberManualNumber}.`
+        : `Certificamos que o candidato ${certificate.memberName} concluiu com êxito todo o processo de inscrição no ${clubName}, encontrando-se oficialmente inscrito com a matrícula ${certificate.memberManualNumber}.`)
+    : (isFemale
+        ? `Certificamos que a membro ${certificate.memberName} concluiu com êxito a sua reconfirmação de dados no ${clubName}${
+            certificate.reconfirmationPeriodLabel
+              ? ` (${certificate.reconfirmationPeriodLabel})`
+              : ''
+          }, mantendo o seu vínculo ativo com a matrícula ${certificate.memberManualNumber}.`
+        : `Certificamos que o membro ${certificate.memberName} concluiu com êxito a sua reconfirmação de dados no ${clubName}${
+            certificate.reconfirmationPeriodLabel
+              ? ` (${certificate.reconfirmationPeriodLabel})`
+              : ''
+          }, mantendo o seu vínculo ativo com a matrícula ${certificate.memberManualNumber}.`);
+
   const handlePrint = () => {
     window.print();
   };
@@ -162,13 +180,7 @@ export const EnrollmentCertificatePrintModal: React.FC<EnrollmentCertificatePrin
           {/* 4. Corpo Central Específico */}
           <div className="print-document-body space-y-4 text-xs text-slate-800 leading-relaxed">
             <p className="text-sm leading-relaxed text-slate-800 text-justify font-serif">
-              {isInscricao
-                ? `Certificamos para os devidos efeitos institucionais que o(a) candidato(a) ${certificate.memberName} concluiu com êxito todo o processo de inscrição no ${clubName}, encontrando-se oficialmente registado(a) com a matrícula ${certificate.memberManualNumber}.`
-                : `Certificamos para os devidos efeitos institucionais que o(a) membro ${certificate.memberName} concluiu com êxito a sua reconfirmação de dados no ${clubName}${
-                    certificate.reconfirmationPeriodLabel
-                      ? ` (${certificate.reconfirmationPeriodLabel})`
-                      : ''
-                  }, mantendo o seu vínculo ativo com a matrícula ${certificate.memberManualNumber}.`}
+              {declarationText}
             </p>
 
             <div className="border border-slate-900 overflow-hidden">
@@ -224,10 +236,10 @@ export const EnrollmentCertificatePrintModal: React.FC<EnrollmentCertificatePrin
                   )}
                   <tr>
                     <td className="p-2 border-r border-slate-300 font-semibold bg-slate-50">
-                      Categoria / Equipa
+                      Categoria
                     </td>
                     <td className="p-2">
-                      {CATEGORY_LABELS[certificate.category] || certificate.category} · {unitDisplay}
+                      {CATEGORY_LABELS[certificate.category] || certificate.category}
                     </td>
                   </tr>
                   {certificate.enrollmentProtocol && (
@@ -272,33 +284,13 @@ export const EnrollmentCertificatePrintModal: React.FC<EnrollmentCertificatePrin
                       </tr>
                     )
                   )}
-                  <tr>
-                    <td className="p-2 border-r border-slate-300 font-semibold bg-slate-50">
-                      Data e Hora da Conclusão
-                    </td>
-                    <td className="p-2">{formatDateTimeAO(certificate.issuedAt)}</td>
-                  </tr>
-                  <tr>
-                    <td className="p-2 border-r border-slate-300 font-semibold bg-slate-50">
-                      Validado por
-                    </td>
-                    <td className="p-2 font-semibold">{validatorDisplay}</td>
-                  </tr>
-                  {certificate.notes && (
-                    <tr>
-                      <td className="p-2 border-r border-slate-300 font-semibold bg-slate-50">
-                        Observações Oficiais
-                      </td>
-                      <td className="p-2">{certificate.notes}</td>
-                    </tr>
-                  )}
                 </tbody>
               </table>
             </div>
 
-            {/* Bloco REMESSA Oficial / Confirmação de Sucesso */}
+            {/* Bloco RESUMO Oficial / Confirmação de Sucesso */}
             <OfficialRemessaBox
-              title="REMESSA"
+              title="RESUMO"
               subTitle={isInscricao ? 'REGISTO DE ADMISSÃO' : 'CONTROLO DE RECONFIRMAÇÃO'}
               memberName={certificate.memberName}
               memberId={certificate.memberManualNumber}

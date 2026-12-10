@@ -220,9 +220,15 @@ export function downloadEnrollmentCompletionCertificatePdf(params: {
   const headingText = isInscricao
     ? 'COMPROVATIVO DE INSCRIÇÃO BEM-SUCEDIDA'
     : 'COMPROVATIVO DE RECONFIRMAÇÃO BEM-SUCEDIDA';
+
+  const isFemale = (member?.gender || certificate.gender) === 'F';
   const declarationText = isInscricao
-    ? `Certificamos para os devidos efeitos institucionais que o(a) candidato(a) ${certificate.memberName} concluiu com êxito todo o processo de inscrição no ${clubName}, encontrando-se oficialmente registado(a) com a matrícula ${certificate.memberManualNumber}.`
-    : `Certificamos para os devidos efeitos institucionais que o(a) membro ${certificate.memberName} concluiu com êxito a sua reconfirmação no ${clubName}${certificate.reconfirmationPeriodLabel ? ` (${certificate.reconfirmationPeriodLabel})` : ''}, mantendo o seu vínculo ativo com a matrícula ${certificate.memberManualNumber}.`;
+    ? (isFemale
+        ? `Certificamos que a candidata ${certificate.memberName} concluiu com êxito todo o processo de inscrição no ${clubName}, encontrando-se oficialmente inscrita com a matrícula ${certificate.memberManualNumber}.`
+        : `Certificamos que o candidato ${certificate.memberName} concluiu com êxito todo o processo de inscrição no ${clubName}, encontrando-se oficialmente inscrito com a matrícula ${certificate.memberManualNumber}.`)
+    : (isFemale
+        ? `Certificamos que a membro ${certificate.memberName} concluiu com êxito a sua reconfirmação de dados no ${clubName}${certificate.reconfirmationPeriodLabel ? ` (${certificate.reconfirmationPeriodLabel})` : ''}, mantendo o seu vínculo ativo com a matrícula ${certificate.memberManualNumber}.`
+        : `Certificamos que o membro ${certificate.memberName} concluiu com êxito a sua reconfirmação de dados no ${clubName}${certificate.reconfirmationPeriodLabel ? ` (${certificate.reconfirmationPeriodLabel})` : ''}, mantendo o seu vínculo ativo com a matrícula ${certificate.memberManualNumber}.`);
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -293,14 +299,6 @@ export function downloadEnrollmentCompletionCertificatePdf(params: {
   doc.text(declLines, 14, 61);
   const tableStartY = 61 + declLines.length * 5 + 4;
 
-  const validatorRoleLabel = certificate.validatedByRole
-    ? VALIDATOR_ROLE_LABELS[certificate.validatedByRole] || certificate.validatedByRole
-    : undefined;
-  const validatorDisplay = certificate.validatedByName
-    ? `${certificate.validatedByName}${validatorRoleLabel ? ` (${validatorRoleLabel})` : ''}`
-    : 'Sistema Oficial do Clube';
-
-  const unitDisplay = member?.unitOrTeam || certificate.unitOrTeam || 'Sem Equipa';
   const birthDisplay = member?.birthDate || certificate.birthDate;
 
   const rows: Array<[string, string]> = [
@@ -310,7 +308,7 @@ export function downloadEnrollmentCompletionCertificatePdf(params: {
     ['Nº de Matrícula Oficial', certificate.memberManualNumber],
     ['Bilhete de Identidade (B.I.)', certificate.identityCardNumber],
     ...(birthDisplay ? [['Data de Nascimento', formatDateAO(birthDisplay)] as [string, string]] : []),
-    ['Categoria / Equipa', `${CATEGORY_LABELS[certificate.category] || certificate.category} / ${unitDisplay}`],
+    ['Categoria', CATEGORY_LABELS[certificate.category] || certificate.category],
   ];
 
   if (certificate.enrollmentProtocol) {
@@ -334,11 +332,6 @@ export function downloadEnrollmentCompletionCertificatePdf(params: {
     ]);
   } else if (certificate.isFeeExemptByDirector) {
     rows.push(['Taxa Administrativa', 'Dispensada / Atenuada por decisão do Diretor']);
-  }
-  rows.push(['Data e Hora da Conclusão', formatDateTimeAO(certificate.issuedAt)]);
-  rows.push(['Validado por', validatorDisplay]);
-  if (certificate.notes) {
-    rows.push(['Observações Oficiais', certificate.notes]);
   }
 
   autoTable(doc, {

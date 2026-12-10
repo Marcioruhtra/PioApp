@@ -4905,6 +4905,7 @@ export function buildEnrollmentCompletionCertificate(params: {
     memberManualNumber: params.member.manualNumber,
     identityCardNumber: params.member.identityCardNumber,
     ...(params.member.birthDate ? { birthDate: params.member.birthDate } : {}),
+    ...(params.member.gender ? { gender: params.member.gender } : {}),
     category: params.member.category,
     ...(params.member.unitOrTeam ? { unitOrTeam: params.member.unitOrTeam } : {}),
     ...(params.enrollmentProtocol || params.member.enrollmentProtocol

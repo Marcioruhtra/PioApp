@@ -1284,6 +1284,7 @@ export interface EnrollmentCompletionCertificate {
   memberManualNumber: string;
   identityCardNumber: string;
   birthDate?: string;
+  gender?: 'M' | 'F';
   category: MemberCategory;
   unitOrTeam?: string;
   enrollmentProtocol?: string;
