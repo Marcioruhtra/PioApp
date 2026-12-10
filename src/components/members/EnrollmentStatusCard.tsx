@@ -30,7 +30,7 @@ import {
 import { useClub } from '../../context/ClubContext';
 import { Modal } from '../common/Modal';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
-import { ProtocolSheetModal } from './ProtocolSheetModal';
+import { EnrollmentCertificatePrintModal } from './EnrollmentCertificatePrintModal';
 import { MemberRegistrationForm } from './MemberRegistrationForm';
 import {
   AttachmentQualityStatus,
@@ -80,7 +80,6 @@ import { canMemberCreateSelfServiceAccount } from '../../services/accountSyncSer
 import {
   downloadEnrollmentCompletionCertificatePdf,
   downloadOfficialReceiptPdf,
-  downloadProtocolSheetPdf,
 } from '../../utils/officialPdfDownload';
 
 interface EnrollmentStatusCardProps {
@@ -146,6 +145,8 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
   const [candidateEditSuccessMsg, setCandidateEditSuccessMsg] = useState<string | null>(null);
   const [printedReceiptDoc, setPrintedReceiptDoc] = useState<OfficialDocument | null>(null);
   const [protocolSheetMode, setProtocolSheetMode] = useState<'member' | 'request' | null>(null);
+  const [printingCertificate, setPrintingCertificate] =
+    useState<EnrollmentCompletionCertificate | null>(null);
 
   const activeAccounts = (state.accounts || []).filter((a) => a.active);
   const reconfTargetDetail = resolveFeeTargetAccountDetail({
@@ -1291,39 +1292,15 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
             </div>
           )}
 
-          {/* DOCUMENTOS OFICIAIS & RECIBOS DO MEMBRO */}
+          {/* RECIBOS E COMPROVATIVOS DE CONCLUSÃO DO MEMBRO */}
           <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 text-[11px]">
                 <FileText className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
-                <span>Documentos Oficiais e Recibos para Download / Impressão</span>
+                <span>Recibos Oficiais e Comprovativos de Conclusão</span>
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setProtocolSheetMode('member')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/60 text-blue-950 dark:text-blue-200 border border-blue-200 dark:border-blue-800 font-bold text-[11px] transition-colors cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Ver / Imprimir Ficha-Protocolo</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadProtocolSheetPdf({
-                    settings: state.settings,
-                    registeredMember,
-                    request,
-                    linkedProof: registeredMemberReconfProof,
-                    receipts: memberConfirmedReceipts,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-bold text-[11px] transition-colors cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Baixar Ficha-Protocolo (PDF)</span>
-              </button>
 
               {memberConfirmedReceipts.map((rec) => (
                 <React.Fragment key={rec.id}>
@@ -1363,25 +1340,38 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {matchingCertificates.map((cert) => (
-                    <button
-                      key={cert.id}
-                      type="button"
-                      onClick={() =>
-                        downloadEnrollmentCompletionCertificatePdf({
-                          certificate: cert,
-                          settings: state.settings,
-                          member: registeredMember,
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>
-                        {cert.type === 'inscricao'
-                          ? `Baixar Comprovativo de Inscrição (${cert.certificateNumber})`
-                          : `Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
-                      </span>
-                    </button>
+                    <React.Fragment key={cert.id}>
+                      <button
+                        type="button"
+                        onClick={() => setPrintingCertificate(cert)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 font-bold text-[11px] transition-colors cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>
+                          {cert.type === 'inscricao'
+                            ? `Ver / Imprimir Comprovativo (${cert.certificateNumber})`
+                            : `Ver / Imprimir Reconfirmação (${cert.certificateNumber})`}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadEnrollmentCompletionCertificatePdf({
+                            certificate: cert,
+                            settings: state.settings,
+                            member: registeredMember,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>
+                          {cert.type === 'inscricao'
+                            ? `Baixar Comprovativo de Inscrição (${cert.certificateNumber})`
+                            : `Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
+                        </span>
+                      </button>
+                    </React.Fragment>
                   ))}
                 </div>
               </div>
@@ -2479,39 +2469,15 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
             )}
           </div>
 
-          {/* DOCUMENTOS OFICIAIS & RECIBO DO CANDIDATO (INSCRIÇÃO) */}
+          {/* RECIBOS E COMPROVATIVOS DE CONCLUSÃO DO CANDIDATO */}
           <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 text-[11px]">
                 <FileText className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
-                <span>Ficha-Protocolo de Inscrição &amp; Recibo Oficial</span>
+                <span>Recibos Oficiais e Comprovativos de Conclusão</span>
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setProtocolSheetMode('request')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/60 text-blue-950 dark:text-blue-200 border border-blue-200 dark:border-blue-800 font-bold text-[11px] transition-colors cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Ver / Imprimir Ficha-Protocolo</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadProtocolSheetPdf({
-                    settings: state.settings,
-                    request,
-                    registeredMember,
-                    linkedProof: linkedFeeProof,
-                    receipts: requestConfirmedReceipts,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-bold text-[11px] transition-colors cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Baixar Ficha-Protocolo (PDF)</span>
-              </button>
 
               {requestConfirmedReceipts.map((rec) => (
                 <React.Fragment key={rec.id}>
@@ -2551,25 +2517,38 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {matchingCertificates.map((cert) => (
-                    <button
-                      key={cert.id}
-                      type="button"
-                      onClick={() =>
-                        downloadEnrollmentCompletionCertificatePdf({
-                          certificate: cert,
-                          settings: state.settings,
-                          member: registeredMember,
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>
-                        {cert.type === 'inscricao'
-                          ? `Baixar Comprovativo de Inscrição (${cert.certificateNumber})`
-                          : `Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
-                      </span>
-                    </button>
+                    <React.Fragment key={cert.id}>
+                      <button
+                        type="button"
+                        onClick={() => setPrintingCertificate(cert)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 font-bold text-[11px] transition-colors cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>
+                          {cert.type === 'inscricao'
+                            ? `Ver / Imprimir Comprovativo (${cert.certificateNumber})`
+                            : `Ver / Imprimir Reconfirmação (${cert.certificateNumber})`}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadEnrollmentCompletionCertificatePdf({
+                            certificate: cert,
+                            settings: state.settings,
+                            member: registeredMember,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>
+                          {cert.type === 'inscricao'
+                            ? `Baixar Comprovativo de Inscrição (${cert.certificateNumber})`
+                            : `Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
+                        </span>
+                      </button>
+                    </React.Fragment>
                   ))}
                 </div>
               </div>
@@ -2583,13 +2562,10 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
         onClose={() => setPrintedReceiptDoc(null)}
       />
 
-      <ProtocolSheetModal
-        isOpen={protocolSheetMode !== null}
-        onClose={() => setProtocolSheetMode(null)}
-        request={protocolSheetMode === 'request' ? request : undefined}
-        registeredMember={protocolSheetMode === 'member' ? registeredMember : undefined}
-        linkedProof={protocolSheetMode === 'member' ? registeredMemberReconfProof : linkedFeeProof}
-        receipts={protocolSheetMode === 'member' ? memberConfirmedReceipts : requestConfirmedReceipts}
+      <EnrollmentCertificatePrintModal
+        certificate={printingCertificate}
+        member={registeredMember}
+        onClose={() => setPrintingCertificate(null)}
       />
     </div>
   );

@@ -72,6 +72,7 @@ import {
   isMemberMessageRecipient,
 } from '../../utils/messageUtils';
 import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
+import { EnrollmentCertificatePrintModal } from '../members/EnrollmentCertificatePrintModal';
 import { MemberReconfirmationForm } from '../members/MemberReconfirmationForm';
 import { evaluateEnrollmentAvailability } from '../../services/enrollmentService';
 import {
@@ -558,6 +559,8 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
   const [proofSubmitError, setProofSubmitError] = useState<string | null>(null);
   const [portalActionSuccess, setPortalActionSuccess] = useState<string | null>(null);
   const [portalActionCertificate, setPortalActionCertificate] = useState<EnrollmentCompletionCertificate | null>(null);
+  const [printingCertificate, setPrintingCertificate] =
+    useState<EnrollmentCompletionCertificate | null>(null);
 
   const handleProofSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -784,20 +787,30 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {portalActionCertificate && (
-              <button
-                type="button"
-                onClick={() =>
-                  downloadEnrollmentCompletionCertificatePdf({
-                    certificate: portalActionCertificate,
-                    settings: state.settings,
-                    member,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Baixar Comprovativo ({portalActionCertificate.certificateNumber})</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPrintingCertificate(portalActionCertificate)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-900 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 rounded-lg shadow-xs transition-colors cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Imprimir Comprovativo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadEnrollmentCompletionCertificatePdf({
+                      certificate: portalActionCertificate,
+                      settings: state.settings,
+                      member,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Baixar Comprovativo ({portalActionCertificate.certificateNumber})</span>
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -3636,6 +3649,13 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
       <PrintDocumentModal
         document={printedReceipt}
         onClose={() => setPrintedReceipt(null)}
+      />
+
+      {/* Impressão de Comprovativo de Reconfirmação Bem-Sucedida */}
+      <EnrollmentCertificatePrintModal
+        certificate={printingCertificate}
+        member={member}
+        onClose={() => setPrintingCertificate(null)}
       />
 
       {/* ABA DE MENSAGENS */}

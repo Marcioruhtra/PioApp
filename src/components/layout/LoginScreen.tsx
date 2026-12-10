@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Search,
   Download,
+  Printer,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { doc, getDoc, getDocFromServer } from 'firebase/firestore';
@@ -18,6 +19,7 @@ import { Modal } from '../common/Modal';
 import { MemberRegistrationForm } from '../members/MemberRegistrationForm';
 import { MemberReconfirmationForm } from '../members/MemberReconfirmationForm';
 import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
+import { EnrollmentCertificatePrintModal } from '../members/EnrollmentCertificatePrintModal';
 import {
   EnrollmentCompletionCertificate,
   Member,
@@ -28,7 +30,6 @@ import { formatDateTimeAO, getAngolaCurrentYear } from '../../utils/date';
 import { formatKz } from '../../utils/currency';
 import {
   downloadEnrollmentCompletionCertificatePdf,
-  downloadProtocolSheetPdf,
 } from '../../utils/officialPdfDownload';
 import {
   evaluateEnrollmentAvailability,
@@ -94,6 +95,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     certificate?: EnrollmentCompletionCertificate;
   } | null>(null);
   const [isSearchingReconf, setIsSearchingReconf] = useState(false);
+  const [printingCertificate, setPrintingCertificate] =
+    useState<EnrollmentCompletionCertificate | null>(null);
 
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
 
@@ -753,19 +756,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      downloadProtocolSheetPdf({
-                        settings: state.settings,
-                        request: submittedRequest,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Baixar Ficha-Protocolo (PDF)</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => {
                       const reqCopy = submittedRequest;
                       setStatusLookupBI(reqCopy.identityCardNumber || reqCopy.manualNumber);
@@ -1009,20 +999,30 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                         .sort((a, b) => (b.issuedAt || '').localeCompare(a.issuedAt || ''))[0];
                     if (!matchedCert) return null;
                     return (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadEnrollmentCompletionCertificatePdf({
-                            certificate: matchedCert,
-                            settings: state.settings,
-                            member: reconfirmedMember,
-                          })
-                        }
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Baixar Comprovativo ({matchedCert.certificateNumber})</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPrintingCertificate(matchedCert)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-emerald-900 dark:text-emerald-200 bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:hover:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 rounded-lg shadow-xs transition-colors cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Imprimir Comprovativo</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadEnrollmentCompletionCertificatePdf({
+                              certificate: matchedCert,
+                              settings: state.settings,
+                              member: reconfirmedMember,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Baixar Comprovativo ({matchedCert.certificateNumber})</span>
+                        </button>
+                      </>
                     );
                   })()}
                   <button
@@ -1232,6 +1232,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           )}
         </div>
       </Modal>
+
+      <EnrollmentCertificatePrintModal
+        certificate={printingCertificate}
+        member={reconfirmedMember}
+        onClose={() => setPrintingCertificate(null)}
+      />
     </div>
   );
 };
