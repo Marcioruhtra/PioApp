@@ -31,6 +31,7 @@ import { useClub } from '../../context/ClubContext';
 import { Modal } from '../common/Modal';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { EnrollmentCertificatePrintModal } from './EnrollmentCertificatePrintModal';
+import { EnrollmentProgressTimeline } from './EnrollmentProgressTimeline';
 import { MemberRegistrationForm } from './MemberRegistrationForm';
 import {
   AttachmentQualityStatus,
@@ -218,7 +219,6 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
     : undefined;
 
   const phaseInfo = request ? getEnrollmentPhaseInfo(request.status) : null;
-  const currentPhase = phaseInfo?.phaseNumber ?? 3;
   const reviewerRoleLabel = request?.reviewedByRole
     ? ROLE_LABELS[request.reviewedByRole]?.label || request.reviewedByRole
     : undefined;
@@ -798,6 +798,20 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
               )}
             </div>
           )}
+
+          <EnrollmentProgressTimeline
+            registeredMember={registeredMember}
+            reconfirmationRequests={state.reconfirmationRequests || []}
+            reconfirmationInfo={
+              reconfirmationInfo
+                ? {
+                    isReconfirmationOpen: reconfirmationInfo.isReconfirmationOpen,
+                    activePeriodLabel: reconfirmationInfo.periodId,
+                  }
+                : null
+            }
+            compact={compact}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-600 dark:text-slate-400 pt-2 border-t border-slate-200 dark:border-slate-700">
             <div>
@@ -1694,108 +1708,11 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
             )}
           </div>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-3 space-y-2">
-            <div className="grid grid-cols-3 gap-2">
-              <div
-                className={`p-2 rounded-lg border text-[11px] transition-colors ${
-                  currentPhase === 1
-                    ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-200 font-bold'
-                    : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-300 font-semibold'
-                }`}
-              >
-                <div className="flex items-center gap-1">
-                  <Clock className="w-3 h-3 shrink-0" />
-                  <span>1. Pendente</span>
-                </div>
-                {!compact && (
-                  <p className="text-[10px] font-normal opacity-80 mt-0.5 leading-tight">
-                    Aguardando visualização da Secretaria
-                  </p>
-                )}
-              </div>
-
-              <div
-                className={`p-2 rounded-lg border text-[11px] transition-colors ${
-                  request.status === 'aguardando_diretor'
-                    ? 'bg-purple-50 dark:bg-purple-950/50 border-purple-300 dark:border-purple-700 text-purple-950 dark:text-purple-200 font-bold'
-                    : request.status === 'aguardando_tesouraria'
-                    ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-200 font-bold'
-                    : currentPhase === 2
-                    ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-300 dark:border-blue-700 text-blue-950 dark:text-blue-200 font-bold'
-                    : currentPhase > 2
-                    ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-300 font-semibold'
-                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500'
-                }`}
-              >
-                <div className="flex items-center gap-1">
-                  {request.status === 'aguardando_tesouraria' ? (
-                    <Banknote className="w-3 h-3 shrink-0" />
-                  ) : request.status === 'aguardando_diretor' ? (
-                    <ShieldCheck className="w-3 h-3 shrink-0" />
-                  ) : (
-                    <FileSearch className="w-3 h-3 shrink-0" />
-                  )}
-                  <span>
-                    {request.status === 'aguardando_tesouraria'
-                      ? '2. Aguard. Tesouraria'
-                      : request.status === 'aguardando_diretor'
-                      ? '2. Decisão Diretor'
-                      : '2. Em análise'}
-                  </span>
-                </div>
-                {!compact && (
-                  <p className="text-[10px] font-normal opacity-80 mt-0.5 leading-tight">
-                    {request.status === 'aguardando_tesouraria'
-                      ? request.enrollmentFeePaymentMode === 'numerario_presencial'
-                        ? 'Secretaria aprovou · aguarda entrega em numerário'
-                        : 'Secretaria aprovou · aguarda validação da taxa'
-                      : request.status === 'aguardando_diretor'
-                      ? 'Taxa recusada · Diretor decidirá'
-                      : 'Em avaliação para decisão'}
-                  </p>
-                )}
-              </div>
-
-              <div
-                className={`p-2 rounded-lg border text-[11px] transition-colors ${
-                  request.status === 'aprovado'
-                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 text-emerald-950 dark:text-emerald-200 font-bold'
-                    : request.status === 'rejeitado'
-                    ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-200 font-bold'
-                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500'
-                }`}
-              >
-                <div className="flex items-center gap-1">
-                  {request.status === 'rejeitado' ? (
-                    <XCircle className="w-3 h-3 shrink-0" />
-                  ) : (
-                    <CheckCircle2 className="w-3 h-3 shrink-0" />
-                  )}
-                  <span>
-                    3.{' '}
-                    {request.status === 'rejeitado'
-                      ? 'Inscrição Recusada'
-                      : request.status === 'aprovado'
-                      ? 'Inscrição validada'
-                      : 'Decisão Final'}
-                  </span>
-                </div>
-                {!compact && (
-                  <p className="text-[10px] font-normal opacity-80 mt-0.5 leading-tight">
-                    {request.status === 'rejeitado'
-                      ? 'Recusada após análise'
-                      : request.status === 'aprovado'
-                      ? 'Registado automaticamente na Secretaria'
-                      : 'Validada ou Recusada'}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <p className="text-[11px] text-slate-600 dark:text-slate-300">
-              <strong>Estado atual:</strong> {phaseInfo.description}
-            </p>
-          </div>
+          <EnrollmentProgressTimeline
+            request={request}
+            linkedFeeProof={linkedFeeProof}
+            compact={compact}
+          />
 
           {request.status === 'aguardando_tesouraria' && (
             <div className="p-3.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 space-y-1">

@@ -113,6 +113,7 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
     createFeeDefinition,
     updateFeeDefinition,
     createReceipt,
+    createExpense,
   } = useClub();
 
   // Navegação Principal de Abas e Permissão Financeira de Atividades (Grelha do Administrador)
@@ -269,16 +270,98 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
     notes: '',
   });
   const [contribError, setContribError] = useState<string | null>(null);
+  const [paymentTrackerFilter, setPaymentTrackerFilter] = useState<'todos' | 'pagos' | 'pendentes'>('todos');
 
-  const openContributionModal = () => {
+  // Modal e Formulário de Solicitação de Despesa Vinculada à Atividade
+  const [isActivityExpenseModalOpen, setIsActivityExpenseModalOpen] = useState(false);
+  const [activityExpenseError, setActivityExpenseError] = useState<string | null>(null);
+  const [activityExpenseForm, setActivityExpenseForm] = useState({
+    title: '',
+    description: '',
+    category: 'Logística e Transporte',
+    amountStr: '',
+    accountId: state.accounts.find((a) => a.active)?.id || state.accounts[0]?.id || '',
+  });
+
+  const openActivityExpenseModal = () => {
+    if (!currentActivity) return;
+    setActivityExpenseForm({
+      title: `Despesa: ${currentActivity.title}`,
+      description: `Custo operacional referente à atividade "${currentActivity.title}".`,
+      category: 'Logística e Transporte',
+      amountStr:
+        currentActivity.costEstimatedInCents > 0 &&
+        !state.expenses.some(
+          (e) => e.activityId === currentActivity.id || e.id === currentActivity.expenseRequestId
+        )
+          ? String(Math.round(currentActivity.costEstimatedInCents / 100))
+          : '',
+      accountId: state.accounts.find((a) => a.active)?.id || state.accounts[0]?.id || '',
+    });
+    setActivityExpenseError(null);
+    setIsActivityExpenseModalOpen(true);
+  };
+
+  const handleCreateActivityExpense = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentActivity) return;
+    setActivityExpenseError(null);
+
+    const amountCents = parseKzToCents(activityExpenseForm.amountStr);
+    if (amountCents <= 0) {
+      setActivityExpenseError('Indique um montante válido superior a zero.');
+      return;
+    }
+    if (!activityExpenseForm.title.trim()) {
+      setActivityExpenseError('O título da despesa é obrigatório.');
+      return;
+    }
+
+    const res = createExpense({
+      title: activityExpenseForm.title.trim(),
+      description: activityExpenseForm.description.trim() || `Despesa para ${currentActivity.title}`,
+      category: activityExpenseForm.category,
+      amountInCents: amountCents,
+      accountId:
+        activityExpenseForm.accountId ||
+        state.accounts.find((a) => a.active)?.id ||
+        state.accounts[0]?.id ||
+        undefined,
+      activityId: currentActivity.id,
+    });
+
+    if (res.success) {
+      setIsActivityExpenseModalOpen(false);
+      setActivityActionFeedback({
+        type: 'success',
+        message: 'Despesa solicitada e associada à atividade. Aguarda aprovação da Direção/Tesouraria.',
+      });
+    } else {
+      setActivityExpenseError(res.error || 'Erro ao solicitar despesa.');
+    }
+  };
+
+  const openContributionModal = (prefill?: {
+    memberId?: string;
+    amountInCents?: number;
+    notes?: string;
+  }) => {
     const firstActiveId =
-      state.members.find((m) => m.status === 'ativo')?.id || state.members[0]?.id || 'CUSTOM';
+      prefill?.memberId ||
+      state.members.find((m) => m.status === 'ativo')?.id ||
+      state.members[0]?.id ||
+      'CUSTOM';
+    const feeDefaultCents =
+      prefill?.amountInCents ??
+      (currentActivity?.feeDefinitionId
+        ? state.fees.find((f) => f.id === currentActivity.feeDefinitionId)?.amountInCents
+        : undefined);
     setContribForm({
       memberId: firstActiveId,
       customDonorName: '',
-      amountStr: '',
+      amountStr: feeDefaultCents && feeDefaultCents > 0 ? String(Math.round(feeDefaultCents / 100)) : '',
       paymentMethod: 'multicaixa_express',
-      notes: '',
+      notes: prefill?.notes || '',
     });
     setContribError(null);
     setIsContributionModalOpen(true);
@@ -1266,154 +1349,431 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
             </div>
           )}
 
-          {/* Custos da Atividade & Tramitação na Tesouraria */}
+          {/* Balanço Financeiro Consolidado, Custos & Contribuições da Atividade */}
           {(() => {
-            const linkedExp = state.expenses.find(
+            const linkedExpenses = state.expenses.filter(
               (e) => e.activityId === currentActivity.id || e.id === currentActivity.expenseRequestId
             );
-            if (
-              !shouldShowActivityCostsSection(
-                currentActivity,
-                Boolean(linkedExp),
-                currentUser.role,
-                state.settings.permissionsMatrix
-              )
-            ) {
-              return null;
-            }
-            return (
-              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-2">
-                  <div className="flex items-center gap-2">
-                    <DollarSign className="w-4 h-4 text-blue-900" />
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                      Custos da Atividade & Tramitação na Tesouraria
-                    </h3>
-                  </div>
-                  {linkedExp ? (
-                    <span
-                      className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                        linkedExp.status === 'pago'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : linkedExp.status === 'aprovado'
-                          ? 'bg-blue-100 text-blue-800'
-                          : linkedExp.status === 'rejeitado'
-                          ? 'bg-rose-100 text-rose-800'
-                          : 'bg-amber-100 text-amber-800'
-                      }`}
-                    >
-                      {linkedExp.status === 'pago' && 'Liquidado / Total Pago pela Tesouraria'}
-                      {linkedExp.status === 'aprovado' && 'Custo Aprovado pela Tesouraria'}
-                      {linkedExp.status === 'solicitado' && 'Solicitação Pendente na Tesouraria'}
-                      {linkedExp.status === 'rejeitado' && 'Não Aprovado pela Tesouraria'}
-                    </span>
-                  ) : currentActivity.costEstimatedInCents > 0 ? (
-                    <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
-                      Sem Solicitação na Tesouraria
-                    </span>
-                  ) : (
-                    <span className="text-[10px] text-slate-400">Atividade sem custo estimado</span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                  <div className="p-3 bg-white rounded-lg border border-slate-200">
-                    <span className="text-slate-500 font-medium block">Custo Estimado:</span>
-                    <p className="text-sm font-black text-slate-900 mt-1">{formatKz(currentActivity.costEstimatedInCents)}</p>
-                  </div>
-                  <div className="p-3 bg-white rounded-lg border border-blue-200">
-                    <span className="text-blue-700 font-medium block">Custo Aprovado:</span>
-                    <p className="text-sm font-black text-blue-900 mt-1">{formatKz(currentActivity.costApprovedInCents)}</p>
-                    {linkedExp?.approvedByName && (
-                      <span className="text-[10px] text-slate-500 block mt-1">Aprovado por: {linkedExp.approvedByName}</span>
-                    )}
-                  </div>
-                  <div className="p-3 bg-white rounded-lg border border-emerald-200">
-                    <span className="text-emerald-700 font-medium block">Total Pago:</span>
-                    <p className="text-sm font-black text-emerald-800 mt-1">{formatKz(currentActivity.costPaidInCents)}</p>
-                    {linkedExp?.paidAt && (
-                      <span className="text-[10px] text-slate-500 block mt-1">Liquidado a: {formatDateAO(linkedExp.paidAt)}</span>
-                    )}
-                  </div>
-                </div>
-              </div>
+            const activeExpenses = linkedExpenses.filter(
+              (e) => e.status !== 'rejeitado' && e.status !== 'cancelado'
             );
-          })()}
+            const aggCostRequested = activeExpenses.reduce((sum, e) => sum + e.amountInCents, 0);
+            const aggCostApproved = linkedExpenses
+              .filter((e) => e.status === 'aprovado' || e.status === 'pago')
+              .reduce((sum, e) => sum + e.amountInCents, 0);
+            const aggCostPaid = linkedExpenses
+              .filter((e) => e.status === 'pago')
+              .reduce((sum, e) => sum + e.amountInCents, 0);
+            const effectiveEstimated = Math.max(currentActivity.costEstimatedInCents || 0, aggCostRequested);
 
-          {/* Contribuições e Doações da Atividade */}
-          {(() => {
             const activityReceipts = state.receipts.filter(
               (r) =>
                 !r.isCancelled &&
                 (r.activityId === currentActivity.id ||
                   (currentActivity.feeDefinitionId && r.feeDefinitionId === currentActivity.feeDefinitionId))
             );
-            if (
-              !shouldShowActivityContributionsSection(
-                currentActivity,
-                activityReceipts.length,
-                currentUser.role,
-                state.settings.permissionsMatrix
-              )
-            ) {
+            const totalArrecadado = activityReceipts.reduce((sum, r) => sum + r.amountPaidInCents, 0);
+            const netBalanceInCents = totalArrecadado - aggCostPaid;
+
+            const showCosts = shouldShowActivityCostsSection(
+              currentActivity,
+              linkedExpenses.length > 0,
+              currentUser.role,
+              state.settings.permissionsMatrix
+            );
+            const showContribs = shouldShowActivityContributionsSection(
+              currentActivity,
+              activityReceipts.length,
+              currentUser.role,
+              state.settings.permissionsMatrix
+            );
+
+            if (!showCosts && !showContribs) {
               return null;
             }
-            const totalArrecadado = activityReceipts.reduce((sum, r) => sum + r.amountPaidInCents, 0);
+
+            const linkedFeeDef = currentActivity.feeDefinitionId
+              ? state.fees.find((f) => f.id === currentActivity.feeDefinitionId)
+              : undefined;
+            const canRequestActivityExpense =
+              can('treasury', 'VIEW') || can('treasury', 'CREATE') || can('activities', 'EDIT');
 
             return (
-              <div className="p-4 bg-emerald-50/50 rounded-xl border border-emerald-200 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-200 pb-2">
-                  <div className="flex items-center gap-2">
-                    <DollarSign className="w-4 h-4 text-emerald-800" />
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-900">
-                      Contribuições e Doações da Atividade
-                    </h3>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-black text-emerald-900 bg-emerald-100 px-3 py-1 rounded-lg">
-                      Total Arrecadado: {formatKz(totalArrecadado)}
-                    </span>
-                    {(can('treasury', 'CREATE') || can('activities', 'EDIT')) && (
-                      <button
-                        onClick={openContributionModal}
-                        className="px-3 py-1 bg-emerald-800 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
+              <div className="space-y-4">
+                {canViewActivityFinancials && (showCosts || showContribs) && (
+                  <div className="p-4 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                      <div className="flex items-center gap-2">
+                        <TrendingUp className="w-4 h-4 text-blue-900" />
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                          Balanço Financeiro da Atividade
+                        </h3>
+                      </div>
+                      <span className="text-[11px] text-slate-500 tabular-nums">
+                        {activityReceipts.length} receita(s) · {linkedExpenses.length} despesa(s)
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                      <div className="p-3 bg-emerald-50/50 rounded-lg border border-emerald-200">
+                        <span className="text-emerald-800 font-medium block">Receitas Arrecadadas</span>
+                        <p className="text-sm font-black text-emerald-900 mt-1 tabular-nums">
+                          {formatKz(totalArrecadado)}
+                        </p>
+                        {linkedFeeDef && (
+                          <span className="text-[10px] text-emerald-800/80 block mt-0.5">
+                            Rubrica: {linkedFeeDef.title} ({formatKz(linkedFeeDef.amountInCents)})
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
+                        <span className="text-slate-600 font-medium block">Despesas Liquidadas</span>
+                        <p className="text-sm font-black text-slate-900 mt-1 tabular-nums">
+                          {formatKz(aggCostPaid)}
+                        </p>
+                        <span className="text-[10px] text-slate-500 block mt-0.5 tabular-nums">
+                          Aprovado: {formatKz(aggCostApproved)} · Estimado: {formatKz(effectiveEstimated)}
+                        </span>
+                      </div>
+
+                      <div
+                        className={`p-3 rounded-lg border ${
+                          netBalanceInCents >= 0
+                            ? 'bg-blue-50/60 border-blue-200'
+                            : 'bg-rose-50/60 border-rose-200'
+                        }`}
                       >
-                        + Registar Contribuição/Doação
-                      </button>
+                        <span
+                          className={`font-medium block ${
+                            netBalanceInCents >= 0 ? 'text-blue-900' : 'text-rose-900'
+                          }`}
+                        >
+                          Saldo Líquido (Arrecadado - Pago)
+                        </span>
+                        <p
+                          className={`text-sm font-black mt-1 tabular-nums ${
+                            netBalanceInCents >= 0 ? 'text-blue-950' : 'text-rose-800'
+                          }`}
+                        >
+                          {netBalanceInCents >= 0 ? '+' : ''}
+                          {formatKz(netBalanceInCents)}
+                        </p>
+                        <span className="text-[10px] text-slate-500 block mt-0.5 tabular-nums">
+                          {effectiveEstimated > 0
+                            ? `Execução orçamental: ${Math.min(
+                                999,
+                                Math.round((aggCostPaid / effectiveEstimated) * 100)
+                              )}%`
+                            : 'Sem orçamento de despesa definido'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {showCosts && (
+                  <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                      <div className="flex items-center gap-2">
+                        <DollarSign className="w-4 h-4 text-blue-900" />
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                          Custos da Atividade & Tramitação na Tesouraria
+                        </h3>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canRequestActivityExpense && (
+                          <button
+                            type="button"
+                            onClick={openActivityExpenseModal}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-900 hover:bg-blue-800 text-white text-[11px] font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Solicitar Despesa</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                      <div className="p-3 bg-white rounded-lg border border-slate-200">
+                        <span className="text-slate-500 font-medium block">Orçamento Estimado:</span>
+                        <p className="text-sm font-black text-slate-900 mt-1 tabular-nums">
+                          {formatKz(effectiveEstimated)}
+                        </p>
+                      </div>
+                      <div className="p-3 bg-white rounded-lg border border-blue-200">
+                        <span className="text-blue-700 font-medium block">Total Aprovado ({linkedExpenses.filter((e) => e.status === 'aprovado' || e.status === 'pago').length}):</span>
+                        <p className="text-sm font-black text-blue-900 mt-1 tabular-nums">
+                          {formatKz(aggCostApproved)}
+                        </p>
+                      </div>
+                      <div className="p-3 bg-white rounded-lg border border-emerald-200">
+                        <span className="text-emerald-700 font-medium block">Total Liquidado ({linkedExpenses.filter((e) => e.status === 'pago').length}):</span>
+                        <p className="text-sm font-black text-emerald-800 mt-1 tabular-nums">
+                          {formatKz(aggCostPaid)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {linkedExpenses.length === 0 ? (
+                      <div className="p-3 bg-white rounded-lg border border-dashed border-slate-300 text-center text-xs text-slate-500">
+                        Nenhuma despesa vinculada na Tesouraria para esta atividade.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden bg-white">
+                        {linkedExpenses.map((exp) => {
+                          const accName = exp.accountId
+                            ? state.accounts.find((a) => a.id === exp.accountId)?.name
+                            : undefined;
+                          return (
+                            <div
+                              key={exp.id}
+                              className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs hover:bg-slate-50"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-[10px] font-bold text-slate-500">
+                                    {exp.id}
+                                  </span>
+                                  <span className="font-bold text-slate-900">{exp.title}</span>
+                                  <span className="text-[10px] text-slate-500">· {exp.category}</span>
+                                </div>
+                                <div className="text-[10px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
+                                  <span>Pedido por {exp.requestedByName}</span>
+                                  <span>·</span>
+                                  <span>{formatDateAO(exp.createdAt)}</span>
+                                  {accName && (
+                                    <>
+                                      <span>·</span>
+                                      <span>Conta: {accName}</span>
+                                    </>
+                                  )}
+                                  {exp.approvedByName && (
+                                    <>
+                                      <span>·</span>
+                                      <span>Aprovador: {exp.approvedByName}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2.5 shrink-0">
+                                <span className="font-mono font-black text-slate-900 tabular-nums">
+                                  {formatKz(exp.amountInCents)}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                    exp.status === 'pago'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : exp.status === 'aprovado'
+                                      ? 'bg-blue-100 text-blue-800'
+                                      : exp.status === 'rejeitado' || exp.status === 'cancelado'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {exp.status}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
-                </div>
+                )}
 
-                {activityReceipts.length === 0 ? (
-                  <div className="p-4 text-center text-xs text-slate-500">
-                    Nenhuma contribuição ou doação registada para esta atividade ainda.
-                  </div>
-                ) : (
-                  <div className="divide-y divide-emerald-100 border border-emerald-200 rounded-lg overflow-hidden bg-white">
-                    <div className="px-3 py-2 bg-emerald-100/60 text-[11px] font-bold text-emerald-900 grid grid-cols-12 gap-2">
-                      <span className="col-span-4">Contribuinte / Doador</span>
-                      <span className="col-span-3">Valor</span>
-                      <span className="col-span-3">Método / Recibo</span>
-                      <span className="col-span-2 text-right">Data</span>
-                    </div>
-                    {activityReceipts.map((rec) => (
-                      <div key={rec.id} className="px-3 py-2.5 text-xs grid grid-cols-12 gap-2 items-center hover:bg-slate-50">
-                        <div className="col-span-4 font-semibold text-slate-900 truncate">
-                          {rec.memberName}
-                          {rec.notes && <span className="block text-[10px] text-slate-500 font-normal truncate">{rec.notes}</span>}
-                        </div>
-                        <div className="col-span-3 font-mono font-bold text-emerald-800">
-                          {formatKz(rec.amountPaidInCents)}
-                        </div>
-                        <div className="col-span-3 text-slate-600">
-                          <span className="capitalize">{rec.paymentMethod.replace('_', ' ')}</span>
-                          <span className="block text-[10px] font-mono text-blue-800">{rec.receiptNumber}</span>
-                        </div>
-                        <div className="col-span-2 text-right text-[11px] text-slate-500 font-mono">
-                          {formatDateAO(rec.paidAt)}
-                        </div>
+                {showContribs && (
+                  <div className="p-4 bg-emerald-50/50 rounded-xl border border-emerald-200 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-200 pb-2">
+                      <div className="flex items-center gap-2">
+                        <DollarSign className="w-4 h-4 text-emerald-800" />
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-900">
+                          Contribuições e Doações da Atividade
+                        </h3>
                       </div>
-                    ))}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-black text-emerald-900 bg-emerald-100 px-3 py-1 rounded-lg tabular-nums">
+                          Total Arrecadado: {formatKz(totalArrecadado)}
+                        </span>
+                        {(can('treasury', 'CREATE') || can('activities', 'EDIT')) && (
+                          <button
+                            type="button"
+                            onClick={() => openContributionModal()}
+                            className="px-3 py-1 bg-emerald-800 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
+                          >
+                            + Registar Contribuição/Doação
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {activityReceipts.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-slate-500 bg-white rounded-lg border border-emerald-100">
+                        Nenhuma contribuição ou doação registada para esta atividade ainda.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-emerald-100 border border-emerald-200 rounded-lg overflow-hidden bg-white">
+                        <div className="px-3 py-2 bg-emerald-100/60 text-[11px] font-bold text-emerald-900 grid grid-cols-12 gap-2">
+                          <span className="col-span-4">Contribuinte / Doador</span>
+                          <span className="col-span-3">Valor</span>
+                          <span className="col-span-3">Método / Recibo</span>
+                          <span className="col-span-2 text-right">Data</span>
+                        </div>
+                        {activityReceipts.map((rec) => (
+                          <div key={rec.id} className="px-3 py-2.5 text-xs grid grid-cols-12 gap-2 items-center hover:bg-slate-50">
+                            <div className="col-span-4 font-semibold text-slate-900 truncate">
+                              {rec.memberName}
+                              {rec.notes && <span className="block text-[10px] text-slate-500 font-normal truncate">{rec.notes}</span>}
+                            </div>
+                            <div className="col-span-3 font-mono font-bold text-emerald-800 tabular-nums">
+                              {formatKz(rec.amountPaidInCents)}
+                            </div>
+                            <div className="col-span-3 text-slate-600">
+                              <span className="capitalize">{rec.paymentMethod.replace('_', ' ')}</span>
+                              <span className="block text-[10px] font-mono text-blue-800">{rec.receiptNumber}</span>
+                            </div>
+                            <div className="col-span-2 text-right text-[11px] text-slate-500 font-mono">
+                              {formatDateAO(rec.paidAt)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Controlo de Pagamentos por Membro (quando a atividade tem taxa estipulada) */}
+                    {currentActivity.hasMemberContribution && currentActivity.feeDefinitionId && (() => {
+                      const targetCat = linkedFeeDef?.targetCategory;
+                      const eligibleMembers = state.members.filter(
+                        (m) =>
+                          m.status === 'ativo' &&
+                          (!targetCat || targetCat === 'todas' || m.category === targetCat)
+                      );
+                      const pendingProofsForFee = (state.paymentProofs || []).filter(
+                        (p) => p.status === 'submetido' && p.feeDefinitionId === currentActivity.feeDefinitionId
+                      );
+
+                      const memberRows = eligibleMembers.map((m) => {
+                        const memberRec = activityReceipts.find(
+                          (r) => r.memberId === m.id || r.memberId === m.manualNumber
+                        );
+                        const memberProof = !memberRec
+                          ? pendingProofsForFee.find(
+                              (p) => p.memberId === m.id || p.memberId === m.manualNumber
+                            )
+                          : undefined;
+                        return {
+                          member: m,
+                          receipt: memberRec,
+                          pendingProof: memberProof,
+                          status: memberRec ? ('pago' as const) : memberProof ? ('analise' as const) : ('pendente' as const),
+                        };
+                      });
+
+                      const paidCount = memberRows.filter((r) => r.status === 'pago').length;
+                      const analysisCount = memberRows.filter((r) => r.status === 'analise').length;
+                      const unpaidCount = memberRows.filter((r) => r.status === 'pendente').length;
+                      const expectedTotalCents =
+                        linkedFeeDef ? eligibleMembers.length * linkedFeeDef.amountInCents : 0;
+
+                      const filteredMemberRows = memberRows.filter((r) => {
+                        if (paymentTrackerFilter === 'pagos') return r.status === 'pago';
+                        if (paymentTrackerFilter === 'pendentes') return r.status !== 'pago';
+                        return true;
+                      });
+
+                      return (
+                        <div className="pt-2 border-t border-emerald-200 space-y-2.5">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                              <h4 className="text-xs font-bold text-emerald-950">
+                                Controlo de Pagamentos dos Membros ({paidCount}/{eligibleMembers.length} pagos)
+                              </h4>
+                              <p className="text-[11px] text-emerald-900/80 tabular-nums">
+                                {paidCount} confirmados · {analysisCount} em análise · {unpaidCount} por liquidar
+                                {expectedTotalCents > 0 ? ` · Previsão total: ${formatKz(expectedTotalCents)}` : ''}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1 bg-white border border-emerald-200 rounded-lg p-0.5 text-[11px]">
+                              {(
+                                [
+                                  { id: 'todos', label: 'Todos' },
+                                  { id: 'pagos', label: 'Pagos' },
+                                  { id: 'pendentes', label: 'Por Pagar' },
+                                ] as const
+                              ).map((tab) => (
+                                <button
+                                  key={tab.id}
+                                  type="button"
+                                  onClick={() => setPaymentTrackerFilter(tab.id)}
+                                  className={`px-2.5 py-1 rounded font-semibold transition-colors cursor-pointer ${
+                                    paymentTrackerFilter === tab.id
+                                      ? 'bg-emerald-800 text-white'
+                                      : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                                >
+                                  {tab.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 border border-emerald-200 rounded-lg bg-white">
+                            {filteredMemberRows.length === 0 ? (
+                              <div className="p-3 text-center text-xs text-slate-500">
+                                Nenhum membro encontrado neste filtro.
+                              </div>
+                            ) : (
+                              filteredMemberRows.map((row) => (
+                                <div
+                                  key={row.member.id}
+                                  className="px-3 py-2 text-xs flex items-center justify-between gap-2 hover:bg-slate-50"
+                                >
+                                  <div className="min-w-0">
+                                    <span className="font-semibold text-slate-900">{row.member.fullName}</span>
+                                    <span className="ml-2 text-[10px] font-mono text-slate-500">
+                                      {row.member.manualNumber}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {row.receipt ? (
+                                      <span className="text-[11px] font-bold text-emerald-800 tabular-nums">
+                                        Pago · {row.receipt.receiptNumber} ({formatKz(row.receipt.amountPaidInCents)})
+                                      </span>
+                                    ) : row.pendingProof ? (
+                                      <span className="text-[11px] font-bold text-blue-800">
+                                        Comprovativo em Análise
+                                      </span>
+                                    ) : (
+                                      <>
+                                        <span className="text-[11px] font-semibold text-amber-800">
+                                          Pendente
+                                        </span>
+                                        {(can('treasury', 'CREATE') || can('activities', 'EDIT')) && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              openContributionModal({
+                                                memberId: row.member.id,
+                                                amountInCents: linkedFeeDef?.amountInCents,
+                                                notes: `Contribuição para atividade: ${currentActivity.title}`,
+                                              })
+                                            }
+                                            className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold rounded cursor-pointer"
+                                          >
+                                            Registar
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -4081,6 +4441,104 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
           </form>
         </Modal>
       )}
+
+      {/* Modal: Solicitar Despesa Vinculada à Atividade */}
+      <Modal
+        isOpen={isActivityExpenseModalOpen}
+        onClose={() => setIsActivityExpenseModalOpen(false)}
+        title={`Solicitar Despesa: ${currentActivity?.title || ''}`}
+      >
+        <form onSubmit={handleCreateActivityExpense} className="space-y-4 text-xs">
+          {activityExpenseError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg">
+              {activityExpenseError}
+            </div>
+          )}
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Título da Despesa *</label>
+            <input
+              type="text"
+              value={activityExpenseForm.title}
+              onChange={(e) => setActivityExpenseForm({ ...activityExpenseForm, title: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              required
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Montante (Kz) *</label>
+              <input
+                type="text"
+                placeholder="Ex: 25000"
+                value={activityExpenseForm.amountStr}
+                onChange={(e) => setActivityExpenseForm({ ...activityExpenseForm, amountStr: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-mono"
+                required
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Rubrica Orçamental</label>
+              <select
+                value={activityExpenseForm.category}
+                onChange={(e) => setActivityExpenseForm({ ...activityExpenseForm, category: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="Logística e Transporte">Logística e Transporte</option>
+                <option value="Alimentação">Alimentação</option>
+                <option value="Material de Instrução">Material de Instrução</option>
+                <option value="Saúde e Primeiros Socorros">Saúde e Primeiros Socorros</option>
+                <option value="Outro">Outro</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Conta Financeira Prevista</label>
+            <select
+              value={activityExpenseForm.accountId}
+              onChange={(e) => setActivityExpenseForm({ ...activityExpenseForm, accountId: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+            >
+              {state.accounts
+                .filter((a) => a.active)
+                .map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.type.toUpperCase()}) — Saldo: {formatKz(acc.currentBalanceInCents)}
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Justificação e Detalhes *</label>
+            <textarea
+              rows={3}
+              value={activityExpenseForm.description}
+              onChange={(e) => setActivityExpenseForm({ ...activityExpenseForm, description: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              required
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setIsActivityExpenseModalOpen(false)}
+              className="px-4 py-2 font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 font-bold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs cursor-pointer"
+            >
+              Enviar Solicitação à Tesouraria
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

@@ -15,6 +15,7 @@ interface OfficialDocumentMetadataProps {
   cancellationReason?: string;
   isRejected?: boolean;
   rejectionReason?: string;
+  compact?: boolean;
 }
 
 export const OfficialDocumentMetadata: React.FC<OfficialDocumentMetadataProps> = ({
@@ -31,12 +32,17 @@ export const OfficialDocumentMetadata: React.FC<OfficialDocumentMetadataProps> =
   cancellationReason,
   isRejected,
   rejectionReason,
+  compact = false,
 }) => {
   const isReceipt = documentType === 'recibo';
   return (
-    <div className="space-y-3 mb-5 print:space-y-1 print:mb-2">
+    <div className={compact ? 'space-y-1.5 mb-2 print:space-y-1 print:mb-1.5' : 'space-y-3 mb-5 print:space-y-1 print:mb-2'}>
       {/* Dados do Registo em 2 Colunas */}
-      <div className="flex flex-col sm:flex-row justify-between items-start gap-4 text-xs border-b border-slate-200 pb-3">
+      <div
+        className={`flex flex-col sm:flex-row justify-between items-start gap-2 ${
+          compact ? 'text-[11px] pb-1.5' : 'text-xs pb-3'
+        } border-b border-slate-200`}
+      >
         <div className="space-y-1">
           {isReceipt && (
             <>

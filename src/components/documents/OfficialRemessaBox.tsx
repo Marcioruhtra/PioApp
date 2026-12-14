@@ -18,6 +18,7 @@ interface OfficialRemessaBoxProps {
   highlightLabel?: string;
   highlightValue?: string;
   extraRows?: RemessaRow[];
+  compact?: boolean;
 }
 
 export const OfficialRemessaBox: React.FC<OfficialRemessaBoxProps> = ({
@@ -30,11 +31,21 @@ export const OfficialRemessaBox: React.FC<OfficialRemessaBoxProps> = ({
   highlightLabel = "Montante Pago:",
   highlightValue,
   extraRows = [],
+  compact = false,
 }) => {
+  const rowPad = compact ? 'px-2.5 py-1' : 'px-3 py-1.5';
   return (
-    <div className="mt-6 border border-slate-900 overflow-hidden text-xs print-break-inside-avoid">
+    <div
+      className={`${
+        compact ? 'mt-2.5 text-[11px]' : 'mt-6 text-xs'
+      } border border-slate-900 overflow-hidden print-break-inside-avoid`}
+    >
       {/* Cabeçalho do Bloco REMESSA */}
-      <div className="bg-slate-800 text-white font-bold px-3 py-1.5 flex items-center justify-between uppercase tracking-wider">
+      <div
+        className={`bg-slate-800 text-white font-bold ${
+          compact ? 'px-2.5 py-1' : 'px-3 py-1.5'
+        } flex items-center justify-between uppercase tracking-wider`}
+      >
         <span>{title}</span>
         {subTitle && (
           <span className="text-[10px] text-slate-300 font-normal">
@@ -46,25 +57,25 @@ export const OfficialRemessaBox: React.FC<OfficialRemessaBoxProps> = ({
       {/* Tabela de Campos */}
       <div className="divide-y divide-slate-300 bg-white">
         {memberName && (
-          <div className="grid grid-cols-3 px-3 py-1.5">
+          <div className={`grid grid-cols-3 ${rowPad}`}>
             <span className="font-medium text-slate-600">Nome do Membro / Titular</span>
             <span className="col-span-2 font-bold text-slate-950">{memberName}</span>
           </div>
         )}
 
         {memberId && (
-          <div className="grid grid-cols-3 px-3 py-1.5">
+          <div className={`grid grid-cols-3 ${rowPad}`}>
             <span className="font-medium text-slate-600">ID de Matrícula (Membro)</span>
             <span className="col-span-2 font-mono font-bold text-slate-900">{memberId}</span>
           </div>
         )}
 
-        <div className="grid grid-cols-3 px-3 py-1.5">
+        <div className={`grid grid-cols-3 ${rowPad}`}>
           <span className="font-medium text-slate-600">N.º do Comprovativo / Documento</span>
           <span className="col-span-2 font-mono font-bold text-slate-900">{documentNumber}</span>
         </div>
 
-        <div className="grid grid-cols-3 px-3 py-1.5">
+        <div className={`grid grid-cols-3 ${rowPad}`}>
           <span className="font-medium text-slate-600">Data de Registo</span>
           <span className="col-span-2 font-medium text-slate-900">{formatDateAO(issuedAt)}</span>
         </div>
@@ -72,7 +83,7 @@ export const OfficialRemessaBox: React.FC<OfficialRemessaBoxProps> = ({
         {extraRows.map((row, idx) => (
           <div
             key={idx}
-            className={`grid grid-cols-3 px-3 py-1.5 ${row.isHighlighted ? 'bg-slate-50 font-bold' : ''}`}
+            className={`grid grid-cols-3 ${rowPad} ${row.isHighlighted ? 'bg-slate-50 font-bold' : ''}`}
           >
             <span className="font-medium text-slate-600">{row.label}</span>
             <span className={`col-span-2 ${row.isMono ? 'font-mono' : ''} text-slate-900`}>
@@ -82,9 +93,17 @@ export const OfficialRemessaBox: React.FC<OfficialRemessaBoxProps> = ({
         ))}
 
         {highlightValue && (
-          <div className="grid grid-cols-3 px-3 py-2 bg-slate-50 border-t border-slate-300">
+          <div
+            className={`grid grid-cols-3 ${
+              compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
+            } bg-slate-50 border-t border-slate-300`}
+          >
             <span className="font-bold text-slate-900">{highlightLabel}</span>
-            <span className="col-span-2 font-mono font-black text-slate-950 text-sm">
+            <span
+              className={`col-span-2 font-mono font-black text-slate-950 ${
+                compact ? 'text-xs' : 'text-sm'
+              }`}
+            >
               {highlightValue}
             </span>
           </div>

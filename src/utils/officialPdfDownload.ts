@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import {
   ClubSettings,
   EnrollmentCompletionCertificate,
+  EnrollmentStatus,
   Member,
   MemberEnrollmentRequest,
   PaymentProofReport,
@@ -206,8 +207,10 @@ export function downloadEnrollmentCompletionCertificatePdf(params: {
   certificate: EnrollmentCompletionCertificate;
   settings: Partial<ClubSettings>;
   member?: Member | null;
+  enrollmentStatus?: EnrollmentStatus;
+  decisionReason?: string;
 }): void {
-  const { certificate, settings, member } = params;
+  const { certificate, settings, member, enrollmentStatus, decisionReason } = params;
   const clubName = settings.clubName || "Clube de Embaixadores Pioneiros D'Alvorada";
   const address = settings.address || 'Rua do Grupo Desportivo da Banca, Maianga, Luanda, Angola';
   const phone = settings.phone || '931793101';
@@ -389,12 +392,44 @@ export function downloadEnrollmentCompletionCertificatePdf(params: {
 
   const finalY = ((doc as any).lastAutoTable?.finalY || resumoStartY + 40) + 8;
 
-  const successTitle = isInscricao
-    ? 'ESTADO DA INSCRIÇÃO: CONCLUÍDA E APROVADA'
-    : 'ESTADO DA RECONFIRMAÇÃO: ATIVO E VALIDADO';
-  const successMessage = isInscricao
-    ? `Estado da Inscrição: Concluída e Aprovada no sistema oficial do ${clubName}. A admissão de ${certificate.memberName} encontra-se oficialmente ativa, comprovando o registo sem necessidade de assinatura física.`
+  let successTitle = isInscricao
+    ? 'Estado da Inscrição: Aprovada e Concluída'
+    : 'Estado da Reconfirmação: Ativo e Validado';
+  let successMessage = isInscricao
+    ? `A inscrição de ${certificate.memberName} foi aprovada e validada com sucesso no sistema oficial do ${clubName}. Este documento digital comprova a admissão ativa sem necessidade de assinatura física.`
     : `Estado da Reconfirmação: Concluída e Validada. O vínculo de ${certificate.memberName} encontra-se ativo no sistema oficial do ${clubName}, comprovando a permanência anual sem necessidade de assinatura física.`;
+  let fillRgb: [number, number, number] = [236, 253, 245];
+  let drawRgb: [number, number, number] = [16, 185, 129];
+  let titleRgb: [number, number, number] = [6, 78, 59];
+  let textRgb: [number, number, number] = [4, 120, 87];
+
+  if (isInscricao && enrollmentStatus === 'rejeitado') {
+    successTitle = 'Estado da Inscrição: Rejeitada';
+    successMessage = `A inscrição de ${certificate.memberName} encontra-se atualmente rejeitada no sistema oficial do ${clubName}${decisionReason ? ` (Motivo: ${decisionReason})` : ''}.`;
+    fillRgb = [255, 241, 242];
+    drawRgb = [244, 63, 94];
+    titleRgb = [136, 19, 55];
+    textRgb = [190, 18, 60];
+  } else if (
+    isInscricao &&
+    (enrollmentStatus === 'em_analise' ||
+      enrollmentStatus === 'aguardando_tesouraria' ||
+      enrollmentStatus === 'aguardando_diretor')
+  ) {
+    successTitle = 'Estado da Inscrição: Em Análise';
+    successMessage = `A inscrição de ${certificate.memberName} encontra-se atualmente em análise no sistema oficial do ${clubName}, aguardando validação final sem necessidade de assinatura física.`;
+    fillRgb = [239, 246, 255];
+    drawRgb = [59, 130, 246];
+    titleRgb = [30, 58, 138];
+    textRgb = [29, 78, 216];
+  } else if (isInscricao && enrollmentStatus === 'pendente') {
+    successTitle = 'Estado da Inscrição: Pedido Aceite';
+    successMessage = `O pedido de inscrição de ${certificate.memberName} foi aceite e registado no sistema oficial do ${clubName}, aguardando o início da análise pela Secretaria.`;
+    fillRgb = [238, 242, 255];
+    drawRgb = [99, 102, 241];
+    titleRgb = [49, 46, 129];
+    textRgb = [67, 56, 202];
+  }
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
@@ -407,16 +442,16 @@ export function downloadEnrollmentCompletionCertificatePdf(params: {
     boxY = 20;
   }
 
-  doc.setFillColor(236, 253, 245);
-  doc.setDrawColor(16, 185, 129);
+  doc.setFillColor(...fillRgb);
+  doc.setDrawColor(...drawRgb);
   doc.roundedRect(14, boxY, boxWidth, boxHeight, 2.5, 2.5, 'FD');
 
-  doc.setTextColor(6, 78, 59);
+  doc.setTextColor(...titleRgb);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.text(toPdfText(successTitle), pageWidth / 2, boxY + 8, { align: 'center' });
 
-  doc.setTextColor(4, 120, 87);
+  doc.setTextColor(...textRgb);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.text(successLines, pageWidth / 2, boxY + 14.5, { align: 'center' });

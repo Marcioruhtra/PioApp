@@ -469,6 +469,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     category: string;
     amountStr: string;
     accountId: string;
+    activityId: string;
     invoiceFileName?: string;
     invoiceBase64?: string;
   }>({
@@ -477,6 +478,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     category: 'Material de Instrução',
     amountStr: '',
     accountId: state.accounts.find((a) => a.active)?.id || state.accounts[0]?.id || '',
+    activityId: '',
     invoiceFileName: undefined,
     invoiceBase64: undefined,
   });
@@ -904,6 +906,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
       category: 'Material de Instrução',
       amountStr: '',
       accountId: state.accounts.find((a) => a.active)?.id || state.accounts[0]?.id || '',
+      activityId: '',
       invoiceFileName: undefined,
       invoiceBase64: undefined,
     });
@@ -937,6 +940,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
       category: expenseForm.category,
       amountInCents: cents,
       accountId: resolvedAccountId,
+      activityId: expenseForm.activityId || undefined,
       invoiceFileName: expenseForm.invoiceFileName,
       invoiceBase64: expenseForm.invoiceBase64,
     });
@@ -950,6 +954,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
         category: 'Material de Instrução',
         amountStr: '',
         accountId: state.accounts.find((a) => a.active)?.id || state.accounts[0]?.id || '',
+        activityId: '',
         invoiceFileName: undefined,
         invoiceBase64: undefined,
       });
@@ -983,7 +988,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
         >
           <span className="flex-1 min-w-0">{actionFeedback.message}</span>
           <div className="flex items-center gap-2 shrink-0">
-            {actionFeedback.certificate && (
+            {actionFeedback.certificate && actionFeedback.certificate.type !== 'inscricao' && (
               <button
                 type="button"
                 onClick={() =>
@@ -2217,6 +2222,19 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                     <td className="py-3 px-4">
                       <div>{r.feeTitle}</div>
                       <div className="text-[10px] text-slate-500">{r.periodLabel}</div>
+                      {(() => {
+                        const linkedAct = r.activityId
+                          ? state.activities.find((a) => a.id === r.activityId)
+                          : state.activities.find(
+                              (a) => a.feeDefinitionId && a.feeDefinitionId === r.feeDefinitionId
+                            );
+                        if (!linkedAct) return null;
+                        return (
+                          <div className="text-[10px] font-semibold text-blue-800 mt-0.5">
+                            Atividade: {linkedAct.title}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="py-3 px-4 capitalize text-[11px]">
                       {r.paymentMethod.replace('_', ' ')}
@@ -2809,6 +2827,20 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                           </span>
                         </>
                       )}
+                      {(() => {
+                        const linkedAct = exp.activityId
+                          ? state.activities.find((a) => a.id === exp.activityId)
+                          : state.activities.find((a) => a.expenseRequestId === exp.id);
+                        if (!linkedAct) return null;
+                        return (
+                          <>
+                            <span>·</span>
+                            <span className="text-blue-900">
+                              Atividade: <strong>{linkedAct.title}</strong>
+                            </span>
+                          </>
+                        );
+                      })()}
                       {exp.approvedByName && (
                         <>
                           <span>·</span>
@@ -4047,6 +4079,27 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                   {acc.name} ({acc.type.toUpperCase()}) — Saldo: {formatKz(acc.currentBalanceInCents)}
                 </option>
               ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-slate-700 font-semibold mb-1">
+              Atividade Associada (Opcional)
+            </label>
+            <select
+              value={expenseForm.activityId}
+              onChange={(e) => setExpenseForm({ ...expenseForm, activityId: e.target.value })}
+              className="w-full p-2 border border-slate-200 rounded focus:ring-1 focus:ring-blue-900 bg-white"
+            >
+              <option value="">Despesa Geral do Clube (Sem atividade específica)</option>
+              {state.activities
+                .slice()
+                .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''))
+                .map((act) => (
+                  <option key={act.id} value={act.id}>
+                    {act.title} ({formatDateAO(act.startDate)})
+                  </option>
+                ))}
             </select>
           </div>
 

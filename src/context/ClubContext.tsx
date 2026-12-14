@@ -584,9 +584,10 @@ interface ClubContextValue {
     category: string;
     amountInCents: number;
     accountId?: string;
+    activityId?: string;
     invoiceFileName?: string;
     invoiceBase64?: string;
-  }) => { success: boolean; error?: string };
+  }) => { success: boolean; error?: string; expenseId?: string };
   approveExpense: (id: string, reason?: string) => { success: boolean; error?: string };
   rejectExpense: (id: string, reason: string) => { success: boolean; error?: string };
   payExpense: (
@@ -7186,6 +7187,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       splitConfig: liveState.settings.accountSplitConfig,
     });
 
+    const matchedActivityForFee = liveState.activities.find(
+      (a) => a.feeDefinitionId && a.feeDefinitionId === fee.id
+    );
+
     const newReceipt: PaymentReceipt = {
       id: receiptNumber,
       receiptNumber,
@@ -7203,7 +7208,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       paidAt: now,
       status: 'confirmado',
       notes: data.notes,
-      activityId: data.activityId,
+      activityId: data.activityId || matchedActivityForFee?.id,
       accountId: splitResolution.primaryAccountId,
       accountName: splitResolution.primaryAccountName,
       ...(splitResolution.isSplitApplied ? { splitAllocations: splitResolution.allocations } : {}),
@@ -8132,12 +8137,34 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
+  const computeActivityExpenseAggregates = (
+    activityId: string,
+    linkedExpenseId: string | undefined,
+    expensesList: ExpenseRequest[]
+  ) => {
+    const linked = expensesList.filter(
+      (e) => e.activityId === activityId || (linkedExpenseId && e.id === linkedExpenseId)
+    );
+    const activeNonRejected = linked.filter(
+      (e) => e.status !== 'rejeitado' && e.status !== 'cancelado'
+    );
+    const costApprovedInCents = linked
+      .filter((e) => e.status === 'aprovado' || e.status === 'pago')
+      .reduce((sum, e) => sum + e.amountInCents, 0);
+    const costPaidInCents = linked
+      .filter((e) => e.status === 'pago')
+      .reduce((sum, e) => sum + e.amountInCents, 0);
+    const totalRequestedInCents = activeNonRejected.reduce((sum, e) => sum + e.amountInCents, 0);
+    return { costApprovedInCents, costPaidInCents, totalRequestedInCents };
+  };
+
   const createExpense = (data: {
     title: string;
     description: string;
     category: string;
     amountInCents: number;
     accountId?: string;
+    activityId?: string;
     invoiceFileName?: string;
     invoiceBase64?: string;
   }) => {
@@ -8158,6 +8185,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const now = getNowISOString();
     const newExp: ExpenseRequest = {
       id: newId,
+      activityId: data.activityId || undefined,
       title: data.title,
       description: data.description,
       category: data.category,
@@ -8172,24 +8200,44 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     commitState(
-      (prev) => ({
-        ...prev,
-        updatedAt: now,
-        expenses: [newExp, ...prev.expenses],
-      }),
+      (prev) => {
+        const updatedExpenses = [newExp, ...prev.expenses];
+        const updatedActivities = data.activityId
+          ? prev.activities.map((a) => {
+              if (a.id !== data.activityId) return a;
+              const agg = computeActivityExpenseAggregates(a.id, a.expenseRequestId || newId, updatedExpenses);
+              return {
+                ...a,
+                hasCost: true,
+                expenseRequestId: a.expenseRequestId || newId,
+                costEstimatedInCents: Math.max(a.costEstimatedInCents || 0, agg.totalRequestedInCents),
+              };
+            })
+          : prev.activities;
+        return {
+          ...prev,
+          updatedAt: now,
+          expenses: updatedExpenses,
+          activities: updatedActivities,
+        };
+      },
       { saveLocal: true, pushCloud: true }
     );
 
+    const linkedActivityTitle = data.activityId
+      ? curState.activities.find((a) => a.id === data.activityId)?.title
+      : undefined;
+
     addNotification({
       title: `Nova Despesa: ${data.title}`,
-      message: `${currentUser.name} solicitou despesa no valor de ${formatKz(data.amountInCents)} (${data.category}).`,
+      message: `${currentUser.name} solicitou despesa no valor de ${formatKz(data.amountInCents)} (${data.category})${linkedActivityTitle ? ` · Atividade: ${linkedActivityTitle}` : ''}.`,
       category: 'financial',
       targetModule: 'treasury',
       priority: 'normal',
     });
 
     logAction('treasury', 'SOLICITACAO_DESPESA', `Pedido de despesa: ${data.title}`, newId, data.title);
-    return { success: true };
+    return { success: true, expenseId: newId };
   };
 
   const approveExpense = (id: string, reason?: string) => {
@@ -8254,14 +8302,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
             : e
         );
 
-        const updatedActivities = prev.activities.map((a) =>
-          a.expenseRequestId === id || (exp.activityId && a.id === exp.activityId)
-            ? {
-                ...a,
-                costApprovedInCents: exp.amountInCents,
-              }
-            : a
-        );
+        const updatedActivities = prev.activities.map((a) => {
+          if (a.expenseRequestId !== id && !(exp.activityId && a.id === exp.activityId)) {
+            return a;
+          }
+          const agg = computeActivityExpenseAggregates(a.id, a.expenseRequestId, updatedExpenses);
+          return {
+            ...a,
+            costApprovedInCents: agg.costApprovedInCents,
+            costPaidInCents: agg.costPaidInCents,
+          };
+        });
 
         return { ...prev, updatedAt: now, expenses: updatedExpenses, activities: updatedActivities };
       },
@@ -8299,13 +8350,28 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const now = getNowISOString();
     commitState(
-      (prev) => ({
-        ...prev,
-        updatedAt: now,
-        expenses: prev.expenses.map((e) =>
+      (prev) => {
+        const updatedExpenses = prev.expenses.map((e) =>
           e.id === id ? { ...e, status: 'rejeitado' as const, approvalReason: reason || 'Despesa não autorizada.' } : e
-        ),
-      }),
+        );
+        const updatedActivities = prev.activities.map((a) => {
+          if (a.expenseRequestId !== id && !(exp.activityId && a.id === exp.activityId)) {
+            return a;
+          }
+          const agg = computeActivityExpenseAggregates(a.id, a.expenseRequestId, updatedExpenses);
+          return {
+            ...a,
+            costApprovedInCents: agg.costApprovedInCents,
+            costPaidInCents: agg.costPaidInCents,
+          };
+        });
+        return {
+          ...prev,
+          updatedAt: now,
+          expenses: updatedExpenses,
+          activities: updatedActivities,
+        };
+      },
       { saveLocal: true, pushCloud: true }
     );
     logAction('treasury', 'REJEICAO_DESPESA', `Despesa rejeitada: ${reason}`, id, exp.title);
@@ -8386,14 +8452,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
             : a
         );
 
-        const updatedActivities = prev.activities.map((a) =>
-          a.expenseRequestId === id || (exp.activityId && a.id === exp.activityId)
-            ? {
-                ...a,
-                costPaidInCents: exp.amountInCents,
-              }
-            : a
-        );
+        const updatedActivities = prev.activities.map((a) => {
+          if (a.expenseRequestId !== id && !(exp.activityId && a.id === exp.activityId)) {
+            return a;
+          }
+          const agg = computeActivityExpenseAggregates(a.id, a.expenseRequestId, updatedExpenses);
+          return {
+            ...a,
+            costApprovedInCents: agg.costApprovedInCents,
+            costPaidInCents: agg.costPaidInCents,
+          };
+        });
 
         return {
           ...prev,
@@ -12298,12 +12367,16 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (baseFeeAmountInCents > 0) {
         const receiptNumber = generateNextDocumentNumber('REC', currentYear, accumulatedRecNumbers);
         accumulatedRecNumbers = [...accumulatedRecNumbers, receiptNumber];
+        const resolvedBaseFeeId = settlement?.baseFeeDefinitionId || proof.feeDefinitionId;
+        const matchedActivityForProof = liveState.activities.find(
+          (a) => a.feeDefinitionId && a.feeDefinitionId === resolvedBaseFeeId
+        );
         baseReceipt = {
           id: receiptNumber,
           receiptNumber,
           memberId: resolvedMemberId,
           memberName: resolvedMemberName,
-          feeDefinitionId: settlement?.baseFeeDefinitionId || proof.feeDefinitionId,
+          feeDefinitionId: resolvedBaseFeeId,
           feeTitle: settlement?.baseFeeTitle || proof.feeTitle,
           periodLabel: isCashProof ? `Numerário · ${proof.referenceCode}` : `Ref: ${proof.referenceCode}`,
           amountPaidInCents: baseFeeAmountInCents,
@@ -12314,6 +12387,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           treasurerRole: currentUser.role,
           paidAt: now,
           status: 'confirmado',
+          activityId: matchedActivityForProof?.id,
           notes: isCashProof
             ? `Recebimento em numerário confirmado presencialmente por ${currentUser.name} (Conta: ${proofSplit.primaryAccountName || proof.accountName || 'Geral'})`
             : `Comprovativo validado por ${currentUser.name} (Conta: ${proofSplit.primaryAccountName || proof.accountName || 'Geral'})`,

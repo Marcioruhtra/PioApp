@@ -796,20 +796,22 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                   <Printer className="w-3.5 h-3.5" />
                   <span>Imprimir Comprovativo</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    downloadEnrollmentCompletionCertificatePdf({
-                      certificate: portalActionCertificate,
-                      settings: state.settings,
-                      member,
-                    })
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Baixar Comprovativo ({portalActionCertificate.certificateNumber})</span>
-                </button>
+                {portalActionCertificate.type !== 'inscricao' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadEnrollmentCompletionCertificatePdf({
+                        certificate: portalActionCertificate,
+                        settings: state.settings,
+                        member,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Baixar Comprovativo ({portalActionCertificate.certificateNumber})</span>
+                  </button>
+                )}
               </>
             )}
             <button
