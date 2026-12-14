@@ -1515,7 +1515,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
             <span>{actionFeedback.message}</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {actionFeedback.certificate && (
+            {actionFeedback.certificate && actionFeedback.certificate.type !== 'inscricao' && (
               <button
                 type="button"
                 onClick={() =>
@@ -4636,20 +4636,22 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                                   <Eye className="w-3.5 h-3.5" />
                                   <span>Ver / Imprimir</span>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    downloadEnrollmentCompletionCertificatePdf({
-                                      certificate: cert,
-                                      settings: state.settings,
-                                      member: matchedMember,
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] cursor-pointer"
-                                >
-                                  <Download className="w-3.5 h-3.5" />
-                                  <span>Baixar PDF</span>
-                                </button>
+                                {cert.type !== 'inscricao' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      downloadEnrollmentCompletionCertificatePdf({
+                                        certificate: cert,
+                                        settings: state.settings,
+                                        member: matchedMember,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] cursor-pointer"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>Baixar PDF</span>
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>

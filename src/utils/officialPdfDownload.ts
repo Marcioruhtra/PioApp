@@ -357,15 +357,44 @@ export function downloadEnrollmentCompletionCertificatePdf(params: {
     },
   });
 
-  const finalY = ((doc as any).lastAutoTable?.finalY || tableStartY + 80) + 10;
+  const resumoStartY = ((doc as any).lastAutoTable?.finalY || tableStartY + 80) + 6;
+  autoTable(doc, {
+    startY: resumoStartY,
+    margin: { left: 14, right: 14 },
+    head: [['RESUMO', isInscricao ? 'REGISTO DE ADMISSÃO' : 'CONTROLO DE RECONFIRMAÇÃO']],
+    body: [
+      [toPdfText('Nome do Membro / Titular'), toPdfText(certificate.memberName)],
+      [toPdfText('ID de Matrícula (Membro)'), toPdfText(certificate.memberManualNumber)],
+      [toPdfText('N.º do Comprovativo / Documento'), toPdfText(certificate.certificateNumber)],
+      [toPdfText('Data de Registo'), toPdfText(formatDateAO(certificate.issuedAt))],
+      [toPdfText('Estado de Conclusão'), toPdfText(isInscricao ? 'Inscrição Concluída com Sucesso' : 'Reconfirmação Concluída com Sucesso')],
+    ],
+    theme: 'grid',
+    headStyles: {
+      fillColor: [30, 41, 59],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8.5,
+    },
+    columnStyles: {
+      0: { cellWidth: 62, fontStyle: 'bold', fillColor: [248, 250, 252] },
+    },
+    styles: {
+      font: 'helvetica',
+      fontSize: 8.2,
+      cellPadding: 2.5,
+      textColor: [15, 23, 42],
+    },
+  });
 
-  // Caixa oficial de confirmação de sucesso (sem espaços de assinatura)
+  const finalY = ((doc as any).lastAutoTable?.finalY || resumoStartY + 40) + 8;
+
   const successTitle = isInscricao
-    ? 'INSCRIÇÃO CONCLUÍDA COM SUCESSO'
-    : 'RECONFIRMAÇÃO CONCLUÍDA COM SUCESSO';
+    ? 'ESTADO DA INSCRIÇÃO: CONCLUÍDA E APROVADA'
+    : 'ESTADO DA RECONFIRMAÇÃO: ATIVO E VALIDADO';
   const successMessage = isInscricao
-    ? `Parabéns! A inscrição de ${certificate.memberName} foi concluída e validada com sucesso no sistema oficial do ${clubName}. Este documento digital comprova a admissão ativa sem necessidade de assinatura física.`
-    : `A reconfirmação de ${certificate.memberName} foi concluída e validada com sucesso no sistema oficial do ${clubName}. Este documento digital comprova a continuidade do vínculo ativo sem necessidade de assinatura física.`;
+    ? `Estado da Inscrição: Concluída e Aprovada no sistema oficial do ${clubName}. A admissão de ${certificate.memberName} encontra-se oficialmente ativa, comprovando o registo sem necessidade de assinatura física.`
+    : `Estado da Reconfirmação: Concluída e Validada. O vínculo de ${certificate.memberName} encontra-se ativo no sistema oficial do ${clubName}, comprovando a permanência anual sem necessidade de assinatura física.`;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);

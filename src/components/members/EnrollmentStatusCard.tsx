@@ -1353,24 +1353,24 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                             : `Ver / Imprimir Reconfirmação (${cert.certificateNumber})`}
                         </span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadEnrollmentCompletionCertificatePdf({
-                            certificate: cert,
-                            settings: state.settings,
-                            member: registeredMember,
-                          })
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>
-                          {cert.type === 'inscricao'
-                            ? `Baixar Comprovativo de Inscrição (${cert.certificateNumber})`
-                            : `Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
-                        </span>
-                      </button>
+                      {cert.type !== 'inscricao' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadEnrollmentCompletionCertificatePdf({
+                              certificate: cert,
+                              settings: state.settings,
+                              member: registeredMember,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>
+                            {`Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
+                          </span>
+                        </button>
+                      )}
                     </React.Fragment>
                   ))}
                 </div>
@@ -2530,24 +2530,24 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                             : `Ver / Imprimir Reconfirmação (${cert.certificateNumber})`}
                         </span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadEnrollmentCompletionCertificatePdf({
-                            certificate: cert,
-                            settings: state.settings,
-                            member: registeredMember,
-                          })
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>
-                          {cert.type === 'inscricao'
-                            ? `Baixar Comprovativo de Inscrição (${cert.certificateNumber})`
-                            : `Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
-                        </span>
-                      </button>
+                      {cert.type !== 'inscricao' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadEnrollmentCompletionCertificatePdf({
+                              certificate: cert,
+                              settings: state.settings,
+                              member: registeredMember,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>
+                            {`Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
+                          </span>
+                        </button>
+                      )}
                     </React.Fragment>
                   ))}
                 </div>

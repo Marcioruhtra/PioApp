@@ -114,14 +114,16 @@ export const EnrollmentCertificatePrintModal: React.FC<EnrollmentCertificatePrin
             <span className="text-xs text-slate-400">· {certificate.title}</span>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleDownloadPdf}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-600 text-white rounded shadow-xs transition-colors cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Baixar PDF</span>
-            </button>
+            {!isInscricao && (
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-600 text-white rounded shadow-xs transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Baixar PDF</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handlePrint}
@@ -305,13 +307,13 @@ export const EnrollmentCertificatePrintModal: React.FC<EnrollmentCertificatePrin
               <div className="inline-flex items-center justify-center gap-1.5 font-black text-xs text-emerald-900 uppercase tracking-wide">
                 <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span>
-                  {isInscricao ? 'Inscrição Concluída com Sucesso' : 'Reconfirmação Concluída com Sucesso'}
+                  {isInscricao ? 'ESTADO DA INSCRIÇÃO: CONCLUÍDA E APROVADA' : 'ESTADO DA RECONFIRMAÇÃO: ATIVO E VALIDADO'}
                 </span>
               </div>
               <p className="text-[11px] text-emerald-800 leading-relaxed max-w-xl mx-auto">
                 {isInscricao
-                  ? `Parabéns! A inscrição de ${certificate.memberName} foi concluída e validada com sucesso no sistema oficial do ${clubName}. Este documento digital comprova a admissão ativa sem necessidade de assinatura física.`
-                  : `A reconfirmação de ${certificate.memberName} foi concluída e validada com sucesso no sistema oficial do ${clubName}. Este documento digital comprova a continuidade do vínculo ativo sem necessidade de assinatura física.`}
+                  ? `Estado da Inscrição: Concluída e Aprovada no sistema oficial do ${clubName}. A admissão de ${certificate.memberName} encontra-se oficialmente ativa, comprovando o registo sem necessidade de assinatura física.`
+                  : `Estado da Reconfirmação: Concluída e Validada. O vínculo de ${certificate.memberName} encontra-se ativo no sistema oficial do ${clubName}, comprovando a permanência anual sem necessidade de assinatura física.`}
               </p>
             </div>
           </div>
@@ -332,14 +334,16 @@ export const EnrollmentCertificatePrintModal: React.FC<EnrollmentCertificatePrin
           >
             Fechar
           </button>
-          <button
-            type="button"
-            onClick={handleDownloadPdf}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-700 hover:bg-emerald-600 text-white rounded-lg shadow-xs transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Baixar Comprovativo (PDF)</span>
-          </button>
+          {!isInscricao && (
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-700 hover:bg-emerald-600 text-white rounded-lg shadow-xs transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Baixar Comprovativo (PDF)</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handlePrint}

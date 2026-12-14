@@ -1008,20 +1008,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                           <Printer className="w-3.5 h-3.5" />
                           <span>Imprimir Comprovativo</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadEnrollmentCompletionCertificatePdf({
-                              certificate: matchedCert,
-                              settings: state.settings,
-                              member: reconfirmedMember,
-                            })
-                          }
-                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Baixar Comprovativo ({matchedCert.certificateNumber})</span>
-                        </button>
+                        {matchedCert.type !== 'inscricao' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadEnrollmentCompletionCertificatePdf({
+                                certificate: matchedCert,
+                                settings: state.settings,
+                                member: reconfirmedMember,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Baixar Comprovativo ({matchedCert.certificateNumber})</span>
+                          </button>
+                        )}
                       </>
                     );
                   })()}
