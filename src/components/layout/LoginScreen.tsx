@@ -99,6 +99,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     useState<EnrollmentCompletionCertificate | null>(null);
 
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
+  const deepLinkTabIntentRef = React.useRef<'form' | 'reconfirmation' | 'status' | 'auto' | null>(null);
+  const manualTabOverrideRef = React.useRef(false);
 
   React.useEffect(() => {
     const timer = setInterval(() => setNowTick(new Date()), 10000);
@@ -111,6 +113,90 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   );
 
   React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const rawParam = (
+      params.get('inscri') ||
+      params.get('inscricao') ||
+      params.get('acao') ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    const rawHash = window.location.hash.replace(/^#/, '').trim().toLowerCase();
+    const token = rawParam || rawHash;
+    if (!token) return;
+
+    let intent: 'form' | 'reconfirmation' | 'status' | 'auto' | null = null;
+    if (token === 'nova' || token === 'inscricao' || token === 'form') {
+      intent = 'form';
+    } else if (token === 'reconfirmacao' || token === 'reconf') {
+      intent = 'reconfirmation';
+    } else if (token === 'estado' || token === 'status' || token === 'consulta') {
+      intent = 'status';
+    } else if (token === 'portal') {
+      intent = 'auto';
+    }
+
+    if (!intent) return;
+    deepLinkTabIntentRef.current = intent;
+    manualTabOverrideRef.current = false;
+    void refreshFromCloud();
+    setIsEnrollmentModalOpen(true);
+    if (intent === 'form') {
+      setEnrollmentModalTab(
+        enrollmentAvailability.isEnrollmentsOpen
+          ? 'form'
+          : enrollmentAvailability.isReconfirmationOpen
+          ? 'reconfirmation'
+          : 'status'
+      );
+    } else if (intent === 'reconfirmation') {
+      setEnrollmentModalTab(
+        enrollmentAvailability.isReconfirmationOpen ? 'reconfirmation' : 'status'
+      );
+    } else if (intent === 'status') {
+      setEnrollmentModalTab('status');
+    } else {
+      setEnrollmentModalTab(
+        enrollmentAvailability.isEnrollmentsOpen
+          ? 'form'
+          : enrollmentAvailability.isReconfirmationOpen
+          ? 'reconfirmation'
+          : 'status'
+      );
+    }
+    // Executa apenas na montagem inicial para respeitar interação manual posterior
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  React.useEffect(() => {
+    if (
+      isEnrollmentModalOpen &&
+      deepLinkTabIntentRef.current &&
+      !manualTabOverrideRef.current
+    ) {
+      const intent = deepLinkTabIntentRef.current;
+      if (intent === 'form' && enrollmentAvailability.isEnrollmentsOpen) {
+        setEnrollmentModalTab('form');
+        return;
+      }
+      if (intent === 'reconfirmation' && enrollmentAvailability.isReconfirmationOpen) {
+        setEnrollmentModalTab('reconfirmation');
+        return;
+      }
+      if (intent === 'auto') {
+        setEnrollmentModalTab(
+          enrollmentAvailability.isEnrollmentsOpen
+            ? 'form'
+            : enrollmentAvailability.isReconfirmationOpen
+            ? 'reconfirmation'
+            : 'status'
+        );
+        return;
+      }
+    }
+
     if (!enrollmentAvailability.isEnrollmentsOpen && enrollmentModalTab === 'form' && !submittedRequest) {
       setEnrollmentModalTab(enrollmentAvailability.isReconfirmationOpen ? 'reconfirmation' : 'status');
     }
@@ -118,6 +204,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setEnrollmentModalTab('status');
     }
   }, [
+    isEnrollmentModalOpen,
     enrollmentAvailability.isEnrollmentsOpen,
     enrollmentAvailability.isReconfirmationOpen,
     enrollmentModalTab,
@@ -649,7 +736,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             {enrollmentAvailability.isEnrollmentsOpen && (
               <button
                 type="button"
-                onClick={() => setEnrollmentModalTab('form')}
+                onClick={() => {
+                  manualTabOverrideRef.current = true;
+                  setEnrollmentModalTab('form');
+                }}
                 className={`pb-2.5 px-1 text-xs font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
                   enrollmentModalTab === 'form'
                     ? 'border-blue-900 text-blue-900 dark:border-blue-400 dark:text-blue-400'
@@ -663,7 +753,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             {enrollmentAvailability.isReconfirmationOpen && (
               <button
                 type="button"
-                onClick={() => setEnrollmentModalTab('reconfirmation')}
+                onClick={() => {
+                  manualTabOverrideRef.current = true;
+                  setEnrollmentModalTab('reconfirmation');
+                }}
                 className={`pb-2.5 px-1 text-xs font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
                   enrollmentModalTab === 'reconfirmation'
                     ? 'border-blue-900 text-blue-900 dark:border-blue-400 dark:text-blue-400'
@@ -676,7 +769,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             )}
             <button
               type="button"
-              onClick={() => setEnrollmentModalTab('status')}
+              onClick={() => {
+                manualTabOverrideRef.current = true;
+                setEnrollmentModalTab('status');
+              }}
               className={`pb-2.5 px-1 text-xs font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
                 enrollmentModalTab === 'status'
                   ? 'border-blue-900 text-blue-900 dark:border-blue-400 dark:text-blue-400'

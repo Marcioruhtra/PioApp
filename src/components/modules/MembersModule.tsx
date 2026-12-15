@@ -44,6 +44,7 @@ import {
   Banknote,
   RotateCcw,
   Copy,
+  QrCode,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import {
@@ -56,7 +57,6 @@ import {
   MemberEnrollmentRequest,
   EnrollmentDocumentRequestMode,
   EnrollmentRequestedDocItem,
-  EnrollmentEditScope,
   MemberReconfirmationReviewRequest,
   MemberPortalRequest,
   ViceSecretaryAuthorizationRequest,
@@ -87,6 +87,8 @@ import { MemberRegistrationForm } from '../members/MemberRegistrationForm';
 import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
 import { BatchMemberPrintModal } from '../members/BatchMemberPrintModal';
 import { EnrollmentCertificatePrintModal } from '../members/EnrollmentCertificatePrintModal';
+import { EnrollmentSharePosterModal } from '../members/EnrollmentSharePosterModal';
+import { EnrollmentSideBySideModal } from '../members/EnrollmentSideBySideModal';
 import {
   EnrollmentReconfirmationExportType,
   MemberRegistrationFormData,
@@ -102,13 +104,11 @@ import {
   getLocalTodayDateString,
   getLocalCurrentTimeString,
   ENROLLMENT_DOC_ITEM_LABELS,
-  ENROLLMENT_DOC_REQUEST_MODE_LABELS,
   ALL_ENROLLMENT_EDIT_SCOPES,
   ENROLLMENT_EDIT_SCOPE_LABELS,
   formatRequestedDocumentsSummary,
   detectEnrollmentDuplicatesAndReentry,
   EnrollmentDuplicateInspectionResult,
-  isAutoArchivedForNonReconfirmation,
   resolveMemberCommitmentType,
 } from '../../services/enrollmentService';
 import {
@@ -192,11 +192,6 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     batchRequestEnrollmentDocuments,
     batchRejectEnrollments,
     updateMemberDocumentationStatus,
-    updateEnrollmentReviewMessage,
-    requestEnrollmentDocuments,
-    confirmEnrollmentDocumentsDelivered,
-    cancelEnrollmentDocumentRequest,
-    toggleEnrollmentCandidateEdit,
     approveMemberReconfirmationRequest,
     rejectMemberReconfirmationRequest,
     reopenEnrollments,
@@ -370,14 +365,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     missingDocumentsNote: '',
   });
   const [viewingEnrollment, setViewingEnrollment] = useState<MemberEnrollmentRequest | null>(null);
-  const [reviewMessageText, setReviewMessageText] = useState('');
-  const [isDocRequestPanelOpen, setIsDocRequestPanelOpen] = useState(false);
-  const [docRequestItems, setDocRequestItems] = useState<EnrollmentRequestedDocItem[]>(['bi', 'foto']);
-  const [docRequestMode, setDocRequestMode] = useState<EnrollmentDocumentRequestMode>('ambos');
-  const [docRequestNote, setDocRequestNote] = useState('');
-  const [isCandidateEditPanelOpen, setIsCandidateEditPanelOpen] = useState(false);
-  const [candidateEditScopes, setCandidateEditScopes] = useState<EnrollmentEditScope[]>(ALL_ENROLLMENT_EDIT_SCOPES);
-  const [candidateEditNote, setCandidateEditNote] = useState('');
+  const [isSharePosterModalOpen, setIsSharePosterModalOpen] = useState(false);
   const [inspectingReconfReview, setInspectingReconfReview] = useState<MemberReconfirmationReviewRequest | null>(null);
   const [rejectingReconfReview, setRejectingReconfReview] = useState<MemberReconfirmationReviewRequest | null>(null);
   const [rejectReconfReviewReason, setRejectReconfReviewReason] = useState('');
@@ -1152,37 +1140,16 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     return result;
   };
 
-  const initEnrollmentReviewControls = (target: MemberEnrollmentRequest) => {
-    setReviewMessageText(target.reviewMessage || '');
-    setIsDocRequestPanelOpen(Boolean(target.documentRequestStatus));
-    setDocRequestItems(
-      target.requestedDocuments && target.requestedDocuments.length > 0
-        ? target.requestedDocuments
-        : ['bi', 'foto']
-    );
-    setDocRequestMode(target.documentRequestMode || 'ambos');
-    setDocRequestNote(target.documentRequestNote || '');
-    setIsCandidateEditPanelOpen(Boolean(target.allowCandidateEdit));
-    setCandidateEditScopes(
-      target.candidateEditAllowedScopes && target.candidateEditAllowedScopes.length > 0
-        ? target.candidateEditAllowedScopes
-        : ALL_ENROLLMENT_EDIT_SCOPES
-    );
-    setCandidateEditNote(target.candidateEditNote || '');
-  };
-
   const handleInspectEnrollment = (req: MemberEnrollmentRequest) => {
     if (req.status === 'pendente' && canApproveEnrollments) {
       const res = markEnrollmentUnderReview(req.id);
       if (res.success && res.request) {
         setViewingEnrollment(res.request);
-        initEnrollmentReviewControls(res.request);
         showFeedback('success', `Inscrição ${req.protocolNumber} colocada na fase "Em análise".`);
         return;
       }
     }
     setViewingEnrollment(req);
-    initEnrollmentReviewControls(req);
   };
 
   const handleOpenDocumentationModal = (m: Member) => {
@@ -2532,6 +2499,14 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsSharePosterModalOpen(true)}
+                className="px-3.5 py-2 text-xs font-bold text-indigo-950 dark:text-indigo-100 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 dark:hover:bg-indigo-900 border border-indigo-300 dark:border-indigo-700 rounded-lg shadow-xs flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Partilhar Link / QR Code</span>
+              </button>
               {canManageAnyEnrollmentOrReconf ? (
                 <>
                   <button
@@ -4682,1088 +4657,37 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
         />
       </Modal>
 
-      {/* MODAL: Visualizar Ficha Completa da Solicitação de Inscrição */}
-      {liveViewingEnrollment && (
-        <Modal
-          isOpen={Boolean(liveViewingEnrollment)}
-          onClose={() => setViewingEnrollment(null)}
-          title={`Solicitação de Inscrição: ${liveViewingEnrollment.protocolNumber}`}
-          description={`Submetida em ${formatDateTimeAO(liveViewingEnrollment.submittedAt)}`}
-          maxWidth="2xl"
-        >
-          <div className="space-y-4 text-xs">
-            {(() => {
-              const dupInfo = enrollmentDuplicateMap.get(liveViewingEnrollment.id);
-              const linkedProof = enrollmentProofMap.get(liveViewingEnrollment.id);
-              const feeReported = liveViewingEnrollment.enrollmentFeeReported;
-              return (
-                <>
-                  {liveViewingEnrollment.allowCandidateEdit ? (
-                    <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 space-y-1">
-                      <div className="font-bold flex items-center gap-1.5">
-                        <Clock className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
-                        <span>Esperando atualização de dados solicitados</span>
-                      </div>
-                      <p className="text-[11px] leading-relaxed">
-                        Foi autorizada ao candidato a alteração das secções:{' '}
-                        <strong>
-                          {(liveViewingEnrollment.candidateEditAllowedScopes &&
-                          liveViewingEnrollment.candidateEditAllowedScopes.length > 0
-                            ? liveViewingEnrollment.candidateEditAllowedScopes
-                            : ALL_ENROLLMENT_EDIT_SCOPES
-                          )
-                            .map((s) => ENROLLMENT_EDIT_SCOPE_LABELS[s] || s)
-                            .join(' · ')}
-                        </strong>
-                        . O candidato ainda não submeteu as alterações solicitadas.
-                      </p>
-                    </div>
-                  ) : liveViewingEnrollment.candidateEditedAt ? (
-                    <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-800 text-emerald-950 dark:text-emerald-200 space-y-1">
-                      <div className="font-bold flex items-center gap-1.5">
-                        <CheckCircle className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                        <span>Dados Atualizados</span>
-                      </div>
-                      <p className="text-[11px] leading-relaxed">
-                        O candidato já atualizou os dados solicitados em{' '}
-                        <strong>{formatDateTimeAO(liveViewingEnrollment.candidateEditedAt)}</strong>. Reveja as informações da ficha abaixo antes da decisão final.
-                      </p>
-                    </div>
-                  ) : null}
-
-                  {(liveViewingEnrollment.resubmittedFromProtocol ||
-                    liveViewingEnrollment.resubmittedAfterClose ||
-                    liveViewingEnrollment.reopenedAt) && (
-                    <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-950 space-y-1">
-                      <div className="font-bold flex items-center gap-1.5">
-                        <RotateCcw className="w-3.5 h-3.5 text-sky-700" />
-                        <span>Histórico de Reabertura / Regularização</span>
-                      </div>
-                      {liveViewingEnrollment.resubmittedFromProtocol && (
-                        <p className="text-[11px]">
-                          Submissão corrigida a partir do protocolo recusado{' '}
-                          <strong className="font-mono">{liveViewingEnrollment.resubmittedFromProtocol}</strong>.
-                        </p>
-                      )}
-                      {liveViewingEnrollment.resubmittedAfterClose && (
-                        <p className="text-[11px] font-semibold text-amber-800">
-                          Regularização submetida após o encerramento oficial do período de inscrições.
-                        </p>
-                      )}
-                      {liveViewingEnrollment.reopenedAt && (
-                        <p className="text-[11px]">
-                          Reaberta pela Secretaria ({liveViewingEnrollment.reopenedByName}) em{' '}
-                          <strong>{formatDateTimeAO(liveViewingEnrollment.reopenedAt)}</strong>
-                          {liveViewingEnrollment.reopenReason ? ` — Motivo: "${liveViewingEnrollment.reopenReason}"` : ''}.
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {dupInfo?.hasAnyMatch && (
-                    <div
-                      className={`p-3.5 rounded-xl border space-y-2.5 ${
-                        dupInfo.hasReentryCandidate
-                          ? 'bg-indigo-50 border-indigo-300 text-indigo-950'
-                          : 'bg-rose-50 border-rose-300 text-rose-950'
-                      }`}
-                    >
-                      <div className="font-bold flex items-center gap-1.5">
-                        {dupInfo.hasReentryCandidate ? (
-                          <RotateCcw className="w-4 h-4 text-indigo-700 shrink-0" />
-                        ) : (
-                          <Copy className="w-4 h-4 text-rose-700 shrink-0" />
-                        )}
-                        <span>
-                          {dupInfo.hasReentryCandidate
-                            ? 'Deteção de Reingresso / Membro Antigo no Clube'
-                            : 'Alerta de Possível Duplicado Cadastral'}
-                        </span>
-                      </div>
-
-                      {dupInfo.memberMatches.length > 0 && (
-                        <div className="space-y-2">
-                          {dupInfo.memberMatches.map((match) => (
-                            <div
-                              key={match.member.id}
-                              className="p-2.5 bg-white/90 rounded-lg border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                            >
-                              <div className="space-y-0.5">
-                                <div className="font-bold text-slate-900">
-                                  {match.member.fullName}{' '}
-                                  <span className="font-mono text-blue-900">({match.member.manualNumber})</span>
-                                </div>
-                                <div className="text-[11px] text-slate-600">
-                                  Estado atual:{' '}
-                                  <strong className="uppercase">
-                                    {match.member.status}
-                                    {isAutoArchivedForNonReconfirmation(match.member) ? ' (Não reconfirmou)' : ''}
-                                  </strong>
-                                  {' · '}
-                                  Coincidência: {match.matchReasons.join(', ')}
-                                </div>
-                              </div>
-                              {match.isReentryCandidate &&
-                                (liveViewingEnrollment.status === 'pendente' ||
-                                  liveViewingEnrollment.status === 'em_analise') &&
-                                canApproveEnrollments && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const res = reactivateMemberFromEnrollment(
-                                        liveViewingEnrollment.id,
-                                        match.member.id,
-                                        {
-                                          reason: `Reabilitação de ficha existente (${match.member.manualNumber}) a partir da inscrição ${liveViewingEnrollment.protocolNumber}`,
-                                        }
-                                      );
-                                      if (res.success && res.member) {
-                                        setViewingEnrollment(null);
-                                        showFeedback(
-                                          'success',
-                                          `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada e vinculada ao comprovativo.`,
-                                          res.certificate
-                                        );
-                                      } else if (res.success && res.pendingTreasury) {
-                                        setViewingEnrollment(null);
-                                        showFeedback(
-                                          'success',
-                                          'Reingresso aprovado pela Secretaria! A inscrição aguarda agora a validação do comprovativo de pagamento pela Tesouraria.'
-                                        );
-                                      } else if (res.success && res.pendingDirector) {
-                                        setViewingEnrollment(null);
-                                        showFeedback(
-                                          'error',
-                                          'Reingresso aprovado pela Secretaria, mas o comprovativo foi recusado pela Tesouraria. Encaminhado para decisão definitiva do Diretor.'
-                                        );
-                                      } else {
-                                        showFeedback('error', res.error || 'Não foi possível reabilitar a ficha.');
-                                      }
-                                    }}
-                                    className="px-3 py-1.5 text-[11px] font-bold bg-indigo-800 hover:bg-indigo-900 text-white rounded-lg shadow-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                                  >
-                                    <RotateCcw className="w-3.5 h-3.5" />
-                                    <span>Reabilitar Ficha Existente (Reingresso)</span>
-                                  </button>
-                                )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {dupInfo.requestMatches.length > 0 && (
-                        <div className="text-[11px] space-y-1 pt-1 border-t border-black/10">
-                          <div className="font-semibold">Outras solicitações de inscrição coincidentes:</div>
-                          {dupInfo.requestMatches.map((reqMatch) => (
-                            <div key={reqMatch.request.id} className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono font-bold">{reqMatch.request.protocolNumber}</span>
-                              <span>{reqMatch.request.fullName}</span>
-                              <span className="px-1.5 py-0.5 rounded bg-white/80 border border-slate-300 text-[10px] font-bold uppercase">
-                                {reqMatch.request.status}
-                              </span>
-                              <span className="opacity-80">({reqMatch.matchReasons.join(', ')})</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {(feeReported || linkedProof || liveViewingEnrollment.enrollmentFeePaymentMode === 'pagar_depois' || liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial') && (
-                    <div
-                      className={`p-3.5 rounded-xl border space-y-2 ${
-                        linkedProof?.status === 'confirmado'
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                          : linkedProof?.status === 'rejeitado'
-                          ? 'bg-rose-50 border-rose-300 text-rose-950'
-                          : linkedProof?.status === 'submetido' || Boolean(feeReported) || liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial'
-                          ? 'bg-amber-50 border-amber-300 text-amber-950'
-                          : 'bg-slate-50 border-slate-200 text-slate-800'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="font-bold flex items-center gap-1.5">
-                          <Banknote className="w-4 h-4 shrink-0" />
-                          <span>
-                            Taxa de Inscrição:{' '}
-                            {feeReported?.feeTitle || linkedProof?.feeTitle || state.settings.enrollmentConfig?.enrollmentFeeTitle || 'Taxa de Inscrição'} —{' '}
-                            {formatKz(linkedProof?.amountInCents ?? feeReported?.amountInCents ?? state.settings.enrollmentConfig?.enrollmentFeeAmountInCents ?? 0)}
-                          </span>
-                        </div>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-white/80 border border-current/20">
-                          {linkedProof?.status === 'confirmado'
-                            ? linkedProof.paymentMethod === 'numerario' || liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial'
-                              ? 'Numerário Recebido pela Tesouraria'
-                              : 'Confirmada pela Tesouraria'
-                            : linkedProof?.status === 'rejeitado'
-                            ? linkedProof.paymentMethod === 'numerario' || liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial'
-                              ? 'Entrega em Numerário Recusada'
-                              : 'Comprovativo Rejeitado'
-                            : liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial' || linkedProof?.paymentMethod === 'numerario'
-                            ? 'Numerário · Aguarda Confirmação Presencial'
-                            : liveViewingEnrollment.enrollmentFeePaymentMode === 'pagar_depois' && !linkedProof
-                            ? 'Pagar Depois'
-                            : 'Comprovativo Pendente de Conferência'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          {(linkedProof?.status === 'submetido' || (!linkedProof && liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial')) && (
-                            <span>
-                              {liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial' || linkedProof?.paymentMethod === 'numerario'
-                                ? 'Candidato declarou que vai entregar o valor em NUMERÁRIO diretamente ao Tesoureiro. Caso a Secretaria valide a ficha antes da confirmação presencial, a inscrição aguardará a Tesouraria confirmar o recebimento.'
-                                : state.settings.enrollmentConfig?.enrollmentFeeEnabled &&
-                                  state.settings.enrollmentConfig?.enrollmentFeeRequired
-                                ? 'O Tesoureiro pode verificar este comprovativo em "Comprovativos Reportados". Como a taxa é obrigatória, após a aprovação da Secretaria a inscrição aguardará a validação da Tesouraria.'
-                                : 'A Tesouraria ainda não confirmou este comprovativo. Confirme antes ou depois de validar conforme procedimento do clube.'}
-                            </span>
-                          )}
-                          {linkedProof?.status === 'rejeitado' && (
-                            <span>
-                              A Tesouraria recusou {linkedProof.paymentMethod === 'numerario' ? 'a entrega em numerário' : 'o comprovativo'}
-                              {linkedProof.rejectionReason ? `: "${linkedProof.rejectionReason}"` : '.'}
-                            </span>
-                          )}
-                          {linkedProof?.status === 'confirmado' && (() => {
-                            const matchedReceipt = (state.receipts || []).find(
-                              (rc) =>
-                                !rc.isCancelled &&
-                                (rc.memberId === liveViewingEnrollment.protocolNumber ||
-                                  rc.memberId === `INS-${liveViewingEnrollment.protocolNumber}` ||
-                                  (Boolean(linkedProof.referenceCode) &&
-                                    rc.referenceOrProof === linkedProof.referenceCode &&
-                                    rc.memberId === linkedProof.memberId))
-                            );
-                            return matchedReceipt?.receiptNumber ? (
-                              <span>
-                                Recibo gerado na Tesouraria:{' '}
-                                <strong className="font-mono">{matchedReceipt.receiptNumber}</strong>
-                              </span>
-                            ) : (
-                              <span>Pagamento confirmado pela Tesouraria.</span>
-                            );
-                          })()}
-                          {!linkedProof && liveViewingEnrollment.enrollmentFeePaymentMode === 'pagar_depois' && (
-                            <span>Candidato optou por efetuar o pagamento posteriormente na Tesouraria.</span>
-                          )}
-                        </div>
-                        {(linkedProof?.attachmentBase64 || feeReported?.attachmentBase64) && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setViewingDocument({
-                                title: `Comprovativo de Taxa · ${liveViewingEnrollment.fullName}`,
-                                fileName:
-                                  linkedProof?.attachmentFileName ||
-                                  feeReported?.attachmentFileName ||
-                                  `Comprovativo-${liveViewingEnrollment.protocolNumber}`,
-                                base64: linkedProof?.attachmentBase64 || feeReported?.attachmentBase64 || '',
-                                subtitle: `Protocolo ${liveViewingEnrollment.protocolNumber}`,
-                              })
-                            }
-                            className="px-2.5 py-1 text-[11px] font-bold bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 rounded inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Ver Comprovativo</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </>
-              );
-            })()}
-
-            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Nº de Matrícula</span>
-                <span className="font-mono font-bold text-blue-900">{liveViewingEnrollment.manualNumber}</span>
-              </div>
-              <div className="sm:col-span-2">
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Nome Completo</span>
-                <span className="font-bold text-slate-900 text-sm">{liveViewingEnrollment.fullName}</span>
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">B.I. (Angola)</span>
-                <span className="font-mono text-slate-800">{liveViewingEnrollment.identityCardNumber}</span>
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Validade do B.I.</span>
-                {(() => {
-                  const viewBiVal = evaluateIdentityCardValidity(liveViewingEnrollment.identityCardExpiryDate, nowTick);
-                  return (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className={viewBiVal.isExpired ? 'font-bold text-rose-700' : 'text-slate-800'}>
-                        {liveViewingEnrollment.identityCardExpiryDate
-                          ? formatDateAO(liveViewingEnrollment.identityCardExpiryDate)
-                          : 'Não informada'}
-                      </span>
-                      {viewBiVal.isExpired && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
-                          B.I. Expirado
-                        </span>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Data de Nascimento</span>
-                <span className="text-slate-800">{formatDateAO(liveViewingEnrollment.birthDate)}</span>
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Sexo</span>
-                <span className="text-slate-800">{liveViewingEnrollment.gender === 'M' ? 'Masculino' : 'Feminino'}</span>
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Telefone</span>
-                <span className="text-slate-800">{liveViewingEnrollment.phone}</span>
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">E-mail</span>
-                <span className="text-slate-800">{liveViewingEnrollment.email || 'Não informado'}</span>
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Município / Bairro</span>
-                <span className="text-slate-800">{liveViewingEnrollment.address || '-'}</span>
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Categoria</span>
-                <span className="font-bold uppercase text-indigo-800">{liveViewingEnrollment.category}</span>
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Equipa</span>
-                <span className="text-slate-800">{liveViewingEnrollment.unitOrTeam || 'Definida na autorização'}</span>
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Data de Admissão</span>
-                <span className="text-slate-800">
-                  {liveViewingEnrollment.joinedDate ? formatDateAO(liveViewingEnrollment.joinedDate) : 'Definida na validação pela Secretaria'}
-                </span>
-              </div>
-              {liveViewingEnrollment.investitureDate && (
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-slate-500 block">Investidura</span>
-                  <span className="text-slate-800">{formatDateAO(liveViewingEnrollment.investitureDate)}</span>
-                </div>
-              )}
-              {liveViewingEnrollment.professionalCourse && (
-                <div className="sm:col-span-2">
-                  <span className="text-[10px] uppercase font-bold text-slate-500 block">Curso Profissional</span>
-                  <span className="text-slate-800">{liveViewingEnrollment.professionalCourse}</span>
-                </div>
-              )}
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Encarregado de Educação</span>
-                <span className="text-slate-800">{liveViewingEnrollment.guardianName || 'Não informado'}</span>
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Tel. Encarregado</span>
-                <span className="text-slate-800">{liveViewingEnrollment.guardianPhone || 'Não informado'}</span>
-              </div>
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Grupo Sanguíneo</span>
-                <span className="font-bold text-rose-700">{liveViewingEnrollment.bloodType || 'Não informado'}</span>
-              </div>
-              {liveViewingEnrollment.allergiesOrMedicalNotes && (
-                <div className="sm:col-span-3">
-                  <span className="text-[10px] uppercase font-bold text-slate-500 block">Alergias / Cuidados Médicos</span>
-                  <span className="text-slate-800">{liveViewingEnrollment.allergiesOrMedicalNotes}</span>
-                </div>
-              )}
-              <div className="sm:col-span-3 pt-2 border-t border-slate-200 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[10px] uppercase font-bold text-slate-500">
-                    Entrega de Documentos (B.I., Fotografia e Anexos)
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded font-bold text-[10px] border ${
-                      liveViewingEnrollment.documentDeliveryMethod === 'anexar_digital'
-                        ? 'bg-blue-50 text-blue-900 border-blue-200'
-                        : 'bg-amber-50 text-amber-900 border-amber-200'
-                    }`}
-                  >
-                    {liveViewingEnrollment.documentDeliveryMethod === 'anexar_digital'
-                      ? 'Anexados Digitalmente'
-                      : 'Entrega Presencial na Secretaria'}
-                  </span>
-                </div>
-
-                {(liveViewingEnrollment.documentDeliveryMethod === 'anexar_digital' ||
-                  liveViewingEnrollment.biDocumentBase64 ||
-                  liveViewingEnrollment.photoDocumentBase64 ||
-                  liveViewingEnrollment.extraRequestedDocumentBase64) && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {liveViewingEnrollment.biDocumentBase64 && (
-                      <div className="p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2">
-                        <div className="min-w-0">
-                          <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block">
-                            B.I. / Documento Anexado
-                          </span>
-                          <span className="text-xs font-semibold text-slate-900 dark:text-white truncate block">
-                            {liveViewingEnrollment.biDocumentFileName || 'Documento B.I.'}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setViewingDocument({
-                                title: `Documento B.I. · ${liveViewingEnrollment.fullName}`,
-                                fileName:
-                                  liveViewingEnrollment.biDocumentFileName ||
-                                  `BI-${liveViewingEnrollment.protocolNumber}`,
-                                base64: liveViewingEnrollment.biDocumentBase64 || '',
-                                subtitle: `Protocolo ${liveViewingEnrollment.protocolNumber}`,
-                              })
-                            }
-                            className="px-2.5 py-1.5 text-[11px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-white rounded inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Visualizar</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              downloadDocumentFile(
-                                liveViewingEnrollment.biDocumentBase64 || '',
-                                liveViewingEnrollment.biDocumentFileName ||
-                                  `BI-${liveViewingEnrollment.protocolNumber}`
-                              )
-                            }
-                            className="px-2.5 py-1.5 text-[11px] font-bold bg-blue-900 hover:bg-blue-800 text-white rounded inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Baixar</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {liveViewingEnrollment.photoDocumentBase64 && (
-                      <div className="p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          {liveViewingEnrollment.photoDocumentBase64.startsWith('data:image/') && (
-                            <img
-                              src={liveViewingEnrollment.photoDocumentBase64}
-                              alt="Fotografia"
-                              className="w-8 h-8 rounded object-cover border border-slate-200 dark:border-slate-600 shrink-0"
-                            />
-                          )}
-                          <div className="min-w-0">
-                            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block">
-                              Fotografia Anexada
-                            </span>
-                            <span className="text-xs font-semibold text-slate-900 dark:text-white truncate block">
-                              {liveViewingEnrollment.photoDocumentFileName || 'Fotografia'}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setViewingDocument({
-                                title: `Fotografia Anexada · ${liveViewingEnrollment.fullName}`,
-                                fileName:
-                                  liveViewingEnrollment.photoDocumentFileName ||
-                                  `Foto-${liveViewingEnrollment.protocolNumber}`,
-                                base64: liveViewingEnrollment.photoDocumentBase64 || '',
-                                subtitle: `Protocolo ${liveViewingEnrollment.protocolNumber}`,
-                              })
-                            }
-                            className="px-2.5 py-1.5 text-[11px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-white rounded inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Visualizar</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              downloadDocumentFile(
-                                liveViewingEnrollment.photoDocumentBase64 || '',
-                                liveViewingEnrollment.photoDocumentFileName ||
-                                  `Foto-${liveViewingEnrollment.protocolNumber}`
-                              )
-                            }
-                            className="px-2.5 py-1.5 text-[11px] font-bold bg-blue-900 hover:bg-blue-800 text-white rounded inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Baixar</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {liveViewingEnrollment.extraRequestedDocumentBase64 && (
-                      <div className="p-2.5 bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 rounded-lg space-y-2 sm:col-span-2">
-                        <div className="min-w-0">
-                          <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 block">
-                            {liveViewingEnrollment.extraRequestedDocumentTitle || 'Documento Adicional Enviado'}
-                          </span>
-                          <span className="text-xs font-semibold text-slate-900 dark:text-white truncate block">
-                            {liveViewingEnrollment.extraRequestedDocumentFileName || 'Documento Adicional'}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setViewingDocument({
-                                title: `${liveViewingEnrollment.extraRequestedDocumentTitle || 'Documento Adicional'} · ${liveViewingEnrollment.fullName}`,
-                                fileName:
-                                  liveViewingEnrollment.extraRequestedDocumentFileName ||
-                                  `Extra-${liveViewingEnrollment.protocolNumber}`,
-                                base64: liveViewingEnrollment.extraRequestedDocumentBase64 || '',
-                                subtitle: `Protocolo ${liveViewingEnrollment.protocolNumber}`,
-                              })
-                            }
-                            className="px-2.5 py-1.5 text-[11px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-white rounded inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Visualizar</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              downloadDocumentFile(
-                                liveViewingEnrollment.extraRequestedDocumentBase64 || '',
-                                liveViewingEnrollment.extraRequestedDocumentFileName ||
-                                  `Extra-${liveViewingEnrollment.protocolNumber}`
-                              )
-                            }
-                            className="px-2.5 py-1.5 text-[11px] font-bold bg-blue-900 hover:bg-blue-800 text-white rounded inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Baixar</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <EnrollmentStatusCard
-              request={liveViewingEnrollment}
-              compact
-            />
-
-            {(liveViewingEnrollment.status === 'em_analise' || liveViewingEnrollment.status === 'pendente') && canApproveEnrollments && (
-              <div className="space-y-3">
-                <div className="p-3.5 bg-blue-50/70 dark:bg-slate-800/80 border border-blue-200 dark:border-blue-900/60 rounded-xl space-y-2">
-                  <label className="block font-bold text-blue-950 dark:text-blue-200 flex items-center gap-1.5">
-                    <MessageSquare className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
-                    <span>Mensagem da Secretaria para o Candidato (Em Análise)</span>
-                  </label>
-                  <textarea
-                    rows={2}
-                    placeholder="Ex: Estamos a analisar a sua documentação. Por favor confirme o seu contacto."
-                    value={reviewMessageText}
-                    onChange={(e) => setReviewMessageText(e.target.value)}
-                    className="w-full p-2.5 border border-blue-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 text-xs"
-                  />
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setIsDocRequestPanelOpen((prev) => !prev)}
-                        className="px-3 py-1.5 text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Paperclip className="w-3.5 h-3.5" />
-                        <span>
-                          {liveViewingEnrollment.documentRequestStatus
-                            ? isDocRequestPanelOpen
-                              ? 'Ocultar Pedido de Documentos'
-                              : 'Gerir Pedido de Documentos'
-                            : isDocRequestPanelOpen
-                            ? 'Fechar Documentos'
-                            : 'Solicitar Entrega de Documentos'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setIsCandidateEditPanelOpen((prev) => !prev)}
-                        className={`px-3 py-1.5 text-xs font-bold border rounded inline-flex items-center gap-1.5 cursor-pointer ${
-                          liveViewingEnrollment.allowCandidateEdit
-                            ? 'bg-indigo-900 text-white border-indigo-900 hover:bg-indigo-800'
-                            : 'bg-indigo-100 text-indigo-950 border-indigo-300 hover:bg-indigo-200'
-                        }`}
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>
-                          {liveViewingEnrollment.allowCandidateEdit
-                            ? isCandidateEditPanelOpen
-                              ? 'Ocultar Permissão de Edição'
-                              : 'Edição Autorizada Ativa'
-                            : isCandidateEditPanelOpen
-                            ? 'Fechar Permissão de Edição'
-                            : 'Permitir Alteração pelo Candidato'}
-                        </span>
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const res = updateEnrollmentReviewMessage(liveViewingEnrollment.id, reviewMessageText);
-                        if (res.success && res.request) {
-                          setViewingEnrollment(res.request);
-                          showFeedback('success', 'Mensagem de análise atualizada com sucesso para o candidato.');
-                        } else {
-                          showFeedback('error', res.error || 'Erro ao atualizar mensagem.');
-                        }
-                      }}
-                      className="px-3 py-1.5 text-xs font-bold text-white bg-blue-900 hover:bg-blue-800 rounded shadow-xs cursor-pointer"
-                    >
-                      Guardar Mensagem para o Candidato
-                    </button>
-                  </div>
-                </div>
-
-                {!liveViewingEnrollment.allowCandidateEdit && liveViewingEnrollment.candidateEditedAt && (
-                  <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[11px] text-emerald-950 dark:text-emerald-200 flex items-center gap-2">
-                    <CheckCircle className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                    <span>
-                      <strong>Dados Atualizados:</strong> O candidato submeteu as alterações autorizadas em{' '}
-                      <strong>{formatDateTimeAO(liveViewingEnrollment.candidateEditedAt)}</strong>. Reveja os dados acima antes da decisão final.
-                    </span>
-                  </div>
-                )}
-
-                {(isCandidateEditPanelOpen || Boolean(liveViewingEnrollment.allowCandidateEdit)) && (
-                  <div className="p-3.5 bg-indigo-50/75 dark:bg-indigo-950/25 border border-indigo-300 dark:border-indigo-800 rounded-xl space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
-                        <Edit3 className="w-3.5 h-3.5 text-indigo-700 dark:text-indigo-400" />
-                        <span>Autorizar Alteração de Dados pelo Candidato</span>
-                      </div>
-                      {liveViewingEnrollment.allowCandidateEdit && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                          Esperando atualização de dados solicitados
-                        </span>
-                      )}
-                    </div>
-
-                    <p className="text-[11px] text-indigo-950/90 dark:text-indigo-200">
-                      Selecione exatamente quais secções da inscrição o candidato poderá alterar ao consultar o estado pelo número do B.I.:
-                    </p>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                      {ALL_ENROLLMENT_EDIT_SCOPES.map((scope) => {
-                        const checked = candidateEditScopes.includes(scope);
-                        return (
-                          <label
-                            key={scope}
-                            className={`flex items-start gap-2 p-2 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                              checked
-                                ? 'bg-indigo-900 text-white border-indigo-900'
-                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-indigo-200 dark:border-slate-700'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setCandidateEditScopes((prev) =>
-                                    prev.includes(scope) ? prev : [...prev, scope]
-                                  );
-                                } else {
-                                  setCandidateEditScopes((prev) => prev.filter((s) => s !== scope));
-                                }
-                              }}
-                              className="mt-0.5 shrink-0"
-                            />
-                            <span>{ENROLLMENT_EDIT_SCOPE_LABELS[scope]}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
-                        Nota / Orientação ao Candidato (Opcional)
-                      </label>
-                      <input
-                        type="text"
-                        value={candidateEditNote}
-                        onChange={(e) => setCandidateEditNote(e.target.value)}
-                        placeholder="Ex: Corrija a data de nascimento e o número do encarregado."
-                        className="w-full p-2 border border-indigo-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs"
-                      />
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      {liveViewingEnrollment.allowCandidateEdit && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const res = toggleEnrollmentCandidateEdit(liveViewingEnrollment.id, {
-                              allow: false,
-                            });
-                            if (res.success && res.request) {
-                              setViewingEnrollment(res.request);
-                              setIsCandidateEditPanelOpen(false);
-                              showFeedback('success', 'Permissão de alteração de dados revogada.');
-                            } else {
-                              showFeedback('error', res.error || 'Erro ao revogar permissão.');
-                            }
-                          }}
-                          className="px-3 py-1.5 text-xs font-semibold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 rounded cursor-pointer"
-                        >
-                          Revogar Permissão
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={candidateEditScopes.length === 0}
-                        onClick={() => {
-                          const res = toggleEnrollmentCandidateEdit(liveViewingEnrollment.id, {
-                            allow: true,
-                            allowedScopes: candidateEditScopes,
-                            note: candidateEditNote,
-                          });
-                          if (res.success && res.request) {
-                            setViewingEnrollment(res.request);
-                            showFeedback(
-                              'success',
-                              'Permissão de alteração nas secções selecionadas ativada para o candidato.'
-                            );
-                          } else {
-                            showFeedback('error', res.error || 'Erro ao autorizar alteração.');
-                          }
-                        }}
-                        className="px-3.5 py-1.5 text-xs font-bold text-white bg-indigo-800 hover:bg-indigo-900 disabled:opacity-50 rounded shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>
-                          {liveViewingEnrollment.allowCandidateEdit
-                            ? 'Atualizar Secções Autorizadas'
-                            : 'Autorizar Alteração ao Candidato'}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {(isDocRequestPanelOpen || Boolean(liveViewingEnrollment.documentRequestStatus)) && (
-                  <div className="p-3.5 bg-amber-50/75 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800 rounded-xl space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="font-bold text-amber-950 dark:text-amber-200 flex items-center gap-1.5">
-                        <FileText className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
-                        <span>Solicitar Entrega de Documentos ao Candidato</span>
-                      </div>
-                      {liveViewingEnrollment.documentRequestStatus && (
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                            liveViewingEnrollment.documentRequestStatus === 'entregue'
-                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                              : liveViewingEnrollment.documentRequestStatus === 'enviado_digital'
-                              ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
-                              : 'bg-amber-100 text-amber-900 border-amber-300'
-                          }`}
-                        >
-                          {liveViewingEnrollment.documentRequestStatus === 'entregue'
-                            ? 'Receção Confirmada'
-                            : liveViewingEnrollment.documentRequestStatus === 'enviado_digital'
-                            ? 'Enviado pelo Candidato (Aguarda Conferência)'
-                            : 'Aguardando Entrega do Candidato'}
-                        </span>
-                      )}
-                    </div>
-
-                    {liveViewingEnrollment.documentRequestStatus && (
-                      <div className="p-2.5 bg-white/80 dark:bg-slate-900/60 border border-amber-200 dark:border-amber-800/60 rounded-lg text-[11px] space-y-1">
-                        <p className="text-slate-700 dark:text-slate-200">
-                          <strong>Documentos pedidos:</strong>{' '}
-                          {formatRequestedDocumentsSummary(liveViewingEnrollment.requestedDocuments)}
-                        </p>
-                        {liveViewingEnrollment.documentRequestMode && (
-                          <p className="text-slate-700 dark:text-slate-200">
-                            <strong>Forma de entrega:</strong>{' '}
-                            {ENROLLMENT_DOC_REQUEST_MODE_LABELS[liveViewingEnrollment.documentRequestMode]}
-                          </p>
-                        )}
-                        {liveViewingEnrollment.documentRequestNote && (
-                          <p className="text-slate-700 dark:text-slate-200">
-                            <strong>Instruções:</strong> {liveViewingEnrollment.documentRequestNote}
-                          </p>
-                        )}
-                        <div className="flex flex-wrap items-center gap-2 pt-1.5">
-                          {liveViewingEnrollment.documentRequestStatus !== 'entregue' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const res = confirmEnrollmentDocumentsDelivered(liveViewingEnrollment.id);
-                                if (res.success && res.request) {
-                                  setViewingEnrollment(res.request);
-                                  showFeedback('success', 'Receção dos documentos solicitados confirmada com sucesso.');
-                                } else {
-                                  showFeedback('error', res.error || 'Erro ao confirmar receção dos documentos.');
-                                }
-                              }}
-                              className="px-2.5 py-1 text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <FileCheck className="w-3 h-3" />
-                              <span>Confirmar Receção dos Documentos</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const res = cancelEnrollmentDocumentRequest(liveViewingEnrollment.id);
-                              if (res.success && res.request) {
-                                setViewingEnrollment(res.request);
-                                setIsDocRequestPanelOpen(false);
-                                showFeedback('success', 'Solicitação de entrega de documentos cancelada.');
-                              } else {
-                                showFeedback('error', res.error || 'Erro ao cancelar solicitação.');
-                              }
-                            }}
-                            className="px-2.5 py-1 text-[11px] font-semibold bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <X className="w-3 h-3" />
-                            <span>Cancelar Solicitação</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="space-y-2">
-                      <div>
-                        <span className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
-                          Quais documentos solicitar?
-                        </span>
-                        <div className="flex flex-wrap gap-2">
-                          {(['bi', 'foto', 'outros'] as EnrollmentRequestedDocItem[]).map((docItem) => {
-                            const checked = docRequestItems.includes(docItem);
-                            return (
-                              <label
-                                key={docItem}
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                                  checked
-                                    ? 'bg-amber-900 text-white border-amber-900'
-                                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-amber-200 dark:border-slate-700'
-                                }`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={(e) => {
-                                    if (e.target.checked) {
-                                      setDocRequestItems((prev) =>
-                                        prev.includes(docItem) ? prev : [...prev, docItem]
-                                      );
-                                    } else {
-                                      setDocRequestItems((prev) => prev.filter((item) => item !== docItem));
-                                    }
-                                  }}
-                                  className="rounded text-amber-900"
-                                />
-                                <span>{ENROLLMENT_DOC_ITEM_LABELS[docItem]}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div>
-                        <span className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
-                          Como o candidato deve entregar?
-                        </span>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                          {(
-                            [
-                              { id: 'digital', label: 'Anexar no Sistema' },
-                              { id: 'presencial', label: 'Entregar na Secretaria' },
-                              { id: 'ambos', label: 'Sistema ou Presencial' },
-                            ] as Array<{ id: EnrollmentDocumentRequestMode; label: string }>
-                          ).map((modeOpt) => (
-                            <button
-                              key={modeOpt.id}
-                              type="button"
-                              onClick={() => setDocRequestMode(modeOpt.id)}
-                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold text-center cursor-pointer transition-colors ${
-                                docRequestMode === modeOpt.id
-                                  ? 'bg-blue-900 text-white border-blue-900'
-                                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              {modeOpt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
-                          Instruções para o Candidato {docRequestItems.includes('outros') ? '(Obrigatório para Outro documento)' : '(Opcional)'}
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={docRequestNote}
-                          onChange={(e) => setDocRequestNote(e.target.value)}
-                          placeholder="Ex: Envie uma foto nítida do B.I. frente e verso ou entregue na Secretaria até sexta-feira."
-                          className="w-full p-2 border border-amber-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 text-xs"
-                        />
-                      </div>
-
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const res = requestEnrollmentDocuments(liveViewingEnrollment.id, {
-                              requestedDocuments: docRequestItems,
-                              mode: docRequestMode,
-                              note: docRequestNote,
-                            });
-                            if (res.success && res.request) {
-                              setViewingEnrollment(res.request);
-                              showFeedback(
-                                'success',
-                                'Solicitação de entrega de documentos enviada e visível para o candidato.'
-                              );
-                            } else {
-                              showFeedback('error', res.error || 'Erro ao solicitar entrega de documentos.');
-                            }
-                          }}
-                          className="px-3.5 py-1.5 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 rounded shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Paperclip className="w-3.5 h-3.5" />
-                          <span>
-                            {liveViewingEnrollment.documentRequestStatus
-                              ? 'Atualizar Pedido de Documentos'
-                              : 'Enviar Pedido de Documentos'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {liveViewingEnrollment.status === 'aguardando_tesouraria' && (
-              <div className="p-4 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 space-y-2">
-                <div className="font-bold flex items-center gap-2 text-sm text-amber-900">
-                  <Clock className="w-4 h-4 text-amber-700 shrink-0" />
-                  <span>Aprovada pela Secretaria — Aguarda Validação da Tesouraria</span>
-                </div>
-                <p className="text-[11px]">
-                  A Secretaria aprovou a ficha de inscrição
-                  {liveViewingEnrollment.secretaryApprovedByName
-                    ? ` (${liveViewingEnrollment.secretaryApprovedByName})`
-                    : ''}.{' '}
-                  {liveViewingEnrollment.enrollmentFeePaymentMode === 'numerario_presencial'
-                    ? 'Como o candidato marcou entrega presencial em NUMERÁRIO e a taxa é obrigatória, a efetivação do membro aguarda agora que o Tesoureiro confira e confirme o recebimento em Tesouraria → Comprovativos Reportados.'
-                    : 'Como a taxa de inscrição é obrigatória, a efetivação do membro aguarda agora que o Tesoureiro valide ou recuse o comprovativo em Tesouraria → Comprovativos Reportados.'}
-                </p>
-              </div>
-            )}
-
-            {liveViewingEnrollment.status === 'aguardando_diretor' && (
-              <div className="p-4 rounded-xl border border-purple-300 bg-purple-50 text-purple-950 space-y-3">
-                <div className="font-bold flex items-center gap-2 text-sm text-purple-900">
-                  <ShieldCheck className="w-4 h-4 text-purple-700 shrink-0" />
-                  <span>Decisão Definitiva do Diretor (Comprovativo Recusado pela Tesouraria)</span>
-                </div>
-                <div className="text-[11px] space-y-1">
-                  <p>
-                    A Secretaria aprovou a ficha de inscrição
-                    {liveViewingEnrollment.secretaryApprovedByName
-                      ? ` (${liveViewingEnrollment.secretaryApprovedByName})`
-                      : ''}, mas o comprovativo da taxa obrigatória foi recusado pela Tesouraria
-                    {liveViewingEnrollment.treasuryRejectionReason
-                      ? `: "${liveViewingEnrollment.treasuryRejectionReason}".`
-                      : '.'}
-                  </p>
-                  {!(isDirector || isAdmin) && (
-                    <p className="font-semibold text-purple-900">
-                      Esta inscrição aguarda agora a decisão exclusiva do Diretor do Clube para ser validada definitivamente ou recusada.
-                    </p>
-                  )}
-                </div>
-                {(isDirector || isAdmin) && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDirectorDecisionNote('');
-                        setDirectorDecisionModal({
-                          request: liveViewingEnrollment,
-                          decision: 'aprovar',
-                        });
-                      }}
-                      className="px-3.5 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <UserCheck className="w-3.5 h-3.5" />
-                      <span>Validar Inscrição Definitivamente</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDirectorDecisionNote('');
-                        setDirectorDecisionModal({
-                          request: liveViewingEnrollment,
-                          decision: 'recusar',
-                        });
-                      }}
-                      className="px-3.5 py-2 text-xs font-bold text-white bg-rose-700 hover:bg-rose-800 rounded-lg shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>Recusar Inscrição (Comprovativo Não Aprovado)</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setViewingEnrollment(null)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900"
-              >
-                Fechar
-              </button>
-              {liveViewingEnrollment.status === 'rejeitado' && canApproveEnrollments && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setReopeningEnrollment(liveViewingEnrollment);
-                    setReopenEnrollmentReason('');
-                  }}
-                  className="px-4 py-2 text-xs font-bold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reabrir Solicitação para Análise</span>
-                </button>
-              )}
-              {(liveViewingEnrollment.status === 'pendente' || liveViewingEnrollment.status === 'em_analise') && canApproveEnrollments && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRejectingEnrollment(liveViewingEnrollment);
-                      setRejectEnrollmentReason('');
-                    }}
-                    className="px-4 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg"
-                  >
-                    Recusar Inscrição
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenApproveEnrollment(liveViewingEnrollment)}
-                    className="px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs flex items-center gap-1.5"
-                  >
-                    <UserCheck className="w-3.5 h-3.5" />
-                    <span>Validar Inscrição</span>
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </Modal>
-      )}
+      {/* MODAL: Conferência Lado a Lado da Solicitação de Inscrição (Dados + Anexos) */}
+      <EnrollmentSideBySideModal
+        request={liveViewingEnrollment}
+        nowTick={nowTick}
+        dupInfo={liveViewingEnrollment ? enrollmentDuplicateMap.get(liveViewingEnrollment.id) : undefined}
+        linkedProof={liveViewingEnrollment ? enrollmentProofMap.get(liveViewingEnrollment.id) : undefined}
+        receipts={state.receipts || []}
+        enrollmentFeeEnabled={state.settings.enrollmentConfig?.enrollmentFeeEnabled}
+        enrollmentFeeRequired={state.settings.enrollmentConfig?.enrollmentFeeRequired}
+        enrollmentFeeTitle={state.settings.enrollmentConfig?.enrollmentFeeTitle}
+        enrollmentFeeAmountInCents={state.settings.enrollmentConfig?.enrollmentFeeAmountInCents}
+        canApproveEnrollments={canApproveEnrollments}
+        isDirectorOrAdmin={isDirector || isAdmin}
+        onClose={() => setViewingEnrollment(null)}
+        onUpdatedRequest={(updated) => setViewingEnrollment(updated)}
+        onOpenFullDocument={(doc) => setViewingDocument(doc)}
+        onOpenApprove={(req) => handleOpenApproveEnrollment(req)}
+        onOpenReject={(req) => {
+          setRejectingEnrollment(req);
+          setRejectEnrollmentReason('');
+        }}
+        onOpenReopen={(req) => {
+          setReopeningEnrollment(req);
+          setReopenEnrollmentReason('');
+        }}
+        onOpenDirectorDecision={(req, decision) => {
+          setDirectorDecisionNote('');
+          setDirectorDecisionModal({ request: req, decision });
+        }}
+        showFeedback={showFeedback}
+      />
 
       {/* MODAL: Validar Solicitação de Inscrição */}
       {approvingEnrollment && (
@@ -9577,6 +8501,25 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
             : null
         }
         onClose={() => setViewingCertificate(null)}
+      />
+
+      {/* MODAL: Partilha Direta do Link, QR Code e Cartaz A4 */}
+      <EnrollmentSharePosterModal
+        isOpen={isSharePosterModalOpen}
+        onClose={() => setIsSharePosterModalOpen(false)}
+        clubName={state.settings.clubName || "Clube de Embaixadores Pioneiros D'Alvorada"}
+        address={state.settings.address}
+        phone={state.settings.phone}
+        alternatePhone={state.settings.alternatePhone}
+        email={state.settings.email}
+        isEnrollmentsOpen={enrollmentAvailability.isEnrollmentsOpen}
+        isReconfirmationOpen={enrollmentAvailability.isReconfirmationOpen}
+        openLabel={enrollmentAvailability.openLabel}
+        closeLabel={enrollmentAvailability.closeLabel}
+        feeEnabled={state.settings.enrollmentConfig?.enrollmentFeeEnabled}
+        feeRequired={state.settings.enrollmentConfig?.enrollmentFeeRequired}
+        feeTitle={state.settings.enrollmentConfig?.enrollmentFeeTitle}
+        feeAmountInCents={state.settings.enrollmentConfig?.enrollmentFeeAmountInCents}
       />
     </div>
   );
