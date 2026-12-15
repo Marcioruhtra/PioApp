@@ -101,8 +101,8 @@ export const showNativeNotification = async (
 
   const notificationOptions = {
     body,
-    icon: '/assets/aistudio/IMG_3033_9ef579ca.PNG',
-    badge: '/assets/aistudio/IMG_3033_9ef579ca.PNG',
+    icon: '/assets/aistudio/logo.png',
+    badge: '/assets/aistudio/logo.png',
     vibrate: [200, 100, 200],
     tag: options?.tag || 'club-notification',
     data: {

@@ -57,6 +57,7 @@ import {
   MemberEnrollmentRequest,
   EnrollmentDocumentRequestMode,
   EnrollmentRequestedDocItem,
+  EnrollmentReviewChecklistKey,
   MemberReconfirmationReviewRequest,
   MemberPortalRequest,
   ViceSecretaryAuthorizationRequest,
@@ -89,6 +90,11 @@ import { BatchMemberPrintModal } from '../members/BatchMemberPrintModal';
 import { EnrollmentCertificatePrintModal } from '../members/EnrollmentCertificatePrintModal';
 import { EnrollmentSharePosterModal } from '../members/EnrollmentSharePosterModal';
 import { EnrollmentSideBySideModal } from '../members/EnrollmentSideBySideModal';
+import {
+  EnrollmentVerificationChecklist,
+  ENROLLMENT_CHECKLIST_ITEMS,
+  isEnrollmentChecklistComplete,
+} from '../members/EnrollmentVerificationChecklist';
 import {
   EnrollmentReconfirmationExportType,
   MemberRegistrationFormData,
@@ -192,6 +198,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     batchRequestEnrollmentDocuments,
     batchRejectEnrollments,
     updateMemberDocumentationStatus,
+    updateEnrollmentReviewChecklist,
     approveMemberReconfirmationRequest,
     rejectMemberReconfirmationRequest,
     reopenEnrollments,
@@ -452,6 +459,14 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       viewingEnrollment
     );
   }, [viewingEnrollment, state.enrollmentRequests]);
+
+  const liveApprovingEnrollment = useMemo(() => {
+    if (!approvingEnrollment) return null;
+    return (
+      state.enrollmentRequests?.find((r) => r.id === approvingEnrollment.id) ||
+      approvingEnrollment
+    );
+  }, [approvingEnrollment, state.enrollmentRequests]);
 
   const pendingReconfirmationMembers = useMemo(
     () => getPendingReconfirmationMembers(state.members, state.settings.enrollmentConfig),
@@ -1210,7 +1225,16 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
 
   const handleConfirmApproveEnrollment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!approvingEnrollment) return;
+    const targetApproval = liveApprovingEnrollment || approvingEnrollment;
+    if (!targetApproval) return;
+
+    if (!isEnrollmentChecklistComplete(targetApproval.reviewChecklist)) {
+      showFeedback(
+        'error',
+        'Conclua todos os itens da Checklist Rápida de Conferência antes de validar a inscrição.'
+      );
+      return;
+    }
 
     if (
       approveEnrollmentForm.documentationStatus === 'falta_documento' &&
@@ -1223,7 +1247,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       return;
     }
 
-    const res = approveEnrollmentRequest(approvingEnrollment.id, {
+    const res = approveEnrollmentRequest(targetApproval.id, {
       manualNumber: approveEnrollmentForm.manualNumber,
       category: approveEnrollmentForm.category,
       unitOrTeam: approveEnrollmentForm.unitOrTeam,
@@ -1237,14 +1261,14 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       setViewingEnrollment(null);
       showFeedback(
         'success',
-        `Ficha de "${approvingEnrollment.fullName}" aprovada pela Secretaria! Como a taxa de inscrição é obrigatória, aguarda agora a validação do comprovativo pela Tesouraria.`
+        `Ficha de "${targetApproval.fullName}" aprovada pela Secretaria! Como a taxa de inscrição é obrigatória, aguarda agora a validação do comprovativo pela Tesouraria.`
       );
     } else if (res.success && res.pendingDirector) {
       setApprovingEnrollment(null);
       setViewingEnrollment(null);
       showFeedback(
         'success',
-        `Ficha de "${approvingEnrollment.fullName}" aprovada pela Secretaria, mas o comprovativo foi recusado pela Tesouraria. Encaminhada para decisão definitiva do Diretor.`
+        `Ficha de "${targetApproval.fullName}" aprovada pela Secretaria, mas o comprovativo foi recusado pela Tesouraria. Encaminhada para decisão definitiva do Diretor.`
       );
     } else if (res.success && res.member) {
       setApprovingEnrollment(null);
@@ -5041,17 +5065,58 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               />
             </div>
 
+            {liveApprovingEnrollment && (
+              <div className="space-y-2">
+                <EnrollmentVerificationChecklist
+                  request={liveApprovingEnrollment}
+                  nowTick={nowTick}
+                  compact
+                  onToggleItem={(key: EnrollmentReviewChecklistKey, checked: boolean) => {
+                    const res = updateEnrollmentReviewChecklist(liveApprovingEnrollment.id, {
+                      [key]: checked,
+                    });
+                    if (res.success && res.request) {
+                      setApprovingEnrollment(res.request);
+                    } else if (!res.success && res.error) {
+                      showFeedback('error', res.error);
+                    }
+                  }}
+                  onToggleAll={(checked: boolean) => {
+                    const payload = ENROLLMENT_CHECKLIST_ITEMS.reduce(
+                      (acc, item) => ({ ...acc, [item.key]: checked }),
+                      {} as Partial<Record<EnrollmentReviewChecklistKey, boolean>>
+                    );
+                    const res = updateEnrollmentReviewChecklist(liveApprovingEnrollment.id, payload);
+                    if (res.success && res.request) {
+                      setApprovingEnrollment(res.request);
+                    } else if (!res.success && res.error) {
+                      showFeedback('error', res.error);
+                    }
+                  }}
+                />
+                {!isEnrollmentChecklistComplete(liveApprovingEnrollment.reviewChecklist) && (
+                  <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                    Confirme os 4 itens da checklist acima para habilitar a validação final.
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => setApprovingEnrollment(null)}
-                className="px-3 py-1.5 text-slate-600 hover:text-slate-900"
+                className="px-3 py-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs flex items-center gap-1.5"
+                disabled={
+                  !liveApprovingEnrollment ||
+                  !isEnrollmentChecklistComplete(liveApprovingEnrollment.reviewChecklist)
+                }
+                className="px-4 py-2 font-bold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <UserCheck className="w-3.5 h-3.5" />
                 <span>Confirmar Validação</span>

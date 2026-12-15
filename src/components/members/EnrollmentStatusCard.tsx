@@ -57,6 +57,7 @@ import {
   ENROLLMENT_EDIT_SCOPE_LABELS,
   ENROLLMENT_PAYMENT_METHOD_OPTIONS,
   evaluateEnrollmentAvailability,
+  evaluateMemberReconfirmationPeriodLock,
   formatRequestedDocumentsSummary,
   getEnrollmentPhaseInfo,
   isAutoArchivedForNonReconfirmation,
@@ -131,6 +132,19 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
       ) || requestProp
     : undefined;
   const enrollmentAvailability = evaluateEnrollmentAvailability(state.settings.enrollmentConfig);
+  const effectiveReconfConfig =
+    reconfirmationInfo?.periodId && !state.settings.enrollmentConfig?.periodId
+      ? {
+          isOpen: true,
+          ...(state.settings.enrollmentConfig || {}),
+          periodId: reconfirmationInfo.periodId,
+        }
+      : state.settings.enrollmentConfig;
+  const reconfirmationLock = evaluateMemberReconfirmationPeriodLock({
+    member: registeredMember,
+    enrollmentConfig: effectiveReconfConfig,
+    reconfirmationRequests: state.reconfirmationRequests,
+  });
   const allowRejectedResubmissionAfterClose =
     state.settings.enrollmentConfig?.allowRejectedResubmissionAfterClose !== false;
 
@@ -1395,29 +1409,63 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
           {reconfirmationInfo?.isReconfirmationOpen &&
             registeredMember.status !== 'transferido' &&
             (registeredMember.status !== 'arquivado' || isAutoArchivedForNonReconfirmation(registeredMember)) && (
-              <div className="p-3 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/40 flex flex-wrap items-center justify-between gap-2">
+              <div
+                className={`p-3 rounded-lg border flex flex-wrap items-center justify-between gap-2 ${
+                  reconfirmationLock.isLocked
+                    ? reconfirmationLock.reason === 'pending_review'
+                      ? 'border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/40'
+                      : 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/40'
+                    : 'border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/40'
+                }`}
+              >
                 <div className="space-y-0.5">
-                  <div className="font-bold text-blue-950 dark:text-blue-200 flex items-center gap-1.5">
-                    <RefreshCw className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
+                  <div
+                    className={`font-bold flex items-center gap-1.5 ${
+                      reconfirmationLock.isLocked
+                        ? reconfirmationLock.reason === 'pending_review'
+                          ? 'text-amber-950 dark:text-amber-200'
+                          : 'text-emerald-950 dark:text-emerald-200'
+                        : 'text-blue-950 dark:text-blue-200'
+                    }`}
+                  >
+                    {reconfirmationLock.isLocked ? (
+                      reconfirmationLock.reason === 'pending_review' ? (
+                        <Clock className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                      )
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
+                    )}
                     <span>
-                      {isAutoArchivedForNonReconfirmation(registeredMember)
+                      {reconfirmationLock.isLocked
+                        ? reconfirmationLock.reason === 'pending_review'
+                          ? 'Reconfirmação submetida · Em análise na Secretaria'
+                          : 'Reconfirmação já concluída neste período'
+                        : isAutoArchivedForNonReconfirmation(registeredMember)
                         ? 'Reconfirmação Aberta · Reativação Disponível'
-                        : reconfirmationInfo.periodId &&
-                          registeredMember.lastReconfirmedPeriodId === reconfirmationInfo.periodId
-                        ? 'Reconfirmação já concluída neste período'
                         : 'Reconfirmação de Dados Aberta'}
                     </span>
                   </div>
-                  <p className="text-[11px] text-blue-900/90 dark:text-blue-300">
-                    {isAutoArchivedForNonReconfirmation(registeredMember)
+                  <p
+                    className={`text-[11px] ${
+                      reconfirmationLock.isLocked
+                        ? reconfirmationLock.reason === 'pending_review'
+                          ? 'text-amber-900/90 dark:text-amber-300'
+                          : 'text-emerald-900/90 dark:text-emerald-300'
+                        : 'text-blue-900/90 dark:text-blue-300'
+                    }`}
+                  >
+                    {reconfirmationLock.isLocked
+                      ? reconfirmationLock.reason === 'pending_review'
+                        ? `Submeteu a reconfirmação (${reconfirmationLock.pendingReviewRequest?.id || 'pedido pendente'}) com alteração de dados. Só é permitida uma reconfirmação por período aberto.`
+                        : 'A sua reconfirmação neste período aberto já foi registada. Só é permitida uma reconfirmação por período aberto.'
+                      : isAutoArchivedForNonReconfirmation(registeredMember)
                       ? 'Reconfirme e atualize os seus dados para reativar imediatamente a sua ficha de membro e a sua conta de acesso.'
-                      : reconfirmationInfo.periodId &&
-                        registeredMember.lastReconfirmedPeriodId === reconfirmationInfo.periodId
-                      ? 'Pode reconfirmar em 1 clique ou atualizar os seus dados enquanto o período estiver aberto.'
                       : 'Confirme em 1 clique se os seus dados continuam iguais, ou atualize o que mudou para manter o seu estado Ativo.'}
                   </p>
                 </div>
-                {reconfirmationInfo.onStartReconfirmation && (
+                {!reconfirmationLock.isLocked && reconfirmationInfo.onStartReconfirmation && (
                   <button
                     type="button"
                     onClick={() => reconfirmationInfo.onStartReconfirmation?.(registeredMember)}
@@ -1427,9 +1475,6 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                     <span>
                       {isAutoArchivedForNonReconfirmation(registeredMember)
                         ? 'Fazer Reconfirmação e Reativar'
-                        : reconfirmationInfo.periodId &&
-                          registeredMember.lastReconfirmedPeriodId === reconfirmationInfo.periodId
-                        ? 'Atualizar Dados'
                         : 'Fazer Reconfirmação'}
                     </span>
                   </button>

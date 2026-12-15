@@ -13,6 +13,7 @@ export const CLOUD_STATE_KEYS: (keyof ClubDatabaseState)[] = [
   'accounts',
   'receipts',
   'expenses',
+  'accountTransfers',
   'monthlyClosings',
   'activities',
   'classes',

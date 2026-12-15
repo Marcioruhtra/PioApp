@@ -286,12 +286,22 @@ const MainAppContent: React.FC = () => {
         'settings',
         'audit',
       ];
-      const defaultModule: ModuleName = canAccessMemberPortal
+      const path = typeof window !== 'undefined' ? window.location.pathname : '';
+      let initialMod: ModuleName = canAccessMemberPortal
         ? 'member_portal'
         : canAccessModule('dashboard')
         ? 'dashboard'
         : fallbackModules.find((m) => canAccessModule(m)) || 'dashboard';
-      setActiveModule(defaultModule);
+
+      if (path.includes('/portal') && canAccessMemberPortal) {
+        initialMod = 'member_portal';
+      } else if (path.includes('/tesouraria') && canAccessModule('treasury')) {
+        initialMod = 'treasury';
+      } else if (path.includes('/painel') && canAccessModule('dashboard')) {
+        initialMod = 'dashboard';
+      }
+
+      setActiveModule(initialMod);
       // Apenas regista subscrição de push se o utilizador já tiver concedido permissão expressa no navegador
       try {
         if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {

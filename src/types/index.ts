@@ -1151,6 +1151,23 @@ export interface MemberEnrollmentRequest {
   directorDecisionByRole?: RoleType;
   directorDecisionAt?: string;
   directorDecisionReason?: string;
+  reviewChecklist?: EnrollmentReviewChecklistState;
+}
+
+export type EnrollmentReviewChecklistKey =
+  | 'bi_identidade'
+  | 'fotografia'
+  | 'categoria_idade'
+  | 'encarregado_contactos';
+
+export interface EnrollmentReviewChecklistState {
+  bi_identidade?: boolean;
+  fotografia?: boolean;
+  categoria_idade?: boolean;
+  encarregado_contactos?: boolean;
+  updatedAt?: string;
+  updatedByUserId?: string;
+  updatedByName?: string;
 }
 
 export type ReconfirmationReviewStatus = 'pendente' | 'validado' | 'rejeitado';

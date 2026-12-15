@@ -37,10 +37,11 @@ import {
   Paperclip,
   Edit3,
   Star,
+  Banknote,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { formatKz, parseKzToCents } from '../../utils/currency';
-import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO } from '../../utils/date';
+import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO, getAngolaCurrentYear } from '../../utils/date';
 import { Modal } from '../common/Modal';
 import {
   PaymentMethod,
@@ -74,7 +75,10 @@ import {
 import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
 import { EnrollmentCertificatePrintModal } from '../members/EnrollmentCertificatePrintModal';
 import { MemberReconfirmationForm } from '../members/MemberReconfirmationForm';
-import { evaluateEnrollmentAvailability } from '../../services/enrollmentService';
+import {
+  evaluateEnrollmentAvailability,
+  evaluateMemberReconfirmationPeriodLock,
+} from '../../services/enrollmentService';
 import {
   DEFAULT_QUOTA_FEE_ID,
   buildQuickProofItemsForMember,
@@ -95,7 +99,10 @@ import {
   getUnresolvedRejectedPortalRequests,
 } from '../../services/memberRequestService';
 import { ROLE_LABELS } from '../../services/permissionService';
-import { downloadEnrollmentCompletionCertificatePdf } from '../../utils/officialPdfDownload';
+import {
+  downloadEnrollmentCompletionCertificatePdf,
+  downloadOfficialReceiptPdf,
+} from '../../utils/officialPdfDownload';
 import {
   ACTIVITY_TYPE_COLORS,
   COMMISSION_AUTOMATIC_ROLES,
@@ -213,6 +220,11 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
   // Membro estritamente vinculado ao utilizador autenticado (sem fallback para outros membros)
   const member = getStrictLinkedMember(currentUser, state.members);
   const memberId = member?.id || '';
+  const reconfirmationLock = evaluateMemberReconfirmationPeriodLock({
+    member,
+    enrollmentConfig: state.settings.enrollmentConfig,
+    reconfirmationRequests: state.reconfirmationRequests,
+  });
 
   // Atividades autorizadas pelo Diretor e Reuniões da Comissão em que o membro está selecionado
   const todayISO = getTodayISODate();
@@ -1113,21 +1125,36 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                 )}
                 {enrollmentAvailability.isReconfirmationOpen &&
                   member.status !== 'arquivado' &&
-                  member.status !== 'transferido' && (
+                  member.status !== 'transferido' &&
+                  (reconfirmationLock.isLocked ? (
+                    <div
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border rounded-lg whitespace-nowrap shrink-0 ${
+                        reconfirmationLock.reason === 'pending_review'
+                          ? 'text-amber-900 bg-amber-50 border-amber-200'
+                          : 'text-emerald-900 bg-emerald-50 border-emerald-200'
+                      }`}
+                    >
+                      {reconfirmationLock.reason === 'pending_review' ? (
+                        <Clock className="w-3.5 h-3.5 text-amber-700" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                      )}
+                      <span>
+                        {reconfirmationLock.reason === 'pending_review'
+                          ? 'Reconfirmação em Análise'
+                          : 'Reconfirmação Concluída neste Período'}
+                      </span>
+                    </div>
+                  ) : (
                     <button
                       type="button"
                       onClick={() => setIsReconfirmationModalOpen(true)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-900 hover:bg-blue-800 rounded-lg shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      <span>
-                        {enrollmentAvailability.periodId &&
-                        member.lastReconfirmedPeriodId === enrollmentAvailability.periodId
-                          ? 'Atualizar Reconfirmação'
-                          : 'Fazer Reconfirmação de Dados'}
-                      </span>
+                      <span>Fazer Reconfirmação de Dados</span>
                     </button>
-                  )}
+                  ))}
               </div>
             </div>
 
@@ -1260,12 +1287,169 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
               </div>
             )}
 
+            {/* Extrato Financeiro Consolidado & Certificados Oficiais em PDF */}
+            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 flex items-center justify-center text-emerald-800 dark:text-emerald-300">
+                    <Banknote className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">
+                      Extrato Financeiro Consolidado & Certificados em PDF
+                    </h2>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Histórico unificado de pagamentos, quotas, recibos oficiais e certificados emitidos pela Tesouraria.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800">
+                    Total Pago: {formatKz(myReceipts.reduce((sum, r) => sum + (r.amountPaidInCents || 0), 0))}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Coluna 1: Recibos Oficiais da Tesouraria */}
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5 text-blue-900 dark:text-blue-400" />
+                    <span>Recibos Oficiais ({myReceipts.length})</span>
+                  </div>
+                  <div className="max-h-[220px] overflow-y-auto space-y-2 pr-1">
+                    {myReceipts.length === 0 ? (
+                      <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-center text-[11px] text-slate-500">
+                        Nenhum recibo oficial emitido até ao momento.
+                      </div>
+                    ) : (
+                      myReceipts.map((rec) => {
+                        const receiptDoc: OfficialDocument = {
+                          id: rec.id,
+                          documentNumber: rec.receiptNumber,
+                          documentType: 'recibo',
+                          title: `Recibo Oficial - ${rec.memberName}`,
+                          year: state.settings.currentYear || getAngolaCurrentYear(),
+                          issuedToName: rec.memberName,
+                          issuedToMemberId: member.manualNumber || rec.memberId,
+                          issuedByUserId: rec.treasurerUserId,
+                          issuedByName: rec.treasurerName,
+                          issuedByRole: rec.treasurerRole,
+                          issuedAt: rec.paidAt,
+                          contentData: {
+                            valor: formatKz(rec.amountPaidInCents),
+                            mes: rec.periodLabel,
+                            metodo: rec.paymentMethod,
+                            memberId: member.manualNumber || rec.memberId,
+                            rubrica: rec.feeTitle,
+                          },
+                          isCancelled: rec.isCancelled || false,
+                          cancellationReason: rec.cancellationReason,
+                        };
+                        return (
+                          <div
+                            key={rec.id}
+                            className="p-3 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg flex items-center justify-between gap-3 text-xs"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
+                                <span className="font-mono text-[10px] text-blue-900 dark:text-blue-300">
+                                  {rec.receiptNumber}
+                                </span>
+                                <span className="truncate">{rec.feeTitle}</span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {rec.periodLabel} · <strong className="font-mono text-emerald-800 dark:text-emerald-300">{formatKz(rec.amountPaidInCents)}</strong>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadOfficialReceiptPdf({
+                                  receipt: rec,
+                                  settings: state.settings,
+                                  member,
+                                  users: state.users,
+                                })
+                              }
+                              className="px-2.5 py-1.5 bg-blue-900 hover:bg-blue-800 text-white text-[11px] font-bold rounded-lg inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                              title="Baixar Recibo Oficial em PDF"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>PDF</span>
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* Coluna 2: Certificados de Inscrição e Reconfirmação */}
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    <span>Certificados & Comprovativos Oficiais</span>
+                  </div>
+                  <div className="max-h-[220px] overflow-y-auto space-y-2 pr-1">
+                    {(() => {
+                      const myCerts = (state.enrollmentCertificates || []).filter(
+                        (c) => c.memberId === member.id || c.memberManualNumber === member.manualNumber
+                      );
+                      if (myCerts.length === 0) {
+                        return (
+                          <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-center text-[11px] text-slate-500">
+                            Nenhum certificado emitido neste período.
+                          </div>
+                        );
+                      }
+                      return myCerts.map((cert) => (
+                        <div
+                          key={cert.id}
+                          className="p-3 bg-emerald-50/50 dark:bg-slate-800/70 border border-emerald-200 dark:border-emerald-800/60 rounded-lg flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
+                              <span className="font-mono text-[10px] text-emerald-800 dark:text-emerald-300">
+                                {cert.certificateNumber}
+                              </span>
+                              <span className="truncate">{cert.title}</span>
+                            </div>
+                            <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                              {cert.reconfirmationPeriodLabel || cert.reconfirmationPeriodId || 'Inscrição Oficial'} · Emitido em {formatDateAO(cert.issuedAt)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadEnrollmentCompletionCertificatePdf({
+                                certificate: cert,
+                                settings: state.settings,
+                                member,
+                              })
+                            }
+                            className="px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold rounded-lg inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            title="Baixar Certificado em PDF"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>PDF</span>
+                          </button>
+                        </div>
+                      ));
+                    })()}
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <EnrollmentStatusCard
               registeredMember={member}
               reconfirmationInfo={{
                 isReconfirmationOpen: enrollmentAvailability.isReconfirmationOpen,
                 periodId: enrollmentAvailability.periodId,
-                onStartReconfirmation: () => setIsReconfirmationModalOpen(true),
+                onStartReconfirmation: !reconfirmationLock.isLocked
+                  ? () => setIsReconfirmationModalOpen(true)
+                  : undefined,
               }}
             />
 
@@ -3834,7 +4018,9 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
       />
 
       {/* Modal: Reconfirmação de Dados e Documentos do Membro */}
-      {isReconfirmationModalOpen && enrollmentAvailability.isReconfirmationOpen && (
+      {isReconfirmationModalOpen &&
+        enrollmentAvailability.isReconfirmationOpen &&
+        !reconfirmationLock.isLocked && (
         <Modal
           isOpen={isReconfirmationModalOpen}
           onClose={() => setIsReconfirmationModalOpen(false)}

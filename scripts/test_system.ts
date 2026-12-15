@@ -963,8 +963,9 @@ function runTests() {
   assert(!canViewActivitiesAttendanceTab('diretor_associado'), "Diretor-associado NÃO precisa aceder à sub-aba sensível de Presenças & Frequência");
   assert(canViewActivitiesAttendanceTab('secretario'), "Secretário pode visualizar a sub-aba de Presenças & Frequência");
   assert(canViewActivitiesAttendanceTab('diretor'), "Diretor pode visualizar a sub-aba de Presenças & Frequência");
-  assert(canViewActivitiesAttendanceTab('instrutor'), "Instrutor pode visualizar a sub-aba de Presenças & Frequência");
-  assert(canViewActivitiesAttendanceTab('admin_tecnico'), "Administrador Técnico pode visualizar a sub-aba de Presenças & Frequência");
+  assert(!canViewActivitiesAttendanceTab('instrutor'), "Instrutor NÃO pode visualizar a sub-aba de Presenças & Frequência");
+  assert(!canViewActivitiesAttendanceTab('admin_tecnico'), "Administrador Técnico NÃO acede por defeito à sub-aba de Presenças & Frequência");
+  assert(canViewActivitiesAttendanceTab('vice_secretario'), "Vice-Secretário pode visualizar a sub-aba de Presenças & Frequência");
 
   // 21. TESTE DO CARGO DIRETOR-ASSOCIADO (SUPERVISÃO, RELATÓRIOS E EQUIPAS SEM FINANÇAS/CAPELANIA EXCLUSIVA)
   console.log("\n21. Teste do Cargo Diretor-associado e Segregação de Funções:");
@@ -1835,6 +1836,7 @@ function runTests() {
     investitureDate: '2026-10-12',
     professionalCourse: 'Estudante',
     joinedDate: '2026-11-16',
+    acceptedCommitment: true,
     documentDeliveryMethod: 'presencial',
   };
 
@@ -1945,6 +1947,7 @@ function runTests() {
     investitureDate: '',
     professionalCourse: '', // Opcional!
     joinedDate: '', // Removido da inscrição no clube!
+    acceptedCommitment: true,
     documentDeliveryMethod: 'presencial',
   };
 
@@ -2007,20 +2010,25 @@ function runTests() {
     "Inscrição como Embaixador exige Data Oficial de Investidura obrigatória"
   );
 
-  // 32.3 Campos estritamente obrigatórios rejeitam quando vazios; Nome e Telefone do Encarregado são opcionais no ato da inscrição
+  // 32.3 Campos estritamente obrigatórios rejeitam quando vazios; Encarregado é opcional para adultos (>= 18) e obrigatório para menores (< 18)
   const missingEmail = validateRegistrationFields({ ...minimalValidSelfAspirant, email: '' }, 'self_enrollment');
   const missingAddress = validateRegistrationFields({ ...minimalValidSelfAspirant, address: '' }, 'self_enrollment');
-  const optionalGuardianInSelfEnrollment = validateRegistrationFields(
-    { ...minimalValidSelfAspirant, guardianName: '', guardianPhone: '' },
+  const adultOptionalGuardian = validateRegistrationFields(
+    { ...minimalValidSelfAspirant, birthDate: '2000-03-14', guardianName: '', guardianPhone: '' },
+    'self_enrollment'
+  );
+  const minorMandatoryGuardian = validateRegistrationFields(
+    { ...minimalValidSelfAspirant, birthDate: '2014-03-14', guardianName: '', guardianPhone: '' },
     'self_enrollment'
   );
   const missingMedical = validateRegistrationFields({ ...minimalValidSelfAspirant, allergiesOrMedicalNotes: '' }, 'self_enrollment');
   assert(
     !missingEmail.valid &&
       !missingAddress.valid &&
-      optionalGuardianInSelfEnrollment.valid &&
+      adultOptionalGuardian.valid &&
+      !minorMandatoryGuardian.valid &&
       !missingMedical.valid,
-    "Formulário rejeita ausência de E-mail, Município/Bairro e Alergias, e permite Encarregado opcional no ato da inscrição"
+    "Formulário rejeita ausência de E-mail, Município/Bairro e Alergias, exige encarregado para menores e permite encarregado opcional para adultos"
   );
 
   // 32.4 Modo Secretaria: Aspirante dispensa Data de Admissão, mas Embaixador/Líder exigem Data de Admissão e todos exigem Equipa
@@ -2070,6 +2078,7 @@ function runTests() {
     investitureDate: '',
     professionalCourse: 'Ensino Secundário',
     joinedDate: '',
+    acceptedCommitment: true,
     documentDeliveryMethod: 'presencial',
   };
 
@@ -3294,6 +3303,7 @@ function runTests() {
     investitureDate: '2024-06-01',
     professionalCourse: '',
     joinedDate: '',
+    acceptedCommitment: true,
     documentDeliveryMethod: 'presencial',
   };
 
@@ -3407,6 +3417,7 @@ function runTests() {
     investitureDate: '2024-06-15',
     professionalCourse: 'Contabilidade',
     joinedDate: '',
+    acceptedCommitment: true,
     documentDeliveryMethod: 'anexar_digital',
     biDocumentFileName: 'bi-beatriz.pdf',
     biDocumentBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
@@ -7480,6 +7491,7 @@ function runTests() {
     identityCardExpiryDate: '2030-05-14',
     allergiesOrMedicalNotes: 'Nenhuma',
     documentDeliveryMethod: 'presencial',
+    acceptedCommitment: true,
     status: 'pendente',
   };
 

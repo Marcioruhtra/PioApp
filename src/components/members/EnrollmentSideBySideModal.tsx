@@ -29,6 +29,7 @@ import {
   EnrollmentDocumentRequestMode,
   EnrollmentEditScope,
   EnrollmentRequestedDocItem,
+  EnrollmentReviewChecklistKey,
   MemberEnrollmentRequest,
   PaymentReceipt,
   PaymentProofReport,
@@ -39,6 +40,11 @@ import { ViewingDocumentPayload } from '../common/DocumentViewerModal';
 import { StoredQualityPill } from '../common/AttachmentQualityBadge';
 import { useCloudBlobSrc } from '../common/CloudImage';
 import { EnrollmentStatusCard } from './EnrollmentStatusCard';
+import {
+  EnrollmentVerificationChecklist,
+  countCompletedEnrollmentChecklist,
+  ENROLLMENT_CHECKLIST_ITEMS,
+} from './EnrollmentVerificationChecklist';
 import {
   ALL_ENROLLMENT_EDIT_SCOPES,
   ENROLLMENT_DOC_ITEM_LABELS,
@@ -119,6 +125,7 @@ export const EnrollmentSideBySideModal: React.FC<EnrollmentSideBySideModalProps>
 }) => {
   const {
     updateEnrollmentReviewMessage,
+    updateEnrollmentReviewChecklist,
     toggleEnrollmentCandidateEdit,
     requestEnrollmentDocuments,
     confirmEnrollmentDocumentsDelivered,
@@ -568,6 +575,36 @@ export const EnrollmentSideBySideModal: React.FC<EnrollmentSideBySideModalProps>
                   )}
                 </div>
               </div>
+            )}
+
+            {/* Checklist Rápida de Conferência */}
+            {isReviewable && canApproveEnrollments && (
+              <EnrollmentVerificationChecklist
+                request={request}
+                nowTick={nowTick}
+                compact
+                onFocusAttachment={(slot) => setActiveSlot(slot)}
+                onToggleItem={(key: EnrollmentReviewChecklistKey, checked: boolean) => {
+                  const res = updateEnrollmentReviewChecklist(request.id, { [key]: checked });
+                  if (res.success && res.request) {
+                    onUpdatedRequest(res.request);
+                  } else if (!res.success && res.error) {
+                    showFeedback('error', res.error);
+                  }
+                }}
+                onToggleAll={(checked: boolean) => {
+                  const payload = ENROLLMENT_CHECKLIST_ITEMS.reduce(
+                    (acc, item) => ({ ...acc, [item.key]: checked }),
+                    {} as Partial<Record<EnrollmentReviewChecklistKey, boolean>>
+                  );
+                  const res = updateEnrollmentReviewChecklist(request.id, payload);
+                  if (res.success && res.request) {
+                    onUpdatedRequest(res.request);
+                  } else if (!res.success && res.error) {
+                    showFeedback('error', res.error);
+                  }
+                }}
+              />
             )}
 
             {/* Ficha Completa de Dados do Candidato */}
@@ -1486,6 +1523,10 @@ export const EnrollmentSideBySideModal: React.FC<EnrollmentSideBySideModalProps>
             )}
             {isReviewable && canApproveEnrollments && (
               <>
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums px-1">
+                  Conferência: {countCompletedEnrollmentChecklist(request.reviewChecklist)}/
+                  {ENROLLMENT_CHECKLIST_ITEMS.length}
+                </span>
                 <button
                   type="button"
                   onClick={() => onOpenReject(request)}

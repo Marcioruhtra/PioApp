@@ -6,7 +6,6 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Globe,
   MessageSquare,
   Printer,
   QrCode,
@@ -14,26 +13,6 @@ import {
   X,
 } from 'lucide-react';
 import { formatKz } from '../../utils/currency';
-
-const CUSTOM_DOMAIN_STORAGE_KEY = 'club_public_share_domain_v1';
-
-const normalizePublicBaseUrl = (rawDomain: string, browserFallback: string): { url: string; isCustomValid: boolean } => {
-  const trimmed = rawDomain.trim();
-  if (!trimmed) {
-    return { url: browserFallback, isCustomValid: false };
-  }
-  const withProtocol = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  try {
-    const parsed = new URL(withProtocol);
-    const cleanPath = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.replace(/\/+$/, '') : '';
-    return {
-      url: `${parsed.origin}${cleanPath}`,
-      isCustomValid: Boolean(parsed.hostname && parsed.hostname.includes('.')),
-    };
-  } catch {
-    return { url: browserFallback, isCustomValid: false };
-  }
-};
 
 export type EnrollmentShareTargetMode = 'nova' | 'reconfirmacao' | 'estado' | 'portal';
 
@@ -116,14 +95,6 @@ export const EnrollmentSharePosterModal: React.FC<EnrollmentSharePosterModalProp
     : 'estado';
 
   const [targetMode, setTargetMode] = useState<EnrollmentShareTargetMode>(defaultMode);
-  const [customDomain, setCustomDomain] = useState<string>(() => {
-    if (typeof window === 'undefined') return '';
-    try {
-      return window.localStorage.getItem(CUSTOM_DOMAIN_STORAGE_KEY) || '';
-    } catch {
-      return '';
-    }
-  });
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedState, setCopiedState] = useState<'link' | 'message' | null>(null);
 
@@ -133,37 +104,11 @@ export const EnrollmentSharePosterModal: React.FC<EnrollmentSharePosterModalProp
     setCopiedState(null);
   }, [isOpen, defaultMode]);
 
-  const handleCustomDomainChange = (value: string) => {
-    setCustomDomain(value);
-    try {
-      if (value.trim()) {
-        window.localStorage.setItem(CUSTOM_DOMAIN_STORAGE_KEY, value.trim());
-      } else {
-        window.localStorage.removeItem(CUSTOM_DOMAIN_STORAGE_KEY);
-      }
-    } catch {
-      // Ignora erro caso localStorage esteja restrito
-    }
-  };
-
-  const browserBaseUrl = useMemo(() => {
-    if (typeof window === 'undefined') return '';
-    const cleanPath =
-      window.location.pathname && window.location.pathname !== '/'
-        ? window.location.pathname.replace(/\/+$/, '')
-        : '';
-    return `${window.location.origin}${cleanPath}`;
-  }, []);
-
-  const resolvedBase = useMemo(
-    () => normalizePublicBaseUrl(customDomain, browserBaseUrl),
-    [customDomain, browserBaseUrl]
-  );
-
   const targetUrl = useMemo(() => {
-    if (!resolvedBase.url) return '';
-    return `${resolvedBase.url}/?inscri=${targetMode}`;
-  }, [resolvedBase.url, targetMode]);
+    if (typeof window === 'undefined') return '';
+    const base = `${window.location.origin}${window.location.pathname}`;
+    return `${base}?inscri=${targetMode}`;
+  }, [targetMode]);
 
   useEffect(() => {
     if (!isOpen || !targetUrl) return;
@@ -327,30 +272,6 @@ export const EnrollmentSharePosterModal: React.FC<EnrollmentSharePosterModalProp
                 <span>Imprimir Cartaz A4</span>
               </button>
             </div>
-          </div>
-
-          {/* Domínio personalizado opcional */}
-          <div className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 flex flex-col sm:flex-row sm:items-center gap-2">
-            <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shrink-0">
-              <Globe className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
-              <span>Domínio Público (Opcional):</span>
-            </label>
-            <input
-              type="text"
-              value={customDomain}
-              onChange={(e) => handleCustomDomainChange(e.target.value)}
-              placeholder={`Ex: https://meuclube.ao (vazio usa o domínio atual)`}
-              className="flex-1 px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white placeholder-slate-400"
-            />
-            {customDomain.trim() && (
-              <button
-                type="button"
-                onClick={() => handleCustomDomainChange('')}
-                className="px-2.5 py-1.5 rounded-md text-[11px] font-semibold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Usar domínio atual
-              </button>
-            )}
           </div>
 
           {/* Link direto + botões de cópia/WhatsApp */}

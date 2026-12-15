@@ -3,6 +3,7 @@ import { AttachmentQualityStatus, Member, PaymentMethod } from '../../types';
 import {
   buildQuickUnchangedReconfirmationInput,
   ENROLLMENT_PAYMENT_METHOD_OPTIONS,
+  evaluateMemberReconfirmationPeriodLock,
   evaluateQuickReconfirmationEligibility,
   isAutoArchivedForNonReconfirmation,
   MemberReconfirmationInput,
@@ -169,15 +170,25 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
   const [feeAttachmentError, setFeeAttachmentError] = useState<string | null>(null);
   const [feeNotes, setFeeNotes] = useState<string>('');
 
-  const alreadyReconfirmedThisPeriod = Boolean(
-    currentPeriodId && member.lastReconfirmedPeriodId === currentPeriodId
-  );
+  const effectiveEnrollmentConfig =
+    currentPeriodId && !state.settings.enrollmentConfig?.periodId
+      ? {
+          isOpen: true,
+          ...(state.settings.enrollmentConfig || {}),
+          periodId: currentPeriodId,
+        }
+      : state.settings.enrollmentConfig;
+  const reconfirmationLock = evaluateMemberReconfirmationPeriodLock({
+    member,
+    enrollmentConfig: effectiveEnrollmentConfig,
+    reconfirmationRequests: state.reconfirmationRequests,
+  });
+  const alreadyReconfirmedThisPeriod =
+    reconfirmationLock.isLocked && reconfirmationLock.reason === 'already_reconfirmed';
   const biValidity = evaluateIdentityCardValidity(member.identityCardExpiryDate);
   const eligibility = evaluateQuickReconfirmationEligibility(member);
 
-  const pendingReviewRequest = (state.reconfirmationRequests || []).find(
-    (r) => r.memberId === member.id && r.status === 'pendente'
-  );
+  const pendingReviewRequest = reconfirmationLock.pendingReviewRequest;
 
   const initialData: Partial<MemberRegistrationFormData> = {
     manualNumber: member.manualNumber,
@@ -245,6 +256,13 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
   };
 
   const handleQuickConfirm = async () => {
+    if (reconfirmationLock.isLocked) {
+      setQuickError(
+        reconfirmationLock.message ||
+          'Já realizou a sua reconfirmação neste período. Só é permitida uma reconfirmação por período aberto.'
+      );
+      return;
+    }
     if (!eligibility.canQuickReconfirm || isQuickSubmitting) return;
     setQuickError(null);
 
@@ -340,6 +358,14 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
   };
 
   const handleFormSubmit = async (data: MemberRegistrationFormData) => {
+    if (reconfirmationLock.isLocked) {
+      return {
+        success: false,
+        error:
+          reconfirmationLock.message ||
+          'Já realizou a sua reconfirmação neste período. Só é permitida uma reconfirmação por período aberto.',
+      };
+    }
     const reconfInput: MemberReconfirmationInput = {
       fullName: data.fullName,
       birthDate: data.birthDate,
@@ -446,52 +472,88 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
         </p>
       </div>
 
-      {alreadyFeeSettledThisPeriod && (
-        <div className="p-3 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200 text-xs flex items-start gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
-          <div>
-            <span className="font-bold">
-              {member.reconfirmationFeeStatus === 'isento_diretor'
-                ? 'Taxa de Inscrição na Reconfirmação Atenuada (Dispensada pelo Diretor):'
-                : 'Taxa de Inscrição na Reconfirmação Confirmada pela Tesouraria:'}
-            </span>{' '}
-            Já não é necessário efetuar novo pagamento da taxa neste período de reconfirmação.
+      {reconfirmationLock.isLocked ? (
+        <div className="space-y-4">
+          <div
+            className={`p-4 rounded-xl border text-xs space-y-2 ${
+              reconfirmationLock.reason === 'pending_review'
+                ? 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200'
+                : 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              {reconfirmationLock.reason === 'pending_review' ? (
+                <Clock className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+              )}
+              <div className="space-y-1">
+                <h5 className="text-sm font-black">
+                  {reconfirmationLock.reason === 'pending_review'
+                    ? `Reconfirmação em Análise pela Secretaria (${pendingReviewRequest?.id || ''})`
+                    : 'Reconfirmação Já Concluída Neste Período'}
+                </h5>
+                <p className="text-xs leading-relaxed">
+                  {reconfirmationLock.message ||
+                    'Só é permitida uma reconfirmação por período aberto.'}
+                </p>
+                {reconfirmationLock.reason === 'pending_review' && pendingReviewRequest && (
+                  <p className="text-[11px] opacity-90">
+                    Submetida em <strong>{formatDateTimeAO(pendingReviewRequest.submittedAt)}</strong> com{' '}
+                    <strong>{pendingReviewRequest.changedFields.length} alteração(ões)</strong>. Aguarde a validação da Secretaria.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="px-4 py-2 text-xs font-bold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
+            >
+              Fechar
+            </button>
           </div>
         </div>
-      )}
+      ) : (
+        <>
+          {alreadyFeeSettledThisPeriod && (
+            <div className="p-3 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200 text-xs flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">
+                  {member.reconfirmationFeeStatus === 'isento_diretor'
+                    ? 'Taxa de Inscrição na Reconfirmação Atenuada (Dispensada pelo Diretor):'
+                    : 'Taxa de Inscrição na Reconfirmação Confirmada pela Tesouraria:'}
+                </span>{' '}
+                Já não é necessário efetuar novo pagamento da taxa neste período de reconfirmação.
+              </div>
+            </div>
+          )}
 
-      {pendingReviewRequest && (
-        <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 text-xs flex items-start gap-2">
-          <Clock className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
-          <div>
-            <span className="font-bold">Pedido de Alteração em Análise ({pendingReviewRequest.id}):</span>{' '}
-            Já submeteu {pendingReviewRequest.changedFields.length} alteração(ões) para validação da Secretaria em{' '}
-            <strong>{formatDateTimeAO(pendingReviewRequest.submittedAt)}</strong>. Se confirmar sem alterações agora, mantém os dados atuais; ou pode editar novamente para atualizar o pedido pendente.
-          </div>
-        </div>
-      )}
+          {biValidity.isExpired && (
+            <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-rose-900 dark:text-rose-200 text-xs flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">B.I. Expirado:</span> O seu Bilhete de Identidade expirou em{' '}
+                <strong>{formatDateAO(member.identityCardExpiryDate)}</strong>. Atualize a data de validade e anexe o documento renovado se já tiver tratado.
+              </div>
+            </div>
+          )}
 
-      {biValidity.isExpired && (
-        <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-rose-900 dark:text-rose-200 text-xs flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0 mt-0.5" />
-          <div>
-            <span className="font-bold">B.I. Expirado:</span> O seu Bilhete de Identidade expirou em{' '}
-            <strong>{formatDateAO(member.identityCardExpiryDate)}</strong>. Atualize a data de validade e anexe o documento renovado se já tiver tratado.
-          </div>
-        </div>
-      )}
+          {!biValidity.isExpired && biValidity.isExpiringSoon && (
+            <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 text-xs flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">Aviso Preventivo do B.I.:</span> O seu B.I. vence em{' '}
+                <strong>{formatDateAO(member.identityCardExpiryDate)}</strong> ({biValidity.label}). Pode concluir a reconfirmação em 1 clique agora, mas lembre-se de atualizar a ficha assim que renovar o documento.
+              </div>
+            </div>
+          )}
 
-      {!biValidity.isExpired && biValidity.isExpiringSoon && (
-        <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 text-xs flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
-          <div>
-            <span className="font-bold">Aviso Preventivo do B.I.:</span> O seu B.I. vence em{' '}
-            <strong>{formatDateAO(member.identityCardExpiryDate)}</strong> ({biValidity.label}). Pode concluir a reconfirmação em 1 clique agora, mas lembre-se de atualizar a ficha assim que renovar o documento.
-          </div>
-        </div>
-      )}
-
-      {viewMode === 'summary' ? (
+          {viewMode === 'summary' ? (
         <div className="space-y-4">
           {/* Bloco do Cartão-Resumo Visual */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 space-y-4 text-xs shadow-xs">
@@ -1171,6 +1233,8 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
             submitLabel="Submeter Reconfirmação Atualizada"
           />
         </div>
+      )}
+        </>
       )}
     </div>
   );

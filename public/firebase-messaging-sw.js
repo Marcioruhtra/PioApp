@@ -2,7 +2,7 @@ importScripts('https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js'
 importScripts('https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js');
 
 firebase.initializeApp({
-  apiKey: "AIzaSyA2u0hX8pK2wN6Q9zL3vE8rT4yF7cH1mJ0",
+  apiKey: "AIzaSyCcHAQpHxISyjCZIk35UluCwYE77A37PNw",
   authDomain: "gen-lang-client-0771186673.firebaseapp.com",
   projectId: "gen-lang-client-0771186673",
   storageBucket: "gen-lang-client-0771186673.firebasestorage.app",

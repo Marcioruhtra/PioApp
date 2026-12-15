@@ -193,6 +193,10 @@ export function isAllowedEnrollmentPaymentMethod(method?: string): boolean {
 export interface EnrollmentValidationOptions {
   enrollmentConfig?: EnrollmentScheduleConfig;
   requireEnrollmentFeeCheck?: boolean;
+  skipGuardianCheck?: boolean;
+  skipCommitmentCheck?: boolean;
+  skipBiExpiryCheck?: boolean;
+  skipMedicalCheck?: boolean;
 }
 
 export function generateNextMemberId(members: Member[]): string {
@@ -272,7 +276,7 @@ export function validateRegistrationFields(
   if (!cleanBI) {
     return { valid: false, error: 'O Número do B.I. (Angola) é obrigatório.' };
   }
-  if (!cleanBiExpiry) {
+  if (!cleanBiExpiry && !options?.skipBiExpiryCheck) {
     return { valid: false, error: 'A Data de Validade do B.I. é obrigatória.' };
   }
   if (!cleanPhone) {
@@ -298,7 +302,7 @@ export function validateRegistrationFields(
     };
   }
 
-  if (!data.acceptedCommitment) {
+  if (!data.acceptedCommitment && !options?.skipCommitmentCheck) {
     return {
       valid: false,
       error: 'É obrigatório ler e aceitar o Termo de Compromisso Pessoal (Adolescente ou Adulto) para prosseguir.',
@@ -319,7 +323,7 @@ export function validateRegistrationFields(
     return { valid: false, error: 'O Telefone do Encarregado é obrigatório.' };
   }
 
-  if (!cleanMedical) {
+  if (!cleanMedical && !options?.skipMedicalCheck) {
     return {
       valid: false,
       error: 'O campo de Alergias ou Cuidados Médicos é obrigatório (caso não possua, indique "Nenhuma").',
@@ -369,7 +373,7 @@ export function validateRegistrationFields(
 
     const ageYears = calculateAgeYears(cleanBirth);
     const isMinor = ageYears !== null && ageYears < 18;
-    if (isMinor && (!cleanGuardianName || !cleanGuardianPhone)) {
+    if (isMinor && (!cleanGuardianName || !cleanGuardianPhone) && !options?.skipGuardianCheck) {
       return {
         valid: false,
         error:
@@ -2370,13 +2374,100 @@ export function isAutoArchivedForNonReconfirmation(
   return String(member.archiveReason || '').trim() === AUTO_ARCHIVE_NO_RECONFIRMATION_REASON;
 }
 
+export interface MemberReconfirmationPeriodLock {
+  isLocked: boolean;
+  reason?: 'already_reconfirmed' | 'pending_review';
+  message?: string;
+  pendingReviewRequest?: MemberReconfirmationReviewRequest;
+}
+
+/**
+ * Verifica se o membro já realizou a reconfirmação neste período aberto
+ * (concluída ou com alteração em análise pela Secretaria).
+ * Regra: só é permitida 1 reconfirmação por membro em cada período aberto.
+ */
+export function evaluateMemberReconfirmationPeriodLock(params: {
+  member?: Member | null;
+  enrollmentConfig?: EnrollmentScheduleConfig;
+  reconfirmationRequests?: MemberReconfirmationReviewRequest[];
+}): MemberReconfirmationPeriodLock {
+  const { member, enrollmentConfig, reconfirmationRequests = [] } = params;
+  if (!member) {
+    return { isLocked: false };
+  }
+
+  const periodId = enrollmentConfig?.periodId;
+  const openedAt = enrollmentConfig?.openedAt;
+
+  const matchesCurrentPeriod = (candidatePeriodId?: string, timestamp?: string): boolean => {
+    if (periodId) {
+      if (candidatePeriodId) return candidatePeriodId === periodId;
+      return Boolean(openedAt && timestamp && timestamp >= openedAt);
+    }
+    return Boolean(openedAt && timestamp && timestamp >= openedAt);
+  };
+
+  const validatedReviewThisPeriod = reconfirmationRequests.find(
+    (r) =>
+      r.memberId === member.id &&
+      r.status === 'validado' &&
+      matchesCurrentPeriod(r.periodId, r.reviewedAt || r.submittedAt)
+  );
+
+  const alreadyReconfirmed =
+    (Boolean(periodId) && member.lastReconfirmedPeriodId === periodId) ||
+    (!periodId && Boolean(openedAt && member.lastReconfirmedAt && member.lastReconfirmedAt >= openedAt)) ||
+    Boolean(validatedReviewThisPeriod);
+
+  if (alreadyReconfirmed) {
+    const completedAtLabel = member.lastReconfirmedAt
+      ? ` em ${formatDateTimeAO(member.lastReconfirmedAt)}`
+      : '';
+    return {
+      isLocked: true,
+      reason: 'already_reconfirmed',
+      message: `Já realizou a sua reconfirmação neste período${completedAtLabel}. Só é permitida uma reconfirmação por período aberto.`,
+    };
+  }
+
+  const pendingReview = reconfirmationRequests.find(
+    (r) =>
+      r.memberId === member.id &&
+      r.status === 'pendente' &&
+      (periodId
+        ? !r.periodId || r.periodId === periodId
+        : !openedAt || !r.submittedAt || r.submittedAt >= openedAt)
+  );
+
+  if (pendingReview) {
+    return {
+      isLocked: true,
+      reason: 'pending_review',
+      pendingReviewRequest: pendingReview,
+      message: `Já submeteu a sua reconfirmação neste período (${pendingReview.id}), que se encontra em análise na Secretaria. Só é permitida uma reconfirmação por período aberto.`,
+    };
+  }
+
+  return { isLocked: false };
+}
+
 export function findMemberForReconfirmation(
   members: Member[],
   identityCardOrManualNumber: string,
-  birthDate: string
+  birthDate: string,
+  options?: {
+    enrollmentConfig?: EnrollmentScheduleConfig;
+    reconfirmationRequests?: MemberReconfirmationReviewRequest[];
+  }
 ):
   | { found: true; member: Member }
-  | { found: false; archived?: boolean; error: string } {
+  | {
+      found: false;
+      archived?: boolean;
+      alreadyReconfirmed?: boolean;
+      lockReason?: 'already_reconfirmed' | 'pending_review';
+      error: string;
+    } {
   const rawIdentifier = String(identityCardOrManualNumber || '').trim();
   const cleanBI = normalizeIdentityCardNumber(rawIdentifier);
   const cleanManual = rawIdentifier.toUpperCase();
@@ -2417,6 +2508,24 @@ export function findMemberForReconfirmation(
       found: false,
       error: 'A sua ficha encontra-se com estado Transferido e não está elegível para reconfirmação.',
     };
+  }
+
+  if (options?.enrollmentConfig || options?.reconfirmationRequests) {
+    const lock = evaluateMemberReconfirmationPeriodLock({
+      member: matched,
+      enrollmentConfig: options.enrollmentConfig,
+      reconfirmationRequests: options.reconfirmationRequests,
+    });
+    if (lock.isLocked) {
+      return {
+        found: false,
+        alreadyReconfirmed: true,
+        lockReason: lock.reason,
+        error:
+          lock.message ||
+          'Já realizou a sua reconfirmação neste período. Só é permitida uma reconfirmação por período aberto.',
+      };
+    }
   }
 
   return { found: true, member: matched };
@@ -3937,6 +4046,10 @@ export function applyCandidateEnrollmentUpdate(
 
   const fieldsCheck = validateRegistrationFields(mergedSubmission, 'self_enrollment', {
     requireEnrollmentFeeCheck: false,
+    skipGuardianCheck: !canEdit('encarregado_emergencia'),
+    skipCommitmentCheck: req.acceptedCommitment !== undefined,
+    skipBiExpiryCheck: !canEdit('identificacao') && !mergedSubmission.identityCardExpiryDate,
+    skipMedicalCheck: !canEdit('categoria_saude') && !mergedSubmission.allergiesOrMedicalNotes,
   });
   if (!fieldsCheck.valid || !fieldsCheck.resolvedManualNumber) {
     return {

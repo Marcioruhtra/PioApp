@@ -41,25 +41,25 @@ export const SuggestionsModule: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
-        <h1 className="text-xl font-black text-slate-900">Sugestões dos Membros</h1>
-        <p className="text-xs text-slate-500 mt-1">Gestão de sugestões confidenciais enviadas pelos membros.</p>
+      <div className="bg-white dark:bg-slate-900 p-6 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <h1 className="text-xl font-black text-slate-900 dark:text-white">Sugestões dos Membros</h1>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Gestão de sugestões confidenciais enviadas pelos membros.</p>
       </div>
 
       <div className="grid gap-4">
-        {suggestions.length === 0 && <p className="text-xs text-slate-500 p-4">Nenhuma sugestão enviada.</p>}
+        {suggestions.length === 0 && <p className="text-xs text-slate-500 dark:text-slate-400 p-4">Nenhuma sugestão enviada.</p>}
         {suggestions.map(s => {
-          const badge = STATUS_BADGE[s.status] || { label: s.status, cls: 'bg-slate-100 text-slate-700' };
+          const badge = STATUS_BADGE[s.status] || { label: s.status, cls: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300' };
           return (
-            <div key={s.id} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+            <div key={s.id} className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-900">{s.subject}</span>
+                <span className="font-bold text-slate-900 dark:text-white">{s.subject}</span>
                 <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${badge.cls}`}>
                   {badge.label}
                 </span>
               </div>
-              <p className="text-xs text-slate-600">{s.content}</p>
-              <div className="text-[10px] text-slate-400">
+              <p className="text-xs text-slate-600 dark:text-slate-300">{s.content}</p>
+              <div className="text-[10px] text-slate-400 dark:text-slate-500">
                 De: {s.isAnonymous ? 'Anónimo' : s.memberName} em {formatDateAO(s.createdAt)}
               </div>
               
@@ -67,7 +67,7 @@ export const SuggestionsModule: React.FC = () => {
                 {s.status === 'pendente' && (
                   <button
                     onClick={() => markSuggestionAsViewed(s.id)}
-                    className="text-[11px] font-semibold text-blue-900 underline cursor-pointer"
+                    className="text-[11px] font-semibold text-blue-900 dark:text-blue-400 underline cursor-pointer"
                   >
                     Marcar como Visualizado
                   </button>
@@ -78,7 +78,7 @@ export const SuggestionsModule: React.FC = () => {
                       setActiveSuggestion(s.id);
                       setReplyError(null);
                     }}
-                    className="text-[11px] font-semibold text-indigo-900 underline cursor-pointer"
+                    className="text-[11px] font-semibold text-indigo-900 dark:text-indigo-400 underline cursor-pointer"
                   >
                     Responder
                   </button>
@@ -86,7 +86,7 @@ export const SuggestionsModule: React.FC = () => {
               </div>
 
               {s.responseContent && (
-                <div className="bg-emerald-50 p-3 rounded-lg text-xs text-emerald-900">
+                <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 rounded-lg text-xs text-emerald-900 dark:text-emerald-200">
                   <p className="font-bold">Resposta do Diretor:</p>
                   {s.responseContent}
                 </div>
@@ -95,12 +95,12 @@ export const SuggestionsModule: React.FC = () => {
               {activeSuggestion === s.id && (
                 <div className="space-y-2 pt-2">
                   {replyError && (
-                    <p className="text-[11px] font-semibold text-rose-700">{replyError}</p>
+                    <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-400">{replyError}</p>
                   )}
                   <textarea 
                     value={response} 
                     onChange={e => setResponse(e.target.value)} 
-                    className="w-full p-2 border border-slate-300 rounded text-xs"
+                    className="w-full p-2 border border-slate-300 dark:border-slate-700 rounded text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                     placeholder="Escreva a sua resposta..."
                   />
                   <div className="flex items-center gap-2">
@@ -117,7 +117,7 @@ export const SuggestionsModule: React.FC = () => {
                         setResponse('');
                         setReplyError(null);
                       }}
-                      className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded cursor-pointer"
+                      className="px-3 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded cursor-pointer"
                     >
                       Cancelar
                     </button>

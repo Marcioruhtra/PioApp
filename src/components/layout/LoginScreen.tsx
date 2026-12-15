@@ -33,6 +33,7 @@ import {
 } from '../../utils/officialPdfDownload';
 import {
   evaluateEnrollmentAvailability,
+  evaluateMemberReconfirmationPeriodLock,
   findMemberForReconfirmation,
   getAccountLoginBlockReason,
   lookupMemberOrEnrollmentStatus,
@@ -86,6 +87,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [reconfLookupId, setReconfLookupId] = useState('');
   const [reconfLookupBirth, setReconfLookupBirth] = useState('');
   const [reconfLookupError, setReconfLookupError] = useState<string | null>(null);
+  const [reconfLookupAlreadyDone, setReconfLookupAlreadyDone] = useState(false);
   const [reconfTargetMember, setReconfTargetMember] = useState<Member | null>(null);
   const [reconfirmedMember, setReconfirmedMember] = useState<Member | null>(null);
   const [reconfPendingReview, setReconfPendingReview] = useState<MemberReconfirmationReviewRequest | null>(null);
@@ -473,12 +475,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const handleLookupMemberForReconfirmation = async (e: React.FormEvent) => {
     e.preventDefault();
     setReconfLookupError(null);
+    setReconfLookupAlreadyDone(false);
     setIsSearchingReconf(true);
     let members = state.members || [];
     let requests = state.enrollmentRequests || [];
     let currentYear = state.settings.currentYear || getAngolaCurrentYear();
     let deletions = state.deletionRequests || [];
     let auditLogs = state.auditLogs || [];
+    let enrollmentConfig = state.settings.enrollmentConfig;
+    let reconfirmationRequests = state.reconfirmationRequests || [];
 
     try {
       if (db && (db as any).app) {
@@ -494,12 +499,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               if (Array.isArray(cloudData.deletionRequests)) deletions = cloudData.deletionRequests;
               if (Array.isArray(cloudData.auditLogs)) auditLogs = cloudData.auditLogs;
               if (cloudData.settings?.currentYear) currentYear = cloudData.settings.currentYear;
+              if (cloudData.settings?.enrollmentConfig) {
+                enrollmentConfig = cloudData.settings.enrollmentConfig;
+              }
+              if (Array.isArray(cloudData.reconfirmationRequests)) {
+                reconfirmationRequests = cloudData.reconfirmationRequests;
+              }
               syncFromCloud(cloudData);
             }
           }
         } catch {
           // Usa estado local em cache
         }
+      }
+
+      const freshAvailability = evaluateEnrollmentAvailability(enrollmentConfig);
+      if (!freshAvailability.isReconfirmationOpen) {
+        setReconfTargetMember(null);
+        setReconfLookupError('O período de reconfirmação de dados dos membros não está aberto neste momento.');
+        return;
       }
 
       const reconciled = reconcileApprovedEnrollmentsWithMembers(
@@ -509,12 +527,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         deletions,
         auditLogs
       );
-      const res = findMemberForReconfirmation(reconciled.members, reconfLookupId, reconfLookupBirth);
+      const res = findMemberForReconfirmation(reconciled.members, reconfLookupId, reconfLookupBirth, {
+        enrollmentConfig,
+        reconfirmationRequests,
+      });
       if (res.found) {
         setReconfTargetMember(res.member);
         setReconfirmedMember(null);
+        setReconfLookupAlreadyDone(false);
       } else {
         setReconfTargetMember(null);
+        setReconfLookupAlreadyDone(Boolean('alreadyReconfirmed' in res && res.alreadyReconfirmed));
         setReconfLookupError(res.error);
       }
     } finally {
@@ -1211,9 +1234,41 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </p>
 
                 {reconfLookupError && (
-                  <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-lg flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{reconfLookupError}</span>
+                  <div
+                    className={`p-3 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                      reconfLookupAlreadyDone
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                        : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      {reconfLookupAlreadyDone ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700 dark:text-emerald-400" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      )}
+                      <span>{reconfLookupError}</span>
+                    </div>
+                    {reconfLookupAlreadyDone && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusLookupBI(reconfLookupId);
+                          setStatusLookupBirth(reconfLookupBirth);
+                          const matchedLookup = lookupMemberOrEnrollmentStatus(
+                            state.members || [],
+                            state.enrollmentRequests || [],
+                            reconfLookupId,
+                            reconfLookupBirth
+                          );
+                          setLookupResult(matchedLookup || 'not_found');
+                          setEnrollmentModalTab('status');
+                        }}
+                        className="px-3 py-1.5 text-[11px] font-bold bg-white dark:bg-slate-800 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-slate-700 rounded-lg shrink-0 cursor-pointer"
+                      >
+                        Consultar Estado / Comprovativo
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -1227,6 +1282,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       onChange={(e) => {
                         setReconfLookupId(e.target.value);
                         setReconfLookupError(null);
+                        setReconfLookupAlreadyDone(false);
                       }}
                       className="w-full p-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded font-mono uppercase focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
                       required
@@ -1240,6 +1296,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       onChange={(e) => {
                         setReconfLookupBirth(e.target.value);
                         setReconfLookupError(null);
+                        setReconfLookupAlreadyDone(false);
                       }}
                       className="w-full p-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded focus:ring-1 focus:ring-blue-900 dark:focus:ring-blue-400"
                       required
@@ -1313,12 +1370,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   reconfirmationInfo={{
                     isReconfirmationOpen: enrollmentAvailability.isReconfirmationOpen,
                     periodId: enrollmentAvailability.periodId,
-                    onStartReconfirmation: (m) => {
-                      setReconfTargetMember(m);
-                      setReconfirmedMember(null);
-                      setReconfLookupError(null);
-                      setEnrollmentModalTab('reconfirmation');
-                    },
+                    onStartReconfirmation: !evaluateMemberReconfirmationPeriodLock({
+                      member: lookupResult.member,
+                      enrollmentConfig: state.settings.enrollmentConfig,
+                      reconfirmationRequests: state.reconfirmationRequests,
+                    }).isLocked
+                      ? (m) => {
+                          setReconfTargetMember(m);
+                          setReconfirmedMember(null);
+                          setReconfLookupError(null);
+                          setReconfLookupAlreadyDone(false);
+                          setEnrollmentModalTab('reconfirmation');
+                        }
+                      : undefined,
                   }}
                   selfServiceAccount={{
                     users: state.users,

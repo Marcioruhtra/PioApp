@@ -25,6 +25,7 @@ self.addEventListener('fetch', (event) => {
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/node_modules') ||
     url.pathname.startsWith('/src') ||
     url.pathname.includes('vite') ||

@@ -73,7 +73,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, onOpenNotificat
           </button>
 
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-            <img src="/assets/aistudio/IMG_3033_9ef579ca.PNG" alt="Logo" className="w-8 h-8 sm:w-10 sm:h-10 object-contain shrink-0" />
+            <img src="/assets/aistudio/logo.png" alt="Logo" className="w-8 h-8 sm:w-10 sm:h-10 object-contain shrink-0" />
             <div className="flex flex-col min-w-0">
               <span className="text-[10px] sm:text-xs uppercase tracking-wider text-blue-400 font-semibold font-mono truncate max-w-[150px] xs:max-w-[220px] sm:max-w-none">
                 CLUBE DE EMBAIXADORES PIONEIROS D'ALVORADA

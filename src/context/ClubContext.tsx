@@ -57,6 +57,8 @@ import {
   TreasuryAccountTransfer,
   AccountSplitConfig,
   EnrollmentCompletionCertificate,
+  EnrollmentReviewChecklistKey,
+  EnrollmentReviewChecklistState,
 } from '../types';
 import { offloadLargeBlobsFromCloudState } from '../services/cloudBlobService';
 import {
@@ -166,6 +168,7 @@ import {
   reconcileApprovedEnrollmentsWithMembers,
   validateEnrollmentScheduleInput,
   evaluateEnrollmentAvailability,
+  evaluateMemberReconfirmationPeriodLock,
   formatScheduleDateTimeLabel,
   applyMemberReconfirmation,
   finalizeEndedEnrollmentPeriod,
@@ -287,6 +290,10 @@ interface ClubContextValue {
   updateEnrollmentReviewMessage: (
     requestId: string,
     reviewMessage: string
+  ) => { success: boolean; request?: MemberEnrollmentRequest; error?: string };
+  updateEnrollmentReviewChecklist: (
+    requestId: string,
+    updates: Partial<Record<EnrollmentReviewChecklistKey, boolean>>
   ) => { success: boolean; request?: MemberEnrollmentRequest; error?: string };
   requestEnrollmentDocuments: (
     requestId: string,
@@ -1366,17 +1373,17 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await updateDoc(mainStateDocRef, diffResult.payload);
         } catch (updateErr: any) {
           if (String(updateErr?.code || '') === 'not-found') {
-            await setDoc(mainStateDocRef, serializedPayload, { merge: true });
+            await setDoc(mainStateDocRef, payloadToSend, { merge: true });
           } else {
             throw updateErr;
           }
         }
       } else {
-        await setDoc(mainStateDocRef, serializedPayload, { merge: true });
+        await setDoc(mainStateDocRef, payloadToSend, { merge: true });
       }
 
       lastPushTimestampMsRef.current = Date.now();
-      lastConfirmedCloudFieldsRef.current = serializedPayload;
+      lastConfirmedCloudFieldsRef.current = payloadToSend;
       lastMonotonicTimestampRef.current = syncTimestamp;
       lastPushedUpdatedAtRef.current = syncTimestamp;
       pendingOfflineStateRef.current = null;
@@ -2068,17 +2075,6 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const matching = state.users.find((u) => u.role === role);
     if (matching) {
       setCurrentUser(matching);
-    } else {
-      // Cria temporário se não existir
-      const mockUser: UserAccount = {
-        id: `USR-${role.toUpperCase()}`,
-        email: `${role}@clubedalvorada.ao`,
-        name: `Operador (${role})`,
-        role,
-        active: true,
-        createdAt: getNowISOString(),
-      };
-      setCurrentUser(mockUser);
     }
   };
 
@@ -2991,6 +2987,61 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ...state,
       enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
       auditLogs: [auditEntry, ...state.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(newState);
+    saveStateToStorage(newState);
+    pushToFirestore(newState);
+
+    return { success: true, request: updatedRequest };
+  };
+
+  const updateEnrollmentReviewChecklist = (
+    requestId: string,
+    updates: Partial<Record<EnrollmentReviewChecklistKey, boolean>>
+  ): { success: boolean; request?: MemberEnrollmentRequest; error?: string } => {
+    if (!hasApproveEnrollmentPermission(currentUser.role, state.settings.permissionsMatrix)) {
+      return {
+        success: false,
+        error: 'Sem permissão na Grelha de Permissões para atualizar a checklist de conferência.',
+      };
+    }
+
+    const existingRequests = state.enrollmentRequests || [];
+    const targetReq = existingRequests.find((r) => r.id === requestId);
+    if (!targetReq) {
+      return { success: false, error: 'Solicitação de inscrição não encontrada.' };
+    }
+    if (targetReq.status !== 'em_analise' && targetReq.status !== 'pendente') {
+      return {
+        success: false,
+        error: 'A checklist só pode ser alterada em inscrições pendentes ou em análise.',
+      };
+    }
+
+    const now = getNowISOString();
+    const nextChecklist: EnrollmentReviewChecklistState = {
+      ...(targetReq.reviewChecklist || {}),
+      ...updates,
+      updatedAt: now,
+      updatedByUserId: currentUser.id,
+      updatedByName: currentUser.name,
+    };
+
+    const updatedRequest: MemberEnrollmentRequest = {
+      ...targetReq,
+      status: targetReq.status === 'pendente' ? 'em_analise' : targetReq.status,
+      reviewChecklist: nextChecklist,
+      underReviewStartedByUserId: targetReq.underReviewStartedByUserId || currentUser.id,
+      underReviewStartedByName: targetReq.underReviewStartedByName || currentUser.name,
+      underReviewStartedByRole: targetReq.underReviewStartedByRole || currentUser.role,
+      underReviewStartedAt: targetReq.underReviewStartedAt || now,
+    };
+
+    const newState: ClubDatabaseState = {
+      ...state,
+      enrollmentRequests: existingRequests.map((r) => (r.id === requestId ? updatedRequest : r)),
       updatedAt: now,
     };
 
@@ -5383,6 +5434,20 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const enrollmentCfg = baseState.settings.enrollmentConfig;
     const activePeriodId = enrollmentCfg?.periodId;
+    const reconfirmationLock = evaluateMemberReconfirmationPeriodLock({
+      member: targetMember,
+      enrollmentConfig: enrollmentCfg,
+      reconfirmationRequests: baseState.reconfirmationRequests,
+    });
+    if (reconfirmationLock.isLocked) {
+      return {
+        success: false,
+        error:
+          reconfirmationLock.message ||
+          'Já realizou a sua reconfirmação neste período. Só é permitida uma reconfirmação por período aberto.',
+      };
+    }
+
     const feeValidation = validateReconfirmationFeeInput({
       data,
       member: targetMember,
@@ -16113,6 +16178,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resubmitEnrollmentRequest,
         markEnrollmentUnderReview,
         updateEnrollmentReviewMessage,
+        updateEnrollmentReviewChecklist,
         requestEnrollmentDocuments,
         confirmEnrollmentDocumentsDelivered,
         cancelEnrollmentDocumentRequest,
