@@ -983,22 +983,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
             />
           </div>
 
-          <div>
-            <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-              Relação / Parentesco{' '}
-              <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
-            </label>
-            <input
-              type="text"
-              placeholder="Ex: Familiar, Cônjuge, Amigo, Contacto Próprio"
-              value={formData.emergencyRelationship || ''}
-              onChange={(e) =>
-                setFormData({ ...formData, emergencyRelationship: e.target.value })
-              }
-              disabled={!canEditEmergencia}
-              className={inputBaseClass}
-            />
-          </div>
+          
 
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
