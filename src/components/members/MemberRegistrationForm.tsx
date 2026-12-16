@@ -200,7 +200,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
 
   const canEditIdentificacao = canEditScope('identificacao');
   const canEditContactos = canEditScope('contactos');
-  const canEditEncarregado = canEditScope('encarregado_emergencia');
+  const canEditEmergencia = canEditScope('encarregado_emergencia');
   const canEditCategoriaSaude = canEditScope('categoria_saude');
   const canEditDocumentos = canEditScope('documentos');
 
@@ -888,20 +888,18 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         </div>
       </div>
 
-      {/* SECÇÃO 4: ENCARREGADO DE EDUCAÇÃO */}
+      {/* SECÇÃO 4: CONTACTO DE EMERGÊNCIA & RESPONSABILIDADE PRÓPRIA */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-              Encarregado de Educação
+              Contacto de Emergência & Responsabilidade Própria
             </h4>
-            {mode === 'self_enrollment' && isMinorCandidate && (
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700">
-                Candidato menor ({candidateAge} anos) · Obrigatório
-              </span>
-            )}
+            <span className="text-[10px] text-slate-500 dark:text-slate-400 font-normal">
+              (Opcional · Cada membro é responsável por si)
+            </span>
           </div>
-          {isScopedEdit && !canEditEncarregado && (
+          {isScopedEdit && !canEditEmergencia && (
             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
               <Lock className="w-3 h-3" />
               Protegido pela Secretaria
@@ -912,45 +910,52 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-              Nome do Encarregado{' '}
-              {mode === 'secretary' || isMinorCandidate ? (
-                <span className="text-rose-500">*</span>
-              ) : (
-                <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
-              )}
+              Nome do Contacto de Emergência{' '}
+              <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
             </label>
             <input
               type="text"
-              placeholder="Nome do Pai/Mãe/Tutor"
-              value={formData.guardianName}
+              placeholder="Nome de familiar ou contacto alternativo"
+              value={formData.emergencyName || ''}
               onChange={(e) =>
-                setFormData({ ...formData, guardianName: e.target.value })
+                setFormData({ ...formData, emergencyName: e.target.value })
               }
-              disabled={!canEditEncarregado}
+              disabled={!canEditEmergencia}
               className={inputBaseClass}
-              required={mode === 'secretary' || isMinorCandidate}
             />
           </div>
 
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
-              Telefone do Encarregado{' '}
-              {mode === 'secretary' || isMinorCandidate ? (
-                <span className="text-rose-500">*</span>
-              ) : (
-                <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
-              )}
+              Relação / Parentesco{' '}
+              <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
+            </label>
+            <input
+              type="text"
+              placeholder="Ex: Familiar, Cônjuge, Amigo, Contacto Próprio"
+              value={formData.emergencyRelationship || ''}
+              onChange={(e) =>
+                setFormData({ ...formData, emergencyRelationship: e.target.value })
+              }
+              disabled={!canEditEmergencia}
+              className={inputBaseClass}
+            />
+          </div>
+
+          <div>
+            <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
+              Telefone de Emergência{' '}
+              <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
             </label>
             <input
               type="tel"
               placeholder="+244 9XX XXX XXX"
-              value={formData.guardianPhone}
+              value={formData.emergencyPhone || ''}
               onChange={(e) =>
-                setFormData({ ...formData, guardianPhone: e.target.value })
+                setFormData({ ...formData, emergencyPhone: e.target.value })
               }
-              disabled={!canEditEncarregado}
+              disabled={!canEditEmergencia}
               className={inputBaseClass}
-              required={mode === 'secretary' || isMinorCandidate}
             />
           </div>
         </div>
@@ -1820,7 +1825,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
                       </label>
                       <input
                         type="text"
-                        placeholder="Ex: Pago pelo encarregado via Multicaixa"
+                        placeholder="Ex: Pago via Multicaixa Express"
                         value={formData.enrollmentFeeNotes || ''}
                         onChange={(e) =>
                           setFormData({

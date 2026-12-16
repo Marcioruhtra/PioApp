@@ -100,6 +100,11 @@ import {
   rejectReconfirmationReviewRequest,
   evaluateQuickReconfirmationEligibility,
   buildQuickUnchangedReconfirmationInput,
+  evaluateMemberTripartiteSemaphore,
+  isMemberBlockedByReconfirmationFee,
+  inspectReentryFinancialMemory,
+  detectEnrollmentDuplicatesAndReentry,
+  buildReactivatedMemberFromEnrollment,
 } from '../src/services/enrollmentService';
 import { formatKz, parseKzToCents } from '../src/utils/currency';
 import {
@@ -197,6 +202,14 @@ import {
   getUnresolvedRejectedProofs,
   buildQuickProofItemsForMember,
   findMatchingReceiptForProof,
+  generateInstallmentDueDate,
+  generateQuotaInstallmentSchedule,
+  summarizeQuotaAgreement,
+  getActiveOrProposedAgreementForMember,
+  settleAgreementInstallment,
+  computeExemptionNetPeriodAmountInCents,
+  isExemptionActiveOnDate,
+  hasManageQuotaExemptionsPermission,
 } from '../src/services/quotaService';
 import { buildRolePendingActions } from '../src/services/dashboardPendingService';
 import {
@@ -254,6 +267,11 @@ import {
   ClubSettings,
   Message,
   MemberPortalRequest,
+  QuotaPaymentAgreement,
+  MemberQuotaExemption,
+  ReentryFinancialMode,
+  MemberReconfirmationReviewRequest,
+  EnrollmentCompletionCertificate,
 } from '../src/types';
 import {
   isDirectionChatMonitor,
@@ -1489,8 +1507,8 @@ function runTests() {
   };
   const dossierMinor = buildMemberDossierData(minorWithoutGuardian, state, '2026-06-01');
   assert(
-    dossierMinor.isMinor && dossierMinor.ageYears === 14 && dossierMinor.missingGuardianInfo,
-    "Dossiê 360º sinaliza automaticamente menor de idade sem dados completos do encarregado"
+    dossierMinor.isMinor && dossierMinor.ageYears === 14 && !dossierMinor.missingGuardianInfo,
+    "Dossiê 360º não exige dados de encarregado mesmo para menores de idade (cada membro é responsável por si)"
   );
 
   const dossierSample = buildMemberDossierData(dossierBaseMember, state, '2026-06-01');
@@ -2010,25 +2028,37 @@ function runTests() {
     "Inscrição como Embaixador exige Data Oficial de Investidura obrigatória"
   );
 
-  // 32.3 Campos estritamente obrigatórios rejeitam quando vazios; Encarregado é opcional para adultos (>= 18) e obrigatório para menores (< 18)
+  // 32.3 Campos estritamente obrigatórios rejeitam quando vazios; nenhum utilizador (menor ou adulto) ou Secretaria exige Encarregado
   const missingEmail = validateRegistrationFields({ ...minimalValidSelfAspirant, email: '' }, 'self_enrollment');
   const missingAddress = validateRegistrationFields({ ...minimalValidSelfAspirant, address: '' }, 'self_enrollment');
-  const adultOptionalGuardian = validateRegistrationFields(
+  const adultWithoutGuardian = validateRegistrationFields(
     { ...minimalValidSelfAspirant, birthDate: '2000-03-14', guardianName: '', guardianPhone: '' },
     'self_enrollment'
   );
-  const minorMandatoryGuardian = validateRegistrationFields(
+  const minorWithoutGuardianValid = validateRegistrationFields(
     { ...minimalValidSelfAspirant, birthDate: '2014-03-14', guardianName: '', guardianPhone: '' },
     'self_enrollment'
+  );
+  const secretaryWithoutGuardianValid = validateRegistrationFields(
+    {
+      ...minimalValidSelfAspirant,
+      manualNumber: 'EBX-7770314',
+      unitOrTeam: 'Unidade Águia',
+      birthDate: '2014-03-14',
+      guardianName: '',
+      guardianPhone: '',
+    },
+    'secretary'
   );
   const missingMedical = validateRegistrationFields({ ...minimalValidSelfAspirant, allergiesOrMedicalNotes: '' }, 'self_enrollment');
   assert(
     !missingEmail.valid &&
       !missingAddress.valid &&
-      adultOptionalGuardian.valid &&
-      !minorMandatoryGuardian.valid &&
+      adultWithoutGuardian.valid &&
+      minorWithoutGuardianValid.valid &&
+      secretaryWithoutGuardianValid.valid &&
       !missingMedical.valid,
-    "Formulário rejeita ausência de E-mail, Município/Bairro e Alergias, exige encarregado para menores e permite encarregado opcional para adultos"
+    "Formulário rejeita ausência de E-mail, Município/Bairro e Alergias, e dispensa Encarregado tanto para menores como adultos e Secretaria"
   );
 
   // 32.4 Modo Secretaria: Aspirante dispensa Data de Admissão, mas Embaixador/Líder exigem Data de Admissão e todos exigem Equipa
@@ -3395,13 +3425,13 @@ function runTests() {
     "Salvaguarda legada impede ressurreição automática se existir auditoria de eliminação posterior à aprovação"
   );
 
-  // 46. ENCARREGADO OPCIONAL NA INSCRIÇÃO + DOCUMENTOS ANEXADOS (INSCRIÇÃO & FICHA DO MEMBRO)
-  console.log("\n46. Teste de Encarregado Opcional na Inscrição e Transferência/Visualização de Documentos Anexados:");
+  // 46. RESPONSABILIDADE PRÓPRIA NA INSCRIÇÃO (SEM ENCARREGADO) + DOCUMENTOS ANEXADOS
+  console.log("\n46. Teste de Responsabilidade Própria na Inscrição e Transferência/Visualização de Documentos Anexados:");
 
   const enrollmentWithoutGuardianAndWithDocs: MemberRegistrationFormData = {
     manualNumber: '',
     fullName: 'Beatriz Ndala Kaputo',
-    birthDate: '2004-08-22',
+    birthDate: '2013-08-22',
     gender: 'F',
     identityCardNumber: '004455667LA049',
     identityCardExpiryDate: '2030-08-22',
@@ -3432,7 +3462,7 @@ function runTests() {
   );
   assert(
     selfNoGuardianValidation.valid && Boolean(selfNoGuardianValidation.resolvedManualNumber),
-    "Inscrição no clube é aceite sem preencher Nome do Encarregado nem Contacto do Encarregado"
+    "Inscrição no clube (inclusive para menores) é aceite sem Encarregado"
   );
 
   const reqNoGuardianWithDocs = buildEnrollmentRequest(
@@ -3444,9 +3474,10 @@ function runTests() {
   assert(
     reqNoGuardianWithDocs.guardianName === undefined &&
       reqNoGuardianWithDocs.guardianPhone === undefined &&
+      reqNoGuardianWithDocs.emergencyContact?.relationship === 'Contacto Próprio' &&
       reqNoGuardianWithDocs.biDocumentFileName === 'bi-beatriz.pdf' &&
       reqNoGuardianWithDocs.photoDocumentFileName === 'foto-beatriz.jpg',
-    "Solicitação preserva encarregado como indefinido quando omitido e guarda os documentos anexados"
+    "Solicitação usa Contacto Próprio sem encarregado e guarda os documentos anexados"
   );
 
   const approvedMemberWithDocs = buildApprovedMemberFromEnrollment(
@@ -3467,7 +3498,7 @@ function runTests() {
       approvedMemberWithDocs.member.biDocumentBase64 === 'data:application/pdf;base64,JVBERi0xLjQK' &&
       approvedMemberWithDocs.member.photoDocumentFileName === 'foto-beatriz.jpg' &&
       approvedMemberWithDocs.member.photoUrl === 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/',
-    "Membro validado herda documentos anexados (B.I. e Fotografia) e não polui Encarregado quando omitido"
+    "Membro validado herda documentos anexados (B.I. e Fotografia) e mantém autonomia sem campos de Encarregado"
   );
 
   const pdfBlob = dataUrlToBlob('data:application/pdf;base64,JVBERi0xLjQK');
@@ -8699,6 +8730,823 @@ function runTests() {
   assert(
     Number.isFinite(zeroTotalPct) && !Number.isNaN(zeroTotalPct) && zeroTotalPct === 0,
     "Cálculo de progresso formativo com 0 requisitos devolve 0% seguro e nunca NaN%"
+  );
+
+  // =========================================================================
+  // TESTE 92: PASSAPORTE / LINHA DO TEMPO COMPLETA DO MEMBRO
+  // =========================================================================
+  console.log("\n=== TESTE 92: PASSAPORTE / LINHA DO TEMPO COMPLETA DO MEMBRO ===");
+
+  const passportMember: Member = {
+    ...memberWithDocAndBiGap,
+    id: 'MBR-PASS-92',
+    manualNumber: 'EMB-920',
+    fullName: 'Samuel Passaporte Completo',
+    joinedDate: '2024-03-01',
+    investitureDate: '2024-11-20',
+    lastReconfirmedAt: '2025-11-10T10:00:00Z',
+  };
+
+  const passEnrollment: MemberEnrollmentRequest = {
+    id: 'INS-PASS-92',
+    protocolNumber: 'INS-2024-092',
+    fullName: passportMember.fullName,
+    birthDate: '2009-05-10',
+    gender: 'M',
+    identityCardNumber: '009292092LA041',
+    identityCardExpiryDate: '2029-01-01',
+    phone: '+244 923 000 092',
+    emergencyContact: {
+      name: 'Contato Emergência',
+      relationship: 'Familiar',
+      phone: '+244 923 000 099',
+    },
+    address: 'Rua A, Luanda',
+    category: 'embaixador',
+    status: 'aprovado',
+    submittedAt: '2024-02-20T09:00:00Z',
+    reviewedAt: '2024-02-28T15:00:00Z',
+    reviewedByName: 'Diretor Clube',
+    createdMemberId: passportMember.id,
+    manualNumber: passportMember.manualNumber,
+  };
+
+  const passReconf: MemberReconfirmationReviewRequest = {
+    id: 'REC-PASS-92',
+    memberId: passportMember.id,
+    memberManualNumber: passportMember.manualNumber,
+    memberName: passportMember.fullName,
+    memberCategory: 'embaixador',
+    status: 'validado',
+    submittedAt: '2026-02-01T10:00:00Z',
+    changedFields: [],
+    previousSnapshot: {
+      fullName: passportMember.fullName,
+      birthDate: '2009-05-10',
+      gender: 'M',
+      identityCardNumber: '009292092LA041',
+      phone: '+244 923 000 092',
+      address: 'Rua A, Luanda',
+    },
+    proposedData: {
+      fullName: passportMember.fullName,
+      birthDate: '2009-05-10',
+      gender: 'M',
+      identityCardNumber: '009292092LA041',
+      identityCardExpiryDate: '2029-01-01',
+      phone: '+244 923 000 092',
+      email: passportMember.email || '',
+      address: 'Rua A, Luanda',
+      allergiesOrMedicalNotes: '',
+    },
+    reviewedAt: '2026-02-02T14:00:00Z',
+    reviewedByName: 'Secretário Adjunto',
+  };
+
+  const passCert: EnrollmentCompletionCertificate = {
+    id: 'CERT-PASS-92',
+    certificateNumber: 'CERT-2026-092',
+    type: 'reconfirmacao',
+    title: 'Comprovativo de Reconfirmação Bem-Sucedida',
+    memberId: passportMember.id,
+    memberName: passportMember.fullName,
+    memberManualNumber: passportMember.manualNumber,
+    identityCardNumber: '009292092LA041',
+    category: 'embaixador',
+    reconfirmationPeriodLabel: 'Ano Social 2026',
+    issuedAt: '2026-02-02T14:05:00Z',
+    validatedByName: 'Secretário Adjunto',
+  };
+
+  const passActivity: ClubActivity = {
+    id: 'ACT-PASS-92',
+    title: 'Acampamento de Liderança',
+    type: 'acampamento',
+    department: 'Direção',
+    stage: 'realizado',
+    requiresDirectorApproval: true,
+    startDate: '2025-07-12',
+    endDate: '2025-07-13',
+    location: 'Kwanza Sul',
+    description: 'Treino prático',
+    costEstimatedInCents: 0,
+    costApprovedInCents: 0,
+    costPaidInCents: 0,
+    tasks: [],
+    attendees: [
+      { memberId: passportMember.id, present: true, notes: 'Participação exemplar' },
+    ],
+    createdAt: '2025-07-01T09:00:00Z',
+  };
+
+  const passAgreement: QuotaPaymentAgreement = {
+    id: 'ACO-PASS-92',
+    memberId: passportMember.id,
+    memberManualNumber: passportMember.manualNumber,
+    memberName: passportMember.fullName,
+    totalDebtSnapshotInCents: 300000,
+    agreedTotalInCents: 300000,
+    installmentsCount: 3,
+    frequency: 'mensal',
+    firstDueDate: '2026-03-01',
+    status: 'ativo',
+    origin: 'tesouraria',
+    createdByUserId: 'USR-TES',
+    createdByName: 'Tesoureiro',
+    createdByRole: 'tesoureiro',
+    createdAt: '2026-02-15T10:00:00Z',
+    updatedAt: '2026-02-15T10:00:00Z',
+    installments: generateQuotaInstallmentSchedule({
+      agreementId: 'ACO-PASS-92',
+      totalAmountInCents: 300000,
+      installmentsCount: 3,
+      frequency: 'mensal',
+      firstDueDate: '2026-03-01',
+    }),
+  };
+
+  const passDossier = buildMemberDossierData(
+    passportMember,
+    {
+      ...portalDeepLinkState,
+      enrollmentRequests: [passEnrollment],
+      reconfirmationRequests: [passReconf],
+      enrollmentCertificates: [passCert],
+      activities: [passActivity],
+      quotaAgreements: [passAgreement],
+      receipts: [
+        {
+          id: 'RCPT-PASS-92',
+          receiptNumber: 'REC-2026-0092',
+          memberId: passportMember.id,
+          memberName: passportMember.fullName,
+          feeDefinitionId: DEFAULT_QUOTA_FEE_ID,
+          feeTitle: 'Quota Regular',
+          periodLabel: 'Parcela 1/3',
+          amountPaidInCents: 100000,
+          paymentMethod: 'multicaixa_express',
+          paidAt: '2026-03-01T11:00:00Z',
+          status: 'confirmado',
+          treasurerUserId: 'USR-TES',
+          treasurerName: 'Tesoureiro',
+          treasurerRole: 'tesoureiro',
+        },
+      ],
+      auditLogs: [
+        // Registo duplicado do mesmo receiptId (deve ser deduplicado pela timeline)
+        {
+          id: 'AUD-DUP-RCPT',
+          action: 'EMISSAO_RECIBO',
+          module: 'treasury',
+          entityId: 'RCPT-PASS-92',
+          details: 'Duplicado',
+          actorUserId: 'USR-TES',
+          actorName: 'Tesoureiro',
+          actorRole: 'tesoureiro',
+          timestamp: '2026-03-01T11:00:00Z',
+        },
+      ],
+    },
+    '2026-04-01'
+  );
+
+  assert(
+    passDossier.timeline.some((ev) => ev.category === 'atividade' && ev.title.includes('Acampamento')) &&
+      passDossier.timeline.some((ev) => ev.id === `ML-CERT-${passCert.id}`) &&
+      passDossier.timeline.some((ev) => ev.id === `ML-ACQ-${passAgreement.id}`) &&
+      passDossier.timeline.some((ev) => ev.id === `ML-INV-${passportMember.id}`) &&
+      passDossier.timeline.some((ev) => ev.id === `ML-LAST-RECONF-${passportMember.id}`) &&
+      !passDossier.timeline.some((ev) => ev.id === 'AUD-DUP-RCPT') &&
+      passDossier.quotas.certificates.length === 1 &&
+      passDossier.quotas.agreements.length === 1,
+    "Passaporte Histórico agrega marcos de inscrição, investidura, reconfirmação, atividades, certificados, acordos e deduplica registos repetidos"
+  );
+
+  // =========================================================================
+  // TESTE 93: ACORDOS DE PAGAMENTO PARCELADO (QUOTAS EM ATRASO)
+  // =========================================================================
+  console.log("\n=== TESTE 93: ACORDOS DE PAGAMENTO PARCELADO DE QUOTAS ===");
+
+  const dueJan31Feb = generateInstallmentDueDate('2026-01-31', 1, 'mensal');
+  const dueBiweekly = generateInstallmentDueDate('2026-05-01', 2, 'quinzenal');
+  assert(
+    dueJan31Feb === '2026-02-28' && dueBiweekly === '2026-05-29',
+    "Cálculo de datas de parcelas ajusta fim de mês (31 Jan -> 28 Fev) e avança intervalos quinzenais corretamente"
+  );
+
+  const scheduleSplit = generateQuotaInstallmentSchedule({
+    agreementId: 'ACO-TEST-93',
+    totalAmountInCents: 100000, // 1.000 Kz em 3 parcelas => [334 Kz, 333 Kz, 333 Kz]
+    installmentsCount: 3,
+    frequency: 'mensal',
+    firstDueDate: '2026-01-10',
+  });
+  const sumSchedule = scheduleSplit.reduce((acc, i) => acc + i.amountInCents, 0);
+  assert(
+    scheduleSplit.length === 3 &&
+      sumSchedule === 100000 &&
+      scheduleSplit.every((i) => i.amountInCents % 100 === 0),
+    "Plano de parcelas reparte montantes em Kwanzas inteiros sem perder cêntimos no somatório total"
+  );
+
+  let agreement93: QuotaPaymentAgreement = {
+    ...passAgreement,
+    id: 'ACO-TEST-93',
+    agreedTotalInCents: 100000,
+    installmentsCount: 3,
+    status: 'ativo',
+    installments: scheduleSplit,
+  };
+
+  const agSummaryOverdue = summarizeQuotaAgreement(agreement93, '2026-02-20');
+  assert(
+    agSummaryOverdue.isOverdue &&
+      agSummaryOverdue.overdueCount === 2 &&
+      agSummaryOverdue.nextPendingInstallment?.installmentNumber === 1,
+    "Resumo de acordo identifica corretamente parcelas vencidas em atraso e próxima parcela pendente"
+  );
+
+  const quickItemsWithAgreement = buildQuickProofItemsForMember({
+    memberQuotaSummary: {
+      member: passportMember,
+      unitQuotaInCents: 50000,
+      frequency: 'domingo',
+      effectiveStartDate: '2026-01-01',
+      periodsCharged: 6,
+      totalDueInCents: 300000,
+      grossDueInCents: 300000,
+      totalWaivedInCents: 0,
+      totalExemptionDiscountInCents: 0,
+      totalPaidInCents: 200000,
+      balanceDueInCents: 100000,
+      creditInCents: 0,
+      remainingPeriods: 2,
+      paidPeriodsEquivalent: 4,
+      progressPercent: 67,
+      status: 'parcial',
+      quotaReceipts: [],
+      quotaWaivers: [],
+      quotaExemptions: [],
+    },
+    selectableFees: getSelectableInstitutionalFees(demoReset91.fees, demoReset91.settings),
+    defaultQuotaFeeId: DEFAULT_QUOTA_FEE_ID,
+    quotaAgreements: [agreement93],
+    todayISO: '2026-02-20',
+  });
+  assert(
+    quickItemsWithAgreement[0]?.kind === 'agreement_installment' &&
+      quickItemsWithAgreement[0]?.quotaAgreementId === 'ACO-TEST-93' &&
+      quickItemsWithAgreement[0]?.quotaInstallmentNumber === 1,
+    "Atalhos inteligentes do Portal destacam imediatamente a próxima parcela do acordo ativo para pagamento"
+  );
+
+  // Liquidação progressiva até concluir acordo
+  agreement93 = settleAgreementInstallment({
+    agreement: agreement93,
+    installmentNumber: 1,
+    paidAt: '2026-02-20T12:00:00Z',
+    paidAmountInCents: scheduleSplit[0].amountInCents,
+    paymentMethod: 'numerario',
+    receiptId: 'R-93-1',
+  });
+  agreement93 = settleAgreementInstallment({
+    agreement: agreement93,
+    installmentNumber: 2,
+    paidAt: '2026-02-21T12:00:00Z',
+    paidAmountInCents: scheduleSplit[1].amountInCents,
+    paymentMethod: 'multicaixa_express',
+    receiptId: 'R-93-2',
+  });
+  agreement93 = settleAgreementInstallment({
+    agreement: agreement93,
+    installmentNumber: 3,
+    paidAt: '2026-02-22T12:00:00Z',
+    paidAmountInCents: scheduleSplit[2].amountInCents,
+    paymentMethod: 'transferencia_bancaria',
+    receiptId: 'R-93-3',
+  });
+  assert(
+    agreement93.status === 'concluido' &&
+      agreement93.completedAt === '2026-02-22T12:00:00Z' &&
+      !getActiveOrProposedAgreementForMember([agreement93], passportMember.id),
+    "Liquidação da última parcela conclui automaticamente o acordo e libera novo vínculo"
+  );
+
+  // Limpeza de armazenamento preserva acordos ativos/propostos e remove concluídos/cancelados
+  const proposedAgreement93: QuotaPaymentAgreement = {
+    ...agreement93,
+    id: 'ACO-PROP-93',
+    status: 'proposto',
+    installments: scheduleSplit,
+  };
+  const cleanupResult93 = cleanSystemStorageSpace({
+    ...portalDeepLinkState,
+    members: [passportMember],
+    quotaAgreements: [agreement93, proposedAgreement93],
+  });
+  assert(
+    (cleanupResult93.quotaAgreements || []).length === 1 &&
+      cleanupResult93.quotaAgreements?.[0].id === 'ACO-PROP-93',
+    "Limpeza de sistema preserva acordos ativos/propostos e remove acordos já concluídos"
+  );
+
+  // Alertas de painel para Tesoureiro e Membro
+  const pastDueSchedule = generateQuotaInstallmentSchedule({
+    agreementId: 'ACO-ATRASO-93',
+    totalAmountInCents: 100000,
+    installmentsCount: 3,
+    frequency: 'mensal',
+    firstDueDate: '2024-01-10',
+  });
+  const overdueActiveAg: QuotaPaymentAgreement = {
+    ...agreement93,
+    id: 'ACO-ATRASO-93',
+    status: 'ativo',
+    completedAt: undefined,
+    installments: pastDueSchedule,
+  };
+  const agreementPendingState: ClubDatabaseState = {
+    ...portalDeepLinkState,
+    members: [passportMember],
+    quotaAgreements: [proposedAgreement93, overdueActiveAg],
+  };
+  const treasurerAgActions = buildRolePendingActions({
+    state: agreementPendingState,
+    currentUser: makeActor('tesoureiro', 'USR-TES'),
+  });
+  const memberAgActions = buildRolePendingActions({
+    state: agreementPendingState,
+    currentUser: makeActor('membro', passportMember.id),
+  });
+  assert(
+    treasurerAgActions.some((a) => a.id === 'pending-quota-agreement-proposals') &&
+      memberAgActions.some((a) => a.id === 'member-agreement-overdue'),
+    "Painel de Ações Pendentes notifica Tesouraria sobre propostas de acordo e Membro sobre parcelas em atraso"
+  );
+
+  // 94. BOLSAS, ISENÇÕES E DESCONTOS TEMPORÁRIOS NA FICHA DO MEMBRO
+  console.log("\n94. Teste de Bolsas, Isenções e Descontos Temporários de Quotas:");
+  assert(
+    hasManageQuotaExemptionsPermission('tesoureiro') &&
+      hasManageQuotaExemptionsPermission('diretor') &&
+      hasManageQuotaExemptionsPermission('admin_tecnico') &&
+      !hasManageQuotaExemptionsPermission('vice_tesoureiro') &&
+      !hasManageQuotaExemptionsPermission('membro'),
+    "Permissão para gerir bolsas e isenções restrita a Tesoureiro, Diretor e Administrador Técnico"
+  );
+
+  const unitQuota94 = 50000; // 500,00 Kz por domingo
+  const bolsaStandard: MemberQuotaExemption = {
+    id: 'BLQ-2026-0001',
+    memberId: passportMember.id,
+    memberName: passportMember.fullName,
+    memberManualNumber: passportMember.manualNumber,
+    kind: 'bolsa',
+    sponsorOrProgram: 'Apadrinhamento Fraterno',
+    startDate: '2026-01-01',
+    endDate: '2026-01-31',
+    reason: 'Bolsa integral de janeiro',
+    status: 'ativa',
+    createdByUserId: 'USR-TES',
+    createdByName: 'Tesoureiro Central',
+    createdByRole: 'tesoureiro',
+    createdAt: '2026-01-01T08:00:00Z',
+  };
+  const isencaoTotal94: MemberQuotaExemption = {
+    ...bolsaStandard,
+    id: 'BLQ-2026-0002',
+    kind: 'isencao_total',
+    startDate: '2026-02-01',
+    endDate: '2026-02-15',
+  };
+  const descontoPct94: MemberQuotaExemption = {
+    ...bolsaStandard,
+    id: 'BLQ-2026-0003',
+    kind: 'desconto_percentual',
+    discountPercent: 40,
+    startDate: '2026-02-01',
+    endDate: '2026-02-28',
+  };
+  const valorFixo94: MemberQuotaExemption = {
+    ...bolsaStandard,
+    id: 'BLQ-2026-0004',
+    kind: 'valor_fixo',
+    customUnitAmountInCents: 20000, // 200 Kz (reduz 300 Kz por domingo)
+    startDate: '2026-02-01',
+    endDate: '2026-02-28',
+  };
+
+  assert(
+    computeExemptionNetPeriodAmountInCents(unitQuota94, bolsaStandard) === 0 &&
+      computeExemptionNetPeriodAmountInCents(unitQuota94, isencaoTotal94) === 0 &&
+      computeExemptionNetPeriodAmountInCents(unitQuota94, descontoPct94) === 30000 &&
+      computeExemptionNetPeriodAmountInCents(unitQuota94, valorFixo94) === 20000,
+    "Cálculo unitário líquido por período aplica corretamente Bolsa (0 Kz), Isenção Total (0 Kz), Desconto Percentual (-40%) e Valor Fixo (200 Kz)"
+  );
+
+  assert(
+    isExemptionActiveOnDate(bolsaStandard, '2026-01-15') &&
+      !isExemptionActiveOnDate(bolsaStandard, '2026-02-01'),
+    "Verificação de vigência temporal respeita datas inclusivas de início e fim"
+  );
+
+  // Domingos entre 2026-01-01 e 2026-02-08: 01-04, 01-11, 01-18, 01-25, 02-01, 02-08 (6 domingos = 300.000 cêntimos brutos)
+  // Em janeiro (4 domingos), Bolsa cobre 100% -> 4 * 50.000 = 200.000 cêntimos descontados
+  // Em fevereiro (2 domingos: 02-01 e 02-08), sobreposição entre desconto 40% (net 30.000) e valor fixo 200 Kz (net 20.000) escolhe o melhor benefício (net 20.000 -> desconto 30.000 * 2 = 60.000)
+  const quotaCfg94: QuotaConfig = {
+    amountInCents: unitQuota94,
+    frequency: 'domingo',
+    cycleStartDate: '2026-01-01',
+    respectMemberJoinDate: false,
+    activeQuotaFeeId: DEFAULT_QUOTA_FEE_ID,
+  };
+  const exemptionOverlapMember: Member = {
+    ...passportMember,
+    joinedDate: '2026-01-01',
+    quotaCarryOver: undefined,
+  };
+  const overlapSummary = calculateMemberQuotaSummary(
+    exemptionOverlapMember,
+    quotaCfg94,
+    demoReset91.fees,
+    [],
+    '2026-02-08',
+    [],
+    [bolsaStandard, descontoPct94, valorFixo94]
+  );
+  assert(
+    overlapSummary.periodsCharged === 6 &&
+      overlapSummary.grossDueInCents === 300000 &&
+      overlapSummary.totalExemptionDiscountInCents === 260000 &&
+      overlapSummary.totalDueInCents === 40000 &&
+      overlapSummary.balanceDueInCents === 40000,
+    "Sobreposição de benefícios seleciona automaticamente o maior desconto aplicável por domingo sem duplicar deduções"
+  );
+
+  // Revogação restaura imediatamente o valor devido para os domingos abrangidos
+  const revokedValorFixo: MemberQuotaExemption = {
+    ...valorFixo94,
+    status: 'revogada',
+    revokedAt: '2026-02-08T10:00:00Z',
+    revokedByUserId: 'USR-TES',
+    revokedByName: 'Tesoureiro Central',
+    revocationReason: 'Ajuste administrativo',
+  };
+  const afterRevokeSummary = calculateMemberQuotaSummary(
+    exemptionOverlapMember,
+    quotaCfg94,
+    demoReset91.fees,
+    [],
+    '2026-02-08',
+    [],
+    [bolsaStandard, descontoPct94, revokedValorFixo]
+  );
+  // Sem valorFixo, fevereiro usa descontoPct (net 30.000 -> desconto 20.000 * 2 = 40.000; total desconto = 240.000; devido = 60.000)
+  assert(
+    afterRevokeSummary.totalExemptionDiscountInCents === 240000 &&
+      afterRevokeSummary.totalDueInCents === 60000,
+    "Revogação de benefício específico recalcula imediatamente a dívida com base nos demais descontos válidos"
+  );
+
+  // Limpeza do sistema preserva bolsas ativas vigentes/futuras e remove revogadas/expiradas
+  const futureExemption94: MemberQuotaExemption = {
+    ...bolsaStandard,
+    id: 'BLQ-2026-0099',
+    startDate: '2026-03-01',
+    endDate: '2026-06-30',
+  };
+  const cleanupExemptionsState = cleanSystemStorageSpace(
+    {
+      ...portalDeepLinkState,
+      members: [exemptionOverlapMember],
+      quotaExemptions: [bolsaStandard, revokedValorFixo, futureExemption94],
+      settings: {
+        ...portalDeepLinkState.settings,
+        quotaConfig: quotaCfg94,
+      },
+    },
+    undefined,
+    '2026-02-20'
+  );
+  // Até 2026-02-20 são 7 domingos (350.000 cêntimos brutos); bolsaStandard cobre os 4 domingos de Jan (200.000) -> saldo líquido devido = 150.000 cêntimos (3 domingos de Fev)
+  assert(
+    (cleanupExemptionsState.quotaExemptions || []).length === 1 &&
+      cleanupExemptionsState.quotaExemptions?.[0].id === 'BLQ-2026-0099' &&
+      cleanupExemptionsState.members[0]?.quotaCarryOver?.debtInCents === 150000,
+    "Limpeza do sistema preserva bolsas ativas com vigência futura e consolida dívida líquida prévia no transporte de saldo"
+  );
+
+  // 95. SEMÁFORO TRIPARTIDO E RECONFIRMAÇÃO CONDICIONADA À TESOURARIA
+  console.log("\n95. Teste do Semáforo Tripartido e Reconfirmação Condicionada à Tesouraria:");
+  const reconfPeriod95 = 'PER-2026-COND';
+  const baseCondSettings: ClubSettings = {
+    ...portalDeepLinkState.settings,
+    quotaConfig: quotaCfg94,
+    enrollmentConfig: {
+      isOpen: true,
+      enableEnrollments: true,
+      enableReconfirmation: true,
+      requireQuotaRegularizationOnReconfirmation: true,
+      periodId: reconfPeriod95,
+    },
+  };
+  const condMemberRed: Member = {
+    ...exemptionOverlapMember,
+    id: 'MEM-COND-95',
+    manualNumber: '9501',
+    status: 'ativo',
+    documentationStatus: 'regularizado',
+    identityCardExpiryDate: '2030-12-31',
+    lastReconfirmedPeriodId: undefined,
+    reconfirmationTreasuryConditionStatus: undefined,
+  };
+
+  const semRed = evaluateMemberTripartiteSemaphore({
+    member: condMemberRed,
+    settings: baseCondSettings,
+    fees: demoReset91.fees,
+    receipts: [],
+    quotaWaivers: [],
+    quotaExemptions: [],
+    quotaAgreements: [],
+    paymentProofs: [],
+    reconfirmationRequests: [],
+    todayISO: '2026-02-08',
+  });
+  assert(
+    semRed.overallColor === 'red' &&
+      semRed.secretaria.color === 'green' &&
+      semRed.tesouraria.color === 'red' &&
+      semRed.requiresTreasuryConditioning &&
+      !semRed.canProceedWithoutExtraPayment &&
+      semRed.balanceDueInCents === 300000,
+    "Semáforo Tripartido bloqueia reconfirmação em modo condicionado quando há dívida de quotas sem acordo, bolsa ou comprovativo"
+  );
+
+  // Coberto por Bolsa Integral -> Tesouraria verde e desbloqueado para reconfirmar sem pagamento extra
+  const fullBolsa95: MemberQuotaExemption = {
+    ...bolsaStandard,
+    id: 'BLQ-95-FULL',
+    memberId: condMemberRed.id,
+    memberManualNumber: condMemberRed.manualNumber,
+    startDate: '2026-01-01',
+    endDate: '2026-03-31',
+  };
+  const semWithBolsa = evaluateMemberTripartiteSemaphore({
+    member: condMemberRed,
+    settings: baseCondSettings,
+    fees: demoReset91.fees,
+    receipts: [],
+    quotaExemptions: [fullBolsa95],
+    todayISO: '2026-02-08',
+  });
+  assert(
+    semWithBolsa.tesouraria.color === 'green' &&
+      semWithBolsa.canProceedWithoutExtraPayment &&
+      !semWithBolsa.requiresTreasuryConditioning &&
+      semWithBolsa.hasActiveExemption,
+    "Bolsa/isenção ativa regulariza o pilar da Tesouraria no Semáforo Tripartido e libera a reconfirmação"
+  );
+
+  // Coberto por Acordo Ativo em dia -> Tesouraria âmbar e permitido avançar
+  const activeAg95: QuotaPaymentAgreement = {
+    ...overdueActiveAg,
+    id: 'ACO-95-OK',
+    memberId: condMemberRed.id,
+    memberManualNumber: condMemberRed.manualNumber,
+    status: 'ativo',
+    installments: generateQuotaInstallmentSchedule({
+      agreementId: 'ACO-95-OK',
+      totalAmountInCents: 300000,
+      installmentsCount: 3,
+      frequency: 'mensal',
+      firstDueDate: '2026-03-10',
+    }),
+  };
+  const semWithActiveAg = evaluateMemberTripartiteSemaphore({
+    member: condMemberRed,
+    settings: baseCondSettings,
+    fees: demoReset91.fees,
+    receipts: [],
+    quotaAgreements: [activeAg95],
+    todayISO: '2026-02-08',
+  });
+  assert(
+    semWithActiveAg.tesouraria.color === 'amber' &&
+      semWithActiveAg.canProceedWithoutExtraPayment &&
+      !semWithActiveAg.requiresTreasuryConditioning,
+    "Acordo de pagamento parcelado ativo e em dia autoriza o prosseguimento da reconfirmação condicionada"
+  );
+
+  // Comprovativo pendente na Tesouraria -> pode submeter, mas fica bloqueado em 'aguardando_tesouraria' até validação
+  const pendingProof95: PaymentProofReport = {
+    id: 'PRF-95-1',
+    memberId: condMemberRed.id,
+    memberName: condMemberRed.fullName,
+    feeDefinitionId: DEFAULT_QUOTA_FEE_ID,
+    feeTitle: 'Quota Regular (Cada Domingo)',
+    amountInCents: 300000,
+    paymentMethod: 'multicaixa_express',
+    referenceCode: 'REF-95',
+    paymentDate: '2026-02-08',
+    attachmentFileName: 'comprovativo-95.pdf',
+    isVerifiedByTreasurer: false,
+    status: 'submetido',
+    createdAt: '2026-02-08T09:00:00Z',
+  };
+  const semWithPendingProof = evaluateMemberTripartiteSemaphore({
+    member: {
+      ...condMemberRed,
+      reconfirmationTreasuryConditionStatus: 'aguardando_tesouraria',
+    },
+    settings: baseCondSettings,
+    fees: demoReset91.fees,
+    paymentProofs: [pendingProof95],
+    todayISO: '2026-02-08',
+  });
+  const blockCond95 = isMemberBlockedByReconfirmationFee(
+    {
+      reconfirmationFeePeriodId: reconfPeriod95,
+      reconfirmationFeeStatus: 'pendente_tesouraria',
+      reconfirmationTreasuryConditionStatus: 'aguardando_tesouraria',
+    },
+    baseCondSettings.enrollmentConfig
+  );
+  const condDashboardActions = buildRolePendingActions({
+    state: {
+      ...portalDeepLinkState,
+      settings: baseCondSettings,
+      members: [
+        {
+          ...condMemberRed,
+          reconfirmationTreasuryConditionStatus: 'aguardando_tesouraria',
+        },
+      ],
+    },
+    currentUser: makeActor('diretor', 'USR-DIR'),
+  });
+  const memberCondDashboardActions = buildRolePendingActions({
+    state: {
+      ...portalDeepLinkState,
+      settings: baseCondSettings,
+      members: [
+        {
+          ...condMemberRed,
+          reconfirmationTreasuryConditionStatus: 'aguardando_tesouraria',
+        },
+      ],
+    },
+    currentUser: makeActor('membro', condMemberRed.id),
+  });
+  assert(
+    semWithPendingProof.isAwaitingTreasuryValidation &&
+      semWithPendingProof.overallColor === 'amber' &&
+      blockCond95.blocked &&
+      blockCond95.treasuryConditionStatus === 'aguardando_tesouraria' &&
+      condDashboardActions.some((a) => a.id === 'pending-director-conditioned-reconf') &&
+      memberCondDashboardActions.some((a) => a.id === 'member-reconf-treasury-condition'),
+    "Estado 'aguardando_tesouraria' mantém reconfirmação retida, sinaliza Semáforo âmbar e gera alertas pendentes para Direção/Tesouraria e Membro"
+  );
+
+  // 96. DETETOR DE REGRESSO E REATIVAÇÃO COM MEMÓRIA FINANCEIRA
+  console.log("\n96. Teste do Detetor de Regresso e Reativação com Memória Financeira:");
+  const archivedReturnee: Member = {
+    ...exemptionOverlapMember,
+    id: 'MEM-RET-96',
+    manualNumber: '9601',
+    fullName: 'Daniela Tavares',
+    identityCardNumber: '009988776LA041',
+    phone: '+244 923 555 666',
+    email: 'daniela.reingresso@clube.ao',
+    status: 'arquivado',
+    archivedAt: '2025-12-31T23:59:00Z',
+    archiveReason: AUTO_ARCHIVE_NO_RECONFIRMATION_REASON,
+    quotaCarryOver: {
+      snapshotDate: '2026-01-01',
+      debtInCents: 150000,
+      creditInCents: 0,
+      waivedInCents: 0,
+    },
+  };
+  const partialQuotaReceipt96: PaymentReceipt = {
+    id: 'REC-96-HIST',
+    receiptNumber: 'REC-2026-0096',
+    memberId: archivedReturnee.id,
+    memberName: archivedReturnee.fullName,
+    feeDefinitionId: DEFAULT_QUOTA_FEE_ID,
+    feeTitle: 'Quota Regular (Cada Domingo)',
+    periodLabel: 'Janeiro 2026',
+    amountPaidInCents: 50000,
+    paymentMethod: 'numerario',
+    paidAt: '2026-01-10T10:00:00Z',
+    treasurerUserId: 'USR-TES',
+    treasurerName: 'Tesoureiro Central',
+    status: 'confirmado',
+  };
+  const reentryEnrollmentReq: MemberEnrollmentRequest = {
+    id: 'ENR-96-RET',
+    protocolNumber: 'INS-2026-0096',
+    manualNumber: archivedReturnee.manualNumber,
+    fullName: 'Daniela Tavares',
+    birthDate: archivedReturnee.birthDate,
+    gender: archivedReturnee.gender,
+    identityCardNumber: '009988776LA041',
+    identityCardExpiryDate: '2030-05-20',
+    phone: '923555666',
+    email: 'daniela.reingresso@clube.ao',
+    address: archivedReturnee.address,
+    category: 'embaixador',
+    emergencyContact: archivedReturnee.emergencyContact,
+    acceptedCommitment: true,
+    commitmentType: 'adulto',
+    status: 'pendente',
+    submittedAt: '2026-02-08T11:00:00Z',
+  };
+
+  const memory96 = inspectReentryFinancialMemory(archivedReturnee, {
+    settings: { ...portalDeepLinkState.settings, quotaConfig: quotaCfg94 },
+    fees: demoReset91.fees,
+    receipts: [partialQuotaReceipt96],
+    todayISO: '2026-02-08',
+  });
+  // Dívida = 6 domingos (300.000) + carryOver (150.000) - pago (50.000) = 400.000 cêntimos
+  assert(
+    memory96.wasAutoArchivedForNonReconfirmation &&
+      memory96.totalPaidHistoricalInCents === 50000 &&
+      memory96.balanceDueInCents === 400000 &&
+      memory96.hasFinancialPending &&
+      memory96.suggestedMode === ('criar_acordo' as ReentryFinancialMode),
+    "Memória financeira do regresso consolida histórico de pagamentos, saldo devedor anterior e sugere acordo parcelado quando há pendência"
+  );
+
+  const duplicateResult96 = detectEnrollmentDuplicatesAndReentry(
+    reentryEnrollmentReq,
+    [archivedReturnee],
+    [],
+    {
+      settings: { ...portalDeepLinkState.settings, quotaConfig: quotaCfg94 },
+      fees: demoReset91.fees,
+      receipts: [partialQuotaReceipt96],
+      todayISO: '2026-02-08',
+    }
+  );
+  assert(
+    duplicateResult96.hasReentryCandidate &&
+      duplicateResult96.memberMatches[0]?.isAutoArchivedReconfirmation &&
+      duplicateResult96.memberMatches[0]?.financialMemory?.balanceDueInCents === 400000,
+    "Detetor de regresso anexa automaticamente a memória financeira aos candidatos arquivados/inativos identificados pelo B.I./telefone/e-mail"
+  );
+
+  const reactivatedRes96 = buildReactivatedMemberFromEnrollment(
+    reentryEnrollmentReq,
+    archivedReturnee,
+    2026,
+    {
+      activePeriodId: reconfPeriod95,
+      updatedByName: 'Secretária Geral',
+      updatedByRole: 'secretario',
+    }
+  );
+  assert(
+    reactivatedRes96.success &&
+      reactivatedRes96.member?.id === archivedReturnee.id &&
+      reactivatedRes96.member?.manualNumber === archivedReturnee.manualNumber &&
+      reactivatedRes96.member?.status === 'ativo' &&
+      reactivatedRes96.member?.lastReconfirmedPeriodId === reconfPeriod95 &&
+      reactivatedRes96.member?.quotaCarryOver?.debtInCents === 150000,
+    "Reativação por reingresso preserva número de matrícula, restaura estado ativo e mantém intacta a memória de quotas da ficha"
+  );
+
+  // Modo anistia_perdao zera saldo anterior no cálculo pós-perdão
+  const waiver96: QuotaDebtWaiver = {
+    id: 'WVR-96-ANISTIA',
+    memberId: archivedReturnee.id,
+    memberName: archivedReturnee.fullName,
+    amountWaivedInCents: memory96.balanceDueInCents,
+    grossDueAtWaiverInCents: 450000,
+    paidAtWaiverInCents: 50000,
+    previousBalanceInCents: memory96.balanceDueInCents,
+    reason: 'Anistia de reingresso aprovada pela Direção',
+    cycleYear: 2026,
+    waivedAt: '2026-02-08T12:00:00Z',
+    waivedByUserId: 'USR-DIR',
+    waivedByName: 'Diretor Geral',
+    waivedByRole: 'diretor',
+  };
+  const postAmnestySummary96 = calculateMemberQuotaSummary(
+    reactivatedRes96.member!,
+    quotaCfg94,
+    demoReset91.fees,
+    [partialQuotaReceipt96],
+    '2026-02-08',
+    [waiver96],
+    []
+  );
+  assert(
+    postAmnestySummary96.balanceDueInCents === 0 &&
+      postAmnestySummary96.totalWaivedInCents === 400000 &&
+      postAmnestySummary96.status === 'regularizado',
+    "Modo 'anistia_perdao' no regresso regulariza integralmente o saldo devedor anterior com rastreabilidade na Tesouraria"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

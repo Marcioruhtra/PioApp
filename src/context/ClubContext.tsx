@@ -59,6 +59,12 @@ import {
   EnrollmentCompletionCertificate,
   EnrollmentReviewChecklistKey,
   EnrollmentReviewChecklistState,
+  QuotaAgreementFrequency,
+  QuotaInstallment,
+  QuotaPaymentAgreement,
+  MemberQuotaExemption,
+  QuotaExemptionKind,
+  ReentryFinancialMode,
 } from '../types';
 import { offloadLargeBlobsFromCloudState } from '../services/cloudBlobService';
 import {
@@ -197,6 +203,8 @@ import {
   buildQuickUnchangedReconfirmationInput,
   buildEnrollmentCompletionCertificate,
   upsertEnrollmentCompletionCertificate,
+  evaluateMemberTripartiteSemaphore,
+  inspectReentryFinancialMemory,
 } from '../services/enrollmentService';
 import { createAuditLog } from '../services/auditService';
 import { getAngolaCurrentYear, getNowISOString, formatDateAO, generateManualNumber } from '../utils/date';
@@ -244,6 +252,13 @@ import {
   calculateMonthlyReconciliationPreview,
   isFiscalPeriodLocked,
   isDateInLockedFiscalPeriod,
+  generateQuotaInstallmentSchedule,
+  getActiveOrProposedAgreementForMember,
+  settleAgreementInstallment,
+  hasManageQuotaExemptionsPermission,
+  hasWaiveQuotaDebtPermission,
+  doesExemptionBelongToMember,
+  QUOTA_EXEMPTION_KIND_LABELS,
 } from '../services/quotaService';
 import {
   getNextMonotonicSyncTimestamp,
@@ -373,6 +388,13 @@ interface ClubContextValue {
       reason?: string;
       documentationStatus?: MemberDocumentationStatus;
       missingDocumentsNote?: string;
+      financialResolution?: {
+        mode: ReentryFinancialMode;
+        installmentsCount?: number;
+        frequency?: QuotaAgreementFrequency;
+        firstDueDate?: string;
+        reason?: string;
+      };
     }
   ) => {
     success: boolean;
@@ -455,6 +477,7 @@ interface ClubContextValue {
     enrollmentFeeAccountNumber?: string;
     enrollmentFeeInstructions?: string;
     allowRejectedResubmissionAfterClose?: boolean;
+    requireQuotaRegularizationOnReconfirmation?: boolean;
   }) => { success: boolean; config?: EnrollmentScheduleConfig; error?: string };
   closeEnrollmentsImmediately: (scope?: 'all' | 'enrollments' | 'reconfirmation') => {
     success: boolean;
@@ -493,6 +516,15 @@ interface ClubContextValue {
     memberId: string,
     decision: 'solicitar_reenvio' | 'atenuar_isento',
     note?: string
+  ) => {
+    success: boolean;
+    member?: Member;
+    certificate?: EnrollmentCompletionCertificate;
+    error?: string;
+  };
+  dispenseReconfirmationTreasuryCondition: (
+    memberId: string,
+    note: string
   ) => {
     success: boolean;
     member?: Member;
@@ -583,6 +615,56 @@ interface ClubContextValue {
   }) => { success: boolean; count: number; totalWaivedInCents: number; error?: string };
   reverseQuotaDebtWaiver: (
     waiverId: string,
+    reason: string
+  ) => { success: boolean; error?: string };
+  createQuotaAgreement: (data: {
+    memberId: string;
+    installmentsCount: number;
+    frequency: QuotaAgreementFrequency;
+    firstDueDate: string;
+    agreedTotalInCents?: number;
+    notes?: string;
+  }) => { success: boolean; agreement?: QuotaPaymentAgreement; error?: string };
+  approveQuotaAgreementProposal: (
+    agreementId: string,
+    notes?: string
+  ) => { success: boolean; agreement?: QuotaPaymentAgreement; error?: string };
+  rejectQuotaAgreementProposal: (
+    agreementId: string,
+    reason: string
+  ) => { success: boolean; error?: string };
+  payQuotaAgreementInstallment: (data: {
+    agreementId: string;
+    installmentId?: string;
+    installmentNumber?: number;
+    amountPaidInCents?: number;
+    paymentMethod: PaymentReceipt['paymentMethod'];
+    accountId?: string;
+    referenceOrProof?: string;
+    notes?: string;
+  }) => {
+    success: boolean;
+    receipt?: PaymentReceipt;
+    agreement?: QuotaPaymentAgreement;
+    error?: string;
+  };
+  cancelQuotaAgreement: (
+    agreementId: string,
+    reason: string
+  ) => { success: boolean; error?: string };
+  createQuotaExemption: (data: {
+    memberId: string;
+    kind: QuotaExemptionKind;
+    discountPercent?: number;
+    customUnitAmountInCents?: number;
+    startDate: string;
+    endDate: string;
+    reason: string;
+    sponsorName?: string;
+    notes?: string;
+  }) => { success: boolean; exemption?: MemberQuotaExemption; error?: string };
+  revokeQuotaExemption: (
+    exemptionId: string,
     reason: string
   ) => { success: boolean; error?: string };
   createExpense: (data: {
@@ -731,6 +813,9 @@ interface ClubContextValue {
     accountId?: string;
     resubmittedFromProofId?: string;
     notes?: string;
+    quotaAgreementId?: string;
+    quotaInstallmentId?: string;
+    quotaInstallmentNumber?: number;
   }) => { success: boolean; error?: string };
   verifyPaymentProof: (
     proofId: string,
@@ -1207,6 +1292,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       associateDirectives: Array.isArray(remoteData.associateDirectives) ? remoteData.associateDirectives : [],
       teamEvaluations: Array.isArray(remoteData.teamEvaluations) ? remoteData.teamEvaluations : [],
       quotaWaivers: Array.isArray(remoteData.quotaWaivers) ? remoteData.quotaWaivers : [],
+      quotaAgreements: Array.isArray(remoteData.quotaAgreements) ? remoteData.quotaAgreements : [],
+      quotaExemptions: Array.isArray(remoteData.quotaExemptions) ? remoteData.quotaExemptions : [],
       musicItems: Array.isArray(remoteData.musicItems) ? remoteData.musicItems : (prev.musicItems || []),
       enrollmentRequests: reconciledEnrollments.enrollmentRequests,
       reconfirmationRequests: Array.isArray(remoteData.reconfirmationRequests) ? remoteData.reconfirmationRequests : [],
@@ -3837,6 +3924,433 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true, request: updatedRequest };
   };
 
+  const unlockConditionedReconfirmationsInState = (
+    prevState: ClubDatabaseState,
+    targetMemberIds: string[],
+    actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+    now: string,
+    extraInfo?: {
+      receiptNumbers?: string[];
+      skipCertForMemberIds?: string[];
+    }
+  ): {
+    members: Member[];
+    users: UserAccount[];
+    enrollmentCertificates: EnrollmentCompletionCertificate[];
+    notifications: ClubNotification[];
+    auditLogs: AuditLogEntry[];
+    unlockedMemberIds: string[];
+  } => {
+    const cleanIds = Array.from(new Set((targetMemberIds || []).filter(Boolean)));
+    if (cleanIds.length === 0) {
+      return {
+        members: prevState.members,
+        users: prevState.users,
+        enrollmentCertificates: prevState.enrollmentCertificates || [],
+        notifications: prevState.notifications || [],
+        auditLogs: prevState.auditLogs || [],
+        unlockedMemberIds: [],
+      };
+    }
+
+    const targetSet = new Set(cleanIds);
+    const todayISO = getTodayISODate();
+    const quotaConfig = resolveQuotaConfig(prevState.settings, prevState.fees);
+    const enrollmentCfg = prevState.settings.enrollmentConfig;
+    const currentYear = prevState.settings.currentYear || getAngolaCurrentYear();
+    const reconfPeriodLabel =
+      enrollmentCfg?.openDate && enrollmentCfg?.closeDate
+        ? `Ano ${currentYear} (${formatDateAO(enrollmentCfg.openDate)} a ${formatDateAO(enrollmentCfg.closeDate)})`
+        : `Ano Social ${currentYear}`;
+    const skipCertSet = new Set(extraInfo?.skipCertForMemberIds || []);
+
+    const unlockedMemberIds: string[] = [];
+    const unlockedNotifs: ClubNotification[] = [];
+    const unlockedAudits: AuditLogEntry[] = [];
+    let nextCerts = prevState.enrollmentCertificates || [];
+    const unlockedUserMemberIds = new Set<string>();
+
+    const nextMembers = (prevState.members || []).map((m) => {
+      if (!targetSet.has(m.id) || m.reconfirmationTreasuryConditionStatus !== 'aguardando_tesouraria') {
+        return m;
+      }
+
+      const activePeriodId = m.reconfirmationFeePeriodId || enrollmentCfg?.periodId;
+      const isMandatoryFeeStillPending = Boolean(
+        enrollmentCfg?.enrollmentFeeEnabled &&
+          enrollmentCfg?.enrollmentFeeRequired &&
+          (!activePeriodId || m.reconfirmationFeePeriodId === activePeriodId) &&
+          (m.reconfirmationFeeStatus === 'pendente_tesouraria' ||
+            m.reconfirmationFeeStatus === 'recusado_tesouraria' ||
+            m.reconfirmationFeeStatus === 'aguardando_reenvio')
+      );
+      if (isMandatoryFeeStillPending) {
+        return m;
+      }
+
+      const summary = calculateMemberQuotaSummary(
+        m,
+        quotaConfig,
+        prevState.fees,
+        prevState.receipts,
+        todayISO,
+        prevState.quotaWaivers || [],
+        prevState.quotaExemptions || []
+      );
+      const hasActiveAgreement = (prevState.quotaAgreements || []).some(
+        (ag) =>
+          ag &&
+          ag.status === 'ativo' &&
+          (ag.memberId === m.id || (m.manualNumber && ag.memberManualNumber === m.manualNumber))
+      );
+
+      if (summary.balanceDueInCents > 0 && !hasActiveAgreement) {
+        return m;
+      }
+
+      const hasPendingDataReview = (prevState.reconfirmationRequests || []).some(
+        (r) => r.memberId === m.id && r.status === 'pendente'
+      );
+      const reasonText =
+        summary.balanceDueInCents === 0
+          ? 'Situação de quotas regularizada na Tesouraria.'
+          : 'Reconfirmação liberada mediante Acordo Parcelado ativo na Tesouraria.';
+
+      const updatedMember: Member = {
+        ...m,
+        ...(hasPendingDataReview
+          ? {}
+          : {
+              status: 'ativo' as const,
+              archiveReason: undefined,
+              archivedAt: undefined,
+              lastReconfirmedPeriodId: activePeriodId || m.lastReconfirmedPeriodId,
+              lastReconfirmedAt: m.lastReconfirmedAt || now,
+            }),
+        reconfirmationTreasuryConditionStatus: 'liberado_tesouraria',
+        reconfirmationTreasuryConditionReason: reasonText,
+        reconfirmationTreasuryConditionUpdatedAt: now,
+        reconfirmationTreasuryConditionByName: actor.name,
+        updatedAt: now,
+      };
+
+      unlockedMemberIds.push(m.id);
+      if (!hasPendingDataReview) {
+        unlockedUserMemberIds.add(m.id);
+        if (!skipCertSet.has(m.id)) {
+          const cert = buildEnrollmentCompletionCertificate({
+            type: 'reconfirmacao',
+            member: updatedMember,
+            existingCertificates: nextCerts,
+            year: currentYear,
+            reconfirmationPeriodId: activePeriodId,
+            reconfirmationPeriodLabel: reconfPeriodLabel,
+            feeReceiptNumbers: extraInfo?.receiptNumbers,
+            issuedAt: now,
+            validatedBy: {
+              id: actor.id,
+              name: actor.name,
+              role: actor.role,
+            },
+            notes: reasonText,
+          });
+          nextCerts = upsertEnrollmentCompletionCertificate(nextCerts, cert);
+        }
+      }
+
+      const linkedUser = (prevState.users || []).find(
+        (u) =>
+          u.linkedMemberId === m.id ||
+          (m.manualNumber && u.manualNumber === m.manualNumber)
+      );
+      unlockedNotifs.push({
+        id: `NOTIF-LIB-TRES-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: hasPendingDataReview
+          ? 'Condicionante da Tesouraria Liberada'
+          : 'Reconfirmação Liberada pela Tesouraria',
+        message: hasPendingDataReview
+          ? `${reasonText} A sua reconfirmação aguarda apenas a conferência das alterações pela Secretaria.`
+          : `${reasonText} A sua reconfirmação foi concluída e o seu acesso está ativo.`,
+        timestamp: now,
+        read: false,
+        category: 'member',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser?.id || m.id,
+        targetMemberId: m.id,
+        recipientRoles: ['membro', 'secretario', 'diretor'],
+        priority: 'alta',
+      });
+
+      unlockedAudits.push(
+        createAuditLog(
+          actor.id,
+          actor.name,
+          actor.role,
+          'members',
+          'LIBERACAO_RECONFIRMACAO_TESOURARIA',
+          `Condicionante financeira de reconfirmação liberada para ${m.fullName} (${m.manualNumber}): ${reasonText}`,
+          m.id,
+          m.fullName,
+          reasonText
+        )
+      );
+
+      return updatedMember;
+    });
+
+    const nextUsers =
+      unlockedUserMemberIds.size > 0
+        ? (prevState.users || []).map((u) => {
+            if (
+              u.linkedMemberId &&
+              unlockedUserMemberIds.has(u.linkedMemberId) &&
+              !isInstitutionalAccountRecord(u) &&
+              !isPendingMemberAccountConfirmation(u) &&
+              u.accountApprovalStatus !== 'rejeitada'
+            ) {
+              const { deactivatedByArchive: _removedFlag, ...rest } = u;
+              return { ...rest, active: true };
+            }
+            return u;
+          })
+        : prevState.users;
+
+    return {
+      members: nextMembers,
+      users: nextUsers,
+      enrollmentCertificates: nextCerts,
+      notifications:
+        unlockedNotifs.length > 0
+          ? [...unlockedNotifs, ...(prevState.notifications || [])]
+          : prevState.notifications || [],
+      auditLogs:
+        unlockedAudits.length > 0
+          ? [...unlockedAudits, ...(prevState.auditLogs || [])]
+          : prevState.auditLogs || [],
+      unlockedMemberIds,
+    };
+  };
+
+  const applyReentryFinancialResolutionInState = (
+    prevState: ClubDatabaseState,
+    member: Member,
+    resolution: MemberEnrollmentRequest['reentryFinancialResolution'],
+    actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+    now: string,
+    protocolNumber?: string
+  ): {
+    quotaWaivers: QuotaDebtWaiver[];
+    quotaAgreements: QuotaPaymentAgreement[];
+    notifications: ClubNotification[];
+    auditLogs: AuditLogEntry[];
+  } => {
+    const existingWaivers = prevState.quotaWaivers || [];
+    const existingAgreements = prevState.quotaAgreements || [];
+    const existingNotifs = prevState.notifications || [];
+    const existingAudits = prevState.auditLogs || [];
+
+    if (!resolution || resolution.mode === 'preservar_saldo') {
+      return {
+        quotaWaivers: existingWaivers,
+        quotaAgreements: existingAgreements,
+        notifications: existingNotifs,
+        auditLogs: existingAudits,
+      };
+    }
+
+    const todayISO = getTodayISODate();
+    const quotaConfig = resolveQuotaConfig(prevState.settings, prevState.fees);
+    const summary = calculateMemberQuotaSummary(
+      member,
+      quotaConfig,
+      prevState.fees,
+      prevState.receipts,
+      todayISO,
+      existingWaivers,
+      prevState.quotaExemptions || []
+    );
+
+    if (summary.balanceDueInCents <= 0) {
+      return {
+        quotaWaivers: existingWaivers,
+        quotaAgreements: existingAgreements,
+        notifications: existingNotifs,
+        auditLogs: existingAudits,
+      };
+    }
+
+    const currentYear = prevState.settings.currentYear || getAngolaCurrentYear();
+    const linkedUser = (prevState.users || []).find(
+      (u) =>
+        u.linkedMemberId === member.id ||
+        (member.manualNumber && u.manualNumber === member.manualNumber)
+    );
+
+    if (resolution.mode === 'criar_acordo') {
+      const alreadyHas = getActiveOrProposedAgreementForMember(existingAgreements, member.id);
+      if (alreadyHas) {
+        return {
+          quotaWaivers: existingWaivers,
+          quotaAgreements: existingAgreements,
+          notifications: existingNotifs,
+          auditLogs: existingAudits,
+        };
+      }
+      const count = Math.min(24, Math.max(2, Math.round(Number(resolution.installmentsCount || 3))));
+      const frequency: QuotaAgreementFrequency =
+        resolution.frequency === 'semanal' || resolution.frequency === 'quinzenal'
+          ? resolution.frequency
+          : 'mensal';
+      const firstDueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(resolution.firstDueDate || '').slice(0, 10))
+        ? String(resolution.firstDueDate).slice(0, 10)
+        : todayISO;
+      const agreementId = generateNextDocumentNumber(
+        'ACQ',
+        currentYear,
+        existingAgreements.map((a) => a.id)
+      );
+      const installments = generateQuotaInstallmentSchedule({
+        agreementId,
+        totalAmountInCents: summary.balanceDueInCents,
+        installmentsCount: count,
+        frequency,
+        firstDueDate,
+      });
+      const reasonText =
+        (resolution.reason || '').trim() ||
+        `Acordo criado no reingresso (${protocolNumber || member.manualNumber}) com Memória Financeira.`;
+      const newAgreement: QuotaPaymentAgreement = {
+        id: agreementId,
+        memberId: member.id,
+        memberName: member.fullName,
+        memberManualNumber: member.manualNumber,
+        totalDebtSnapshotInCents: summary.balanceDueInCents,
+        agreedTotalInCents: summary.balanceDueInCents,
+        installmentsCount: count,
+        frequency,
+        firstDueDate,
+        installments,
+        status: 'ativo',
+        origin: 'tesouraria',
+        notes: reasonText,
+        createdByUserId: actor.id,
+        createdByName: actor.name,
+        createdByRole: actor.role,
+        createdAt: now,
+        approvedByUserId: actor.id,
+        approvedByName: actor.name,
+        approvedAt: now,
+        updatedAt: now,
+      };
+      const notif: ClubNotification = {
+        id: `NOTIF-REING-ACQ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: 'Acordo Parcelado Criado no Reingresso',
+        message: `Na reativação da sua ficha foi ativado o acordo ${agreementId} em ${count}x (${formatKz(summary.balanceDueInCents)}) para regularizar quotas anteriores.`,
+        timestamp: now,
+        read: false,
+        category: 'financial',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser?.id || member.id,
+        targetMemberId: member.id,
+        isConfidential: true,
+        priority: 'normal',
+      };
+      const auditEntry = createAuditLog(
+        actor.id,
+        actor.name,
+        actor.role,
+        'treasury',
+        'REINGRESSO_ACORDO_PARCELADO',
+        `Acordo ${agreementId} (${count}x de ${frequency}, ${formatKz(summary.balanceDueInCents)}) criado automaticamente no reingresso de ${member.fullName}.`,
+        agreementId,
+        member.fullName,
+        reasonText
+      );
+      return {
+        quotaWaivers: existingWaivers,
+        quotaAgreements: [newAgreement, ...existingAgreements],
+        notifications: [notif, ...existingNotifs],
+        auditLogs: [auditEntry, ...existingAudits],
+      };
+    }
+
+    if (resolution.mode === 'anistia_perdao') {
+      const canWaive =
+        actor.role === 'admin_tecnico' ||
+        actor.role === 'diretor' ||
+        hasWaiveQuotaDebtPermission(actor.role, prevState.settings.permissionsMatrix);
+      if (!canWaive) {
+        return {
+          quotaWaivers: existingWaivers,
+          quotaAgreements: existingAgreements,
+          notifications: existingNotifs,
+          auditLogs: existingAudits,
+        };
+      }
+      const cycleYear = Number((quotaConfig.cycleStartDate || '').slice(0, 4)) || currentYear;
+      const waiverId = generateNextDocumentNumber(
+        'ZRD',
+        currentYear,
+        existingWaivers.map((w) => w.id)
+      );
+      const reasonText =
+        (resolution.reason || '').trim() ||
+        `Anistia concedida na reativação por reingresso (${protocolNumber || member.manualNumber}).`;
+      const newWaiver: QuotaDebtWaiver = {
+        id: waiverId,
+        memberId: member.id,
+        memberName: member.fullName,
+        amountWaivedInCents: summary.balanceDueInCents,
+        grossDueAtWaiverInCents: summary.grossDueInCents,
+        paidAtWaiverInCents: summary.totalPaidInCents,
+        previousBalanceInCents: summary.balanceDueInCents,
+        cycleYear,
+        reason: reasonText,
+        waivedByUserId: actor.id,
+        waivedByName: actor.name,
+        waivedByRole: actor.role,
+        waivedAt: now,
+      };
+      const notif: ClubNotification = {
+        id: `NOTIF-REING-ANIS-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: 'Anistia de Quotas Concedida no Reingresso',
+        message: `Na reativação da sua ficha, o saldo anterior de ${formatKz(summary.balanceDueInCents)} foi perdoado/zerado (${reasonText}).`,
+        timestamp: now,
+        read: false,
+        category: 'financial',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser?.id || member.id,
+        targetMemberId: member.id,
+        isConfidential: true,
+        priority: 'normal',
+      };
+      const auditEntry = createAuditLog(
+        actor.id,
+        actor.name,
+        actor.role,
+        'treasury',
+        'REINGRESSO_ANISTIA_QUOTAS',
+        `Anistia de ${formatKz(summary.balanceDueInCents)} concedida no reingresso de ${member.fullName} (${waiverId}). Motivo: ${reasonText}`,
+        waiverId,
+        member.fullName,
+        reasonText
+      );
+      return {
+        quotaWaivers: [newWaiver, ...existingWaivers],
+        quotaAgreements: existingAgreements,
+        notifications: [notif, ...existingNotifs],
+        auditLogs: [auditEntry, ...existingAudits],
+      };
+    }
+
+    return {
+      quotaWaivers: existingWaivers,
+      quotaAgreements: existingAgreements,
+      notifications: existingNotifs,
+      auditLogs: existingAudits,
+    };
+  };
+
   const reactivateMemberFromEnrollment = (
     requestId: string,
     existingMemberId: string,
@@ -3846,6 +4360,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       reason?: string;
       documentationStatus?: MemberDocumentationStatus;
       missingDocumentsNote?: string;
+      financialResolution?: {
+        mode: ReentryFinancialMode;
+        installmentsCount?: number;
+        frequency?: QuotaAgreementFrequency;
+        firstDueDate?: string;
+        reason?: string;
+      };
     }
   ): {
     success: boolean;
@@ -3860,6 +4381,19 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {
         success: false,
         error: 'Sem permissão na Grelha de Permissões (APPROVE_ENROLLMENT) para reabilitar membros por inscrição.',
+      };
+    }
+
+    const finResolution = options?.financialResolution;
+    if (
+      finResolution?.mode === 'anistia_perdao' &&
+      currentUser.role !== 'admin_tecnico' &&
+      currentUser.role !== 'diretor' &&
+      !hasWaiveQuotaDebtPermission(currentUser.role, state.settings.permissionsMatrix)
+    ) {
+      return {
+        success: false,
+        error: 'Sem permissão (WAIVE_QUOTA_DEBT) para conceder anistia de quotas no reingresso.',
       };
     }
 
@@ -3897,6 +4431,19 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const now = getNowISOString();
+    const savedFinancialResolution: MemberEnrollmentRequest['reentryFinancialResolution'] = finResolution
+      ? {
+          mode: finResolution.mode,
+          installmentsCount: finResolution.installmentsCount,
+          frequency: finResolution.frequency,
+          firstDueDate: finResolution.firstDueDate,
+          reason: finResolution.reason?.trim() || undefined,
+          appliedByUserId: currentUser.id,
+          appliedByName: currentUser.name,
+          appliedAt: now,
+        }
+      : undefined;
+
     const isFeeRequired = Boolean(
       state.settings.enrollmentConfig?.enrollmentFeeEnabled &&
         state.settings.enrollmentConfig?.enrollmentFeeRequired
@@ -3922,6 +4469,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         unitOrTeam: reactivated.member.unitOrTeam,
         status: nextStatus,
         reactivatedFromMemberId: existingMember.id,
+        ...(savedFinancialResolution ? { reentryFinancialResolution: savedFinancialResolution } : {}),
         underReviewStartedByUserId: targetReq.underReviewStartedByUserId || currentUser.id,
         underReviewStartedByName: targetReq.underReviewStartedByName || currentUser.name,
         underReviewStartedByRole:
@@ -4031,6 +4579,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const updatedRequest: MemberEnrollmentRequest = {
       ...updatedRequestBase,
       reactivatedFromMemberId: updatedMember.id,
+      ...(savedFinancialResolution ? { reentryFinancialResolution: savedFinancialResolution } : {}),
     };
 
     const nextMembers = state.members.map((m) => (m.id === updatedMember.id ? updatedMember : m));
@@ -4092,7 +4641,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       reentryCertificate
     );
 
-    const newState: ClubDatabaseState = {
+    const preFinState: ClubDatabaseState = {
       ...state,
       members: nextMembers,
       users: syncedUsers,
@@ -4102,6 +4651,23 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       enrollmentCertificates: nextEnrollmentCertificates,
       auditLogs: [auditEntry, ...state.auditLogs],
       updatedAt: now,
+    };
+
+    const finApplied = applyReentryFinancialResolutionInState(
+      preFinState,
+      updatedMember,
+      savedFinancialResolution,
+      currentUser,
+      now,
+      targetReq.protocolNumber
+    );
+
+    const newState: ClubDatabaseState = {
+      ...preFinState,
+      quotaWaivers: finApplied.quotaWaivers,
+      quotaAgreements: finApplied.quotaAgreements,
+      notifications: finApplied.notifications,
+      auditLogs: finApplied.auditLogs,
     };
 
     setState(newState);
@@ -4306,7 +4872,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         directorEnrollmentCert
       );
 
-      const newState: ClubDatabaseState = {
+      const preFinState: ClubDatabaseState = {
         ...state,
         members: nextMembers,
         users: syncedUsers,
@@ -4317,6 +4883,30 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notifications: [notif, ...(state.notifications || [])],
         auditLogs: [auditEntry, ...state.auditLogs],
         updatedAt: now,
+      };
+
+      const finApplied = isReactivation
+        ? applyReentryFinancialResolutionInState(
+            preFinState,
+            finalizedMember,
+            targetReq.reentryFinancialResolution,
+            currentUser,
+            now,
+            targetReq.protocolNumber
+          )
+        : {
+            quotaWaivers: preFinState.quotaWaivers || [],
+            quotaAgreements: preFinState.quotaAgreements || [],
+            notifications: preFinState.notifications || [],
+            auditLogs: preFinState.auditLogs || [],
+          };
+
+      const newState: ClubDatabaseState = {
+        ...preFinState,
+        quotaWaivers: finApplied.quotaWaivers,
+        quotaAgreements: finApplied.quotaAgreements,
+        notifications: finApplied.notifications,
+        auditLogs: finApplied.auditLogs,
       };
 
       setState(newState);
@@ -4911,6 +5501,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     enrollmentFeeAccountNumber?: string;
     enrollmentFeeInstructions?: string;
     allowRejectedResubmissionAfterClose?: boolean;
+    requireQuotaRegularizationOnReconfirmation?: boolean;
   }): { success: boolean; config?: EnrollmentScheduleConfig; error?: string } => {
     const canManageEnrollments = hasManageEnrollmentPeriodPermission(
       currentUser.role,
@@ -5047,6 +5638,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         schedule.allowRejectedResubmissionAfterClose !== undefined
           ? Boolean(schedule.allowRejectedResubmissionAfterClose)
           : existingCfg?.allowRejectedResubmissionAfterClose ?? true,
+      requireQuotaRegularizationOnReconfirmation:
+        schedule.requireQuotaRegularizationOnReconfirmation !== undefined
+          ? Boolean(schedule.requireQuotaRegularizationOnReconfirmation)
+          : existingCfg?.requireQuotaRegularizationOnReconfirmation ?? false,
       updatedAt: now,
       updatedByUserId: currentUser.id,
       updatedByName: currentUser.name,
@@ -5475,6 +6070,51 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         })
       : null;
 
+    const semaphore = evaluateMemberTripartiteSemaphore({
+      member: targetMember,
+      settings: baseState.settings,
+      fees: baseState.fees,
+      receipts: baseState.receipts,
+      quotaWaivers: baseState.quotaWaivers,
+      quotaExemptions: baseState.quotaExemptions,
+      quotaAgreements: baseState.quotaAgreements,
+      paymentProofs: baseState.paymentProofs,
+      reconfirmationRequests: baseState.reconfirmationRequests,
+    });
+
+    const isSubmittingCombinedQuotas = Boolean(
+      generatedFeeProof?.combinedQuotaSettlement?.includeOverdueQuotas
+    );
+    if (
+      semaphore.requiresTreasuryConditioning &&
+      !isSubmittingCombinedQuotas &&
+      !semaphore.hasPendingTreasuryProof &&
+      !semaphore.proposedAgreement
+    ) {
+      return {
+        success: false,
+        error: `Reconfirmação condicionada à Tesouraria: possui ${formatKz(semaphore.balanceDueInCents)} em quotas por regularizar. Inclua as quotas em atraso no pagamento conjunto, proponha um Acordo Parcelado no Portal ou regularize na Tesouraria.`,
+      };
+    }
+
+    const isConditionedPendingTreasury = Boolean(
+      semaphore.requiresTreasuryConditioning &&
+        (isSubmittingCombinedQuotas || semaphore.hasPendingTreasuryProof || semaphore.proposedAgreement)
+    );
+    const treasuryConditionStatus: Member['reconfirmationTreasuryConditionStatus'] =
+      targetMember.reconfirmationTreasuryConditionStatus === 'dispensado_diretor'
+        ? 'dispensado_diretor'
+        : isConditionedPendingTreasury
+        ? 'aguardando_tesouraria'
+        : 'regular';
+    const treasuryConditionNote = isConditionedPendingTreasury
+      ? isSubmittingCombinedQuotas
+        ? `Liquidação conjunta de quotas (${formatKz(generatedFeeProof?.combinedQuotaSettlement?.quotaAmountInCents || semaphore.balanceDueInCents)}) submetida para conferência.`
+        : semaphore.proposedAgreement
+        ? `Proposta de acordo parcelado (${semaphore.proposedAgreement.id}) aguarda aprovação da Tesouraria.`
+        : 'Comprovativo pendente de conferência na Tesouraria.'
+      : undefined;
+
     const isFeeMandatory = Boolean(enrollmentCfg?.enrollmentFeeEnabled && enrollmentCfg?.enrollmentFeeRequired);
     const hasBaseReconfFeeInProof = Boolean(
       generatedFeeProof &&
@@ -5482,37 +6122,48 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ? generatedFeeProof.combinedQuotaSettlement.baseFeeAmountInCents > 0
           : enrollmentCfg?.enrollmentFeeEnabled)
     );
-    const feePendingTreasury = Boolean(generatedFeeProof);
-    const deferActivationForMandatoryFee = Boolean(isFeeMandatory && hasBaseReconfFeeInProof);
+    const feePendingTreasury = Boolean(generatedFeeProof) || isConditionedPendingTreasury;
+    const deferActivationForMandatoryFee =
+      Boolean(isFeeMandatory && hasBaseReconfFeeInProof) || isConditionedPendingTreasury;
 
     const buildUpdatedMemberWithFeeMeta = (baseMember: Member): Member => {
-      if (feeValidation.skipFeePayment) return baseMember;
-      if (generatedFeeProof && hasBaseReconfFeeInProof) {
-        return {
-          ...baseMember,
-          reconfirmationFeePeriodId: activePeriodId || baseMember.reconfirmationFeePeriodId,
-          reconfirmationFeeStatus: 'pendente_tesouraria',
-          reconfirmationFeePaymentMode: feeValidation.resolvedMode,
-          reconfirmationFeeProofId: generatedFeeProof.id,
-          reconfirmationFeeAmountInCents: generatedFeeProof.amountInCents,
-          reconfirmationFeeRejectionReason: undefined,
-          reconfirmationFeeDirectorDecision: undefined,
-          reconfirmationFeeDirectorDecisionAt: undefined,
-          reconfirmationFeeDirectorDecisionByUserId: undefined,
-          reconfirmationFeeDirectorDecisionByName: undefined,
-          reconfirmationFeeDirectorNote: undefined,
+      let next = baseMember;
+      if (!feeValidation.skipFeePayment) {
+        if (generatedFeeProof && hasBaseReconfFeeInProof) {
+          next = {
+            ...next,
+            reconfirmationFeePeriodId: activePeriodId || next.reconfirmationFeePeriodId,
+            reconfirmationFeeStatus: 'pendente_tesouraria',
+            reconfirmationFeePaymentMode: feeValidation.resolvedMode,
+            reconfirmationFeeProofId: generatedFeeProof.id,
+            reconfirmationFeeAmountInCents: generatedFeeProof.amountInCents,
+            reconfirmationFeeRejectionReason: undefined,
+            reconfirmationFeeDirectorDecision: undefined,
+            reconfirmationFeeDirectorDecisionAt: undefined,
+            reconfirmationFeeDirectorDecisionByUserId: undefined,
+            reconfirmationFeeDirectorDecisionByName: undefined,
+            reconfirmationFeeDirectorNote: undefined,
+            updatedAt: now,
+          };
+        } else if (feeValidation.resolvedMode === 'pagar_depois' && enrollmentCfg?.enrollmentFeeEnabled) {
+          next = {
+            ...next,
+            reconfirmationFeePeriodId: activePeriodId || next.reconfirmationFeePeriodId,
+            reconfirmationFeePaymentMode: 'pagar_depois',
+            updatedAt: now,
+          };
+        }
+      }
+      if (enrollmentCfg?.requireQuotaRegularizationOnReconfirmation) {
+        next = {
+          ...next,
+          reconfirmationTreasuryConditionStatus: treasuryConditionStatus,
+          ...(treasuryConditionNote ? { reconfirmationTreasuryConditionReason: treasuryConditionNote } : {}),
+          reconfirmationTreasuryConditionUpdatedAt: now,
           updatedAt: now,
         };
       }
-      if (feeValidation.resolvedMode === 'pagar_depois' && enrollmentCfg?.enrollmentFeeEnabled) {
-        return {
-          ...baseMember,
-          reconfirmationFeePeriodId: activePeriodId || baseMember.reconfirmationFeePeriodId,
-          reconfirmationFeePaymentMode: 'pagar_depois',
-          updatedAt: now,
-        };
-      }
-      return baseMember;
+      return next;
     };
 
     const changedFields = detectReconfirmationDataChanges(targetMember, data);
@@ -5540,6 +6191,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...built.reviewRequest,
         ...(feeValidation.resolvedMode ? { enrollmentFeePaymentMode: feeValidation.resolvedMode } : {}),
         ...(generatedFeeProof ? { linkedFeeProofId: generatedFeeProof.id } : {}),
+        ...(enrollmentCfg?.requireQuotaRegularizationOnReconfirmation
+          ? {
+              treasuryConditionStatus,
+              ...(treasuryConditionNote ? { treasuryConditionNote } : {}),
+            }
+          : {}),
       };
 
       const nextReviewRequests = [
@@ -5634,7 +6291,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           generatedFeeProof
             ? ` e pagamento da taxa (${feeValidation.resolvedMode === 'numerario_presencial' ? 'numerário presencial' : 'comprovativo digital'}) enviado à Tesouraria`
             : ''
-        }.`,
+        }${isConditionedPendingTreasury ? ' (condicionada à Tesouraria)' : ''}.`,
         reviewReq.id,
         targetMember.fullName
       );
@@ -5707,14 +6364,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ? 'Reconfirmação Submetida · Aguardando Tesouraria'
           : 'Reconfirmação de Dados Concluída',
         message: deferActivationForMandatoryFee
-          ? `${updatedMember.fullName} (${updatedMember.manualNumber}) concluiu a conferência de dados da reconfirmação. O acesso aguarda validação da taxa pela Tesouraria.`
+          ? `${updatedMember.fullName} (${updatedMember.manualNumber}) concluiu a conferência de dados da reconfirmação. O acesso aguarda liberação financeira pela Tesouraria.`
           : `${updatedMember.fullName} (${updatedMember.manualNumber}) reconfirmou a sua permanência sem alterações de dados.`,
         timestamp: now,
         read: false,
         category: 'member',
         targetModule: 'members',
         targetId: updatedMember.id,
-        recipientRoles: ['diretor', 'secretario', 'admin_tecnico'],
+        recipientRoles: ['diretor', 'secretario', 'admin_tecnico', ...(isConditionedPendingTreasury ? (['tesoureiro'] as RoleType[]) : [])],
         priority: 'normal',
       },
     ];
@@ -5740,7 +6397,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         targetModule: 'treasury',
         targetId: generatedFeeProof.id,
         recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
-        priority: isFeeMandatory ? 'alta' : 'normal',
+        priority: isFeeMandatory || isConditionedPendingTreasury ? 'alta' : 'normal',
       });
     }
 
@@ -5754,7 +6411,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         generatedFeeProof
           ? ` com ${feeValidation.resolvedMode === 'numerario_presencial' ? 'declaração de entrega em numerário' : 'comprovativo de pagamento'} (${generatedFeeProof.id})`
           : ''
-      }.`,
+      }${isConditionedPendingTreasury ? ' (condicionada à Tesouraria)' : ''}.`,
       updatedMember.id,
       updatedMember.fullName
     );
@@ -5954,7 +6611,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     }
 
-    const newState: ClubDatabaseState = {
+    const preUnlockState: ClubDatabaseState = {
       ...state,
       members: state.members.map((m) => (m.id === updatedMember.id ? updatedMember : m)),
       users: nextUsers,
@@ -5967,13 +6624,32 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updatedAt: now,
     };
 
+    const unlocked = unlockConditionedReconfirmationsInState(
+      preUnlockState,
+      [updatedMember.id],
+      currentUser,
+      now
+    );
+
+    const newState: ClubDatabaseState = {
+      ...preUnlockState,
+      members: unlocked.members,
+      users: unlocked.users,
+      enrollmentCertificates: unlocked.enrollmentCertificates,
+      notifications: unlocked.notifications,
+      auditLogs: unlocked.auditLogs,
+    };
+
+    const finalReturnedMember =
+      newState.members.find((m) => m.id === updatedMember.id) || updatedMember;
+
     setState(newState);
     saveStateToStorage(newState);
     pushToFirestore(newState);
 
     return {
       success: true,
-      member: updatedMember,
+      member: finalReturnedMember,
       request: updatedReview,
       certificate: issuedReconfReviewCert,
     };
@@ -7635,13 +8311,27 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         const updatedAccounts = applyCreditsToTreasuryAccounts(prev.accounts, liveSplit.allocations);
         const nextFees = createdFeeToAdd ? [createdFeeToAdd, ...prev.fees] : prev.fees;
-
-        return {
+        const intermediateState: ClubDatabaseState = {
           ...prev,
           updatedAt: now,
           fees: nextFees,
           receipts: [newReceipt, ...prev.receipts],
           accounts: updatedAccounts,
+        };
+        const unlocked = unlockConditionedReconfirmationsInState(
+          intermediateState,
+          [member.id],
+          currentUser,
+          now,
+          { receiptNumbers: [newReceipt.receiptNumber] }
+        );
+        return {
+          ...intermediateState,
+          members: unlocked.members,
+          users: unlocked.users,
+          enrollmentCertificates: unlocked.enrollmentCertificates,
+          notifications: unlocked.notifications,
+          auditLogs: unlocked.auditLogs,
         };
       },
       { saveLocal: true, pushCloud: true }
@@ -7792,7 +8482,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           curState.fees,
           curState.receipts,
           todayISO,
-          curState.quotaWaivers || []
+          curState.quotaWaivers || [],
+          curState.quotaExemptions || []
         );
         paidCents = summary.balanceDueInCents;
       }
@@ -7857,12 +8548,27 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
             splitConfig: prev.settings.accountSplitConfig,
           }).allocations
         );
-        return {
+        const intermediateState: ClubDatabaseState = {
           ...prev,
           updatedAt: now,
           fees: createdFeeToAdd ? [createdFeeToAdd, ...prev.fees] : prev.fees,
           receipts: [...generatedReceipts, ...prev.receipts],
           accounts: applyCreditsToTreasuryAccounts(prev.accounts, allAllocations),
+        };
+        const unlocked = unlockConditionedReconfirmationsInState(
+          intermediateState,
+          generatedReceipts.map((r) => r.memberId),
+          currentUser,
+          now,
+          { receiptNumbers: generatedReceipts.map((r) => r.receiptNumber) }
+        );
+        return {
+          ...intermediateState,
+          members: unlocked.members,
+          users: unlocked.users,
+          enrollmentCertificates: unlocked.enrollmentCertificates,
+          notifications: unlocked.notifications,
+          auditLogs: unlocked.auditLogs,
         };
       },
       { saveLocal: true, pushCloud: true }
@@ -7941,7 +8647,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       state.fees,
       state.receipts,
       getTodayISODate(),
-      currentWaivers
+      currentWaivers,
+      state.quotaExemptions || []
     );
 
     if (summary.balanceDueInCents <= 0) {
@@ -7997,11 +8704,25 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cleanReason
     );
 
-    const nextState: ClubDatabaseState = {
+    const intermediateState: ClubDatabaseState = {
       ...state,
       updatedAt: now,
       quotaWaivers: [newWaiver, ...currentWaivers],
       auditLogs: [auditEntry, ...state.auditLogs],
+    };
+    const unlocked = unlockConditionedReconfirmationsInState(
+      intermediateState,
+      [member.id],
+      currentUser,
+      now
+    );
+    const nextState: ClubDatabaseState = {
+      ...intermediateState,
+      members: unlocked.members,
+      users: unlocked.users,
+      enrollmentCertificates: unlocked.enrollmentCertificates,
+      notifications: unlocked.notifications,
+      auditLogs: unlocked.auditLogs,
     };
 
     setState(nextState);
@@ -8072,7 +8793,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         state.fees,
         state.receipts,
         today,
-        currentWaivers
+        currentWaivers,
+        state.quotaExemptions || []
       );
       if (summary.balanceDueInCents <= 0) continue;
 
@@ -8119,11 +8841,25 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cleanReason
     );
 
-    const nextState: ClubDatabaseState = {
+    const intermediateState: ClubDatabaseState = {
       ...state,
       updatedAt: now,
       quotaWaivers: [...newWaivers, ...currentWaivers],
       auditLogs: [auditEntry, ...state.auditLogs],
+    };
+    const unlocked = unlockConditionedReconfirmationsInState(
+      intermediateState,
+      newWaivers.map((w) => w.memberId),
+      currentUser,
+      now
+    );
+    const nextState: ClubDatabaseState = {
+      ...intermediateState,
+      members: unlocked.members,
+      users: unlocked.users,
+      enrollmentCertificates: unlocked.enrollmentCertificates,
+      notifications: unlocked.notifications,
+      auditLogs: unlocked.auditLogs,
     };
 
     setState(nextState);
@@ -8198,6 +8934,889 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setState(nextState);
     saveStateToStorage(nextState);
     pushToFirestore(nextState);
+
+    return { success: true };
+  };
+
+  const createQuotaAgreement = (data: {
+    memberId: string;
+    installmentsCount: number;
+    frequency: QuotaAgreementFrequency;
+    firstDueDate: string;
+    agreedTotalInCents?: number;
+    notes?: string;
+  }): { success: boolean; agreement?: QuotaPaymentAgreement; error?: string } => {
+    const curState = stateRef.current;
+    const isTreasuryActor = canRegularizeQuotas(
+      currentUser.role,
+      curState.settings.viceTreasurerConfig,
+      curState.settings.permissionsMatrix
+    );
+    const linkedMember = getStrictLinkedMember(currentUser, curState.members);
+    const isOwnPortalActor =
+      can('member_portal', 'VIEW') && linkedMember && linkedMember.id === data.memberId;
+
+    if (!isTreasuryActor && !isOwnPortalActor) {
+      return {
+        success: false,
+        error: 'Sem permissão para criar ou propor acordo de pagamento parcelado.',
+      };
+    }
+
+    const targetMember = curState.members.find((m) => m.id === data.memberId);
+    if (!targetMember) {
+      return { success: false, error: 'Membro não encontrado.' };
+    }
+
+    const existingAgreements = curState.quotaAgreements || [];
+    const activeOrProposed = getActiveOrProposedAgreementForMember(existingAgreements, targetMember.id);
+    if (activeOrProposed) {
+      return {
+        success: false,
+        error:
+          activeOrProposed.status === 'proposto'
+            ? `Já existe uma proposta de acordo pendente (${activeOrProposed.id}) para este membro.`
+            : `Este membro já possui um acordo parcelado ativo (${activeOrProposed.id}).`,
+      };
+    }
+
+    const todayISO = getTodayISODate();
+    const quotaConfig = resolveQuotaConfig(curState.settings, curState.fees);
+    const summary = calculateMemberQuotaSummary(
+      targetMember,
+      quotaConfig,
+      curState.fees,
+      curState.receipts,
+      todayISO,
+      curState.quotaWaivers || [],
+      curState.quotaExemptions || []
+    );
+
+    if (summary.balanceDueInCents <= 0) {
+      return {
+        success: false,
+        error: 'Este membro não possui saldo de quotas em dívida para parcelar.',
+      };
+    }
+
+    const count = Math.round(Number(data.installmentsCount || 0));
+    if (!Number.isFinite(count) || count < 2 || count > 24) {
+      return { success: false, error: 'O número de parcelas deve estar entre 2 e 24.' };
+    }
+
+    const agreedTotal =
+      typeof data.agreedTotalInCents === 'number' && data.agreedTotalInCents > 0
+        ? Math.round(data.agreedTotalInCents)
+        : summary.balanceDueInCents;
+
+    if (agreedTotal <= 0 || agreedTotal > summary.balanceDueInCents) {
+      return {
+        success: false,
+        error: `O valor acordado deve ser superior a 0 Kz e não pode exceder a dívida atual (${formatKz(summary.balanceDueInCents)}).`,
+      };
+    }
+
+    const cleanFirstDueDate = String(data.firstDueDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanFirstDueDate)) {
+      return { success: false, error: 'Indique uma data válida para o 1.º vencimento.' };
+    }
+
+    const now = getNowISOString();
+    const currentYear = curState.settings.currentYear || getAngolaCurrentYear();
+    const agreementId = generateNextDocumentNumber(
+      'ACQ',
+      currentYear,
+      existingAgreements.map((a) => a.id)
+    );
+    const installments = generateQuotaInstallmentSchedule({
+      agreementId,
+      totalAmountInCents: agreedTotal,
+      installmentsCount: count,
+      frequency: data.frequency,
+      firstDueDate: cleanFirstDueDate,
+    });
+
+    const isDirectTreasury = isTreasuryActor;
+    const newAgreement: QuotaPaymentAgreement = {
+      id: agreementId,
+      memberId: targetMember.id,
+      memberName: targetMember.fullName,
+      memberManualNumber: targetMember.manualNumber,
+      totalDebtSnapshotInCents: summary.balanceDueInCents,
+      agreedTotalInCents: agreedTotal,
+      installmentsCount: count,
+      frequency: data.frequency,
+      firstDueDate: cleanFirstDueDate,
+      installments,
+      status: isDirectTreasury ? 'ativo' : 'proposto',
+      origin: isDirectTreasury ? 'tesouraria' : 'portal_membro',
+      ...(data.notes?.trim() ? { notes: data.notes.trim() } : {}),
+      createdByUserId: currentUser.id,
+      createdByName: currentUser.name,
+      createdByRole: currentUser.role,
+      createdAt: now,
+      ...(isDirectTreasury
+        ? {
+            approvedByUserId: currentUser.id,
+            approvedByName: currentUser.name,
+            approvedAt: now,
+          }
+        : {}),
+      updatedAt: now,
+    };
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        quotaAgreements: [newAgreement, ...(prev.quotaAgreements || [])],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    if (isDirectTreasury) {
+      const targetUser = curState.users.find(
+        (u) =>
+          u.linkedMemberId === targetMember.id ||
+          (targetMember.manualNumber && u.manualNumber === targetMember.manualNumber)
+      );
+      if (targetUser) {
+        addNotification({
+          title: 'Acordo de Pagamento Parcelado Ativado',
+          message: `A Tesouraria registou o acordo ${agreementId} em ${count}x (${formatKz(agreedTotal)}). A 1.ª parcela vence em ${formatDateAO(cleanFirstDueDate)}.`,
+          category: 'financial',
+          targetModule: 'member_portal',
+          recipientUserId: targetUser.id,
+          targetMemberId: targetMember.id,
+          isConfidential: true,
+          priority: 'normal',
+        });
+      }
+      logAction(
+        'treasury',
+        'CRIACAO_ACORDO_PARCELADO',
+        `Acordo ${agreementId} criado para ${targetMember.fullName} (${count}x de ${data.frequency}, total ${formatKz(agreedTotal)})`,
+        agreementId,
+        targetMember.fullName
+      );
+    } else {
+      addNotification({
+        title: 'Proposta de Acordo Parcelado Submetida',
+        message: `${targetMember.fullName} (${targetMember.manualNumber}) propôs parcelar ${formatKz(agreedTotal)} em ${count}x (${data.frequency}).`,
+        category: 'financial',
+        targetModule: 'treasury',
+        targetId: agreementId,
+        recipientRoles: ['tesoureiro', 'vice_tesoureiro'],
+        isConfidential: true,
+        priority: 'alta',
+      });
+      logAction(
+        'member_portal',
+        'PROPOSTA_ACORDO_PARCELADO',
+        `${targetMember.fullName} propôs acordo parcelado ${agreementId} (${count}x · ${formatKz(agreedTotal)})`,
+        agreementId,
+        targetMember.fullName
+      );
+    }
+
+    return { success: true, agreement: newAgreement };
+  };
+
+  const approveQuotaAgreementProposal = (
+    agreementId: string,
+    notes?: string
+  ): { success: boolean; agreement?: QuotaPaymentAgreement; error?: string } => {
+    const curState = stateRef.current;
+    if (
+      !canRegularizeQuotas(
+        currentUser.role,
+        curState.settings.viceTreasurerConfig,
+        curState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error: 'Apenas a Tesouraria ou perfis autorizados podem aprovar propostas de acordo.',
+      };
+    }
+
+    const existing = (curState.quotaAgreements || []).find((a) => a.id === agreementId);
+    if (!existing) return { success: false, error: 'Acordo parcelado não encontrado.' };
+    if (existing.status !== 'proposto') {
+      return { success: false, error: 'Apenas acordos com estado Proposto podem ser aprovados.' };
+    }
+
+    const now = getNowISOString();
+    const updatedAgreement: QuotaPaymentAgreement = {
+      ...existing,
+      status: 'ativo',
+      approvedByUserId: currentUser.id,
+      approvedByName: currentUser.name,
+      approvedAt: now,
+      ...(notes?.trim() ? { notes: notes.trim() } : {}),
+      updatedAt: now,
+    };
+
+    commitState(
+      (prev) => {
+        const intermediateState: ClubDatabaseState = {
+          ...prev,
+          updatedAt: now,
+          quotaAgreements: (prev.quotaAgreements || []).map((a) =>
+            a.id === agreementId ? updatedAgreement : a
+          ),
+        };
+        const unlocked = unlockConditionedReconfirmationsInState(
+          intermediateState,
+          [existing.memberId],
+          currentUser,
+          now
+        );
+        return {
+          ...intermediateState,
+          members: unlocked.members,
+          users: unlocked.users,
+          enrollmentCertificates: unlocked.enrollmentCertificates,
+          notifications: unlocked.notifications,
+          auditLogs: unlocked.auditLogs,
+        };
+      },
+      { saveLocal: true, pushCloud: true }
+    );
+
+    const linkedUser = curState.users.find((u) => u.linkedMemberId === existing.memberId);
+    if (linkedUser) {
+      addNotification({
+        title: 'Acordo de Pagamento Parcelado Aprovado',
+        message: `A Tesouraria aprovou o seu acordo ${existing.id} (${existing.installmentsCount}x · ${formatKz(existing.agreedTotalInCents)}). Já pode reportar as parcelas no Portal.`,
+        category: 'financial',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser.id,
+        targetMemberId: existing.memberId,
+        isConfidential: true,
+        priority: 'normal',
+      });
+    }
+
+    logAction(
+      'treasury',
+      'APROVACAO_ACORDO_PARCELADO',
+      `Proposta de acordo ${existing.id} (${existing.memberName}) aprovada por ${currentUser.name}`,
+      existing.id,
+      existing.memberName
+    );
+
+    return { success: true, agreement: updatedAgreement };
+  };
+
+  const rejectQuotaAgreementProposal = (
+    agreementId: string,
+    reason: string
+  ): { success: boolean; error?: string } => {
+    const curState = stateRef.current;
+    if (
+      !canRegularizeQuotas(
+        currentUser.role,
+        curState.settings.viceTreasurerConfig,
+        curState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error: 'Apenas a Tesouraria ou perfis autorizados podem recusar propostas de acordo.',
+      };
+    }
+
+    const cleanReason = (reason || '').trim();
+    if (cleanReason.length < 3) {
+      return { success: false, error: 'Indique o motivo da recusa (mínimo 3 caracteres).' };
+    }
+
+    const existing = (curState.quotaAgreements || []).find((a) => a.id === agreementId);
+    if (!existing) return { success: false, error: 'Acordo parcelado não encontrado.' };
+    if (existing.status !== 'proposto') {
+      return { success: false, error: 'Apenas acordos propostos podem ser recusados.' };
+    }
+
+    const now = getNowISOString();
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        quotaAgreements: (prev.quotaAgreements || []).map((a) =>
+          a.id === agreementId
+            ? {
+                ...a,
+                status: 'rejeitado',
+                rejectedByUserId: currentUser.id,
+                rejectedByName: currentUser.name,
+                rejectedAt: now,
+                rejectionReason: cleanReason,
+                updatedAt: now,
+              }
+            : a
+        ),
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    const linkedUser = curState.users.find((u) => u.linkedMemberId === existing.memberId);
+    if (linkedUser) {
+      addNotification({
+        title: 'Proposta de Acordo Parcelado Recusada',
+        message: `A proposta ${existing.id} foi recusada pela Tesouraria. Motivo: ${cleanReason}`,
+        category: 'financial',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser.id,
+        targetMemberId: existing.memberId,
+        isConfidential: true,
+        priority: 'alta',
+      });
+    }
+
+    logAction(
+      'treasury',
+      'RECUSA_ACORDO_PARCELADO',
+      `Proposta de acordo ${existing.id} (${existing.memberName}) recusada. Motivo: ${cleanReason}`,
+      existing.id,
+      existing.memberName,
+      cleanReason
+    );
+
+    return { success: true };
+  };
+
+  const payQuotaAgreementInstallment = (data: {
+    agreementId: string;
+    installmentId?: string;
+    installmentNumber?: number;
+    amountPaidInCents?: number;
+    paymentMethod: PaymentReceipt['paymentMethod'];
+    accountId?: string;
+    referenceOrProof?: string;
+    notes?: string;
+  }): {
+    success: boolean;
+    receipt?: PaymentReceipt;
+    agreement?: QuotaPaymentAgreement;
+    error?: string;
+  } => {
+    const curState = stateRef.current;
+    if (
+      !canRegularizeQuotas(
+        currentUser.role,
+        curState.settings.viceTreasurerConfig,
+        curState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error: 'Sem permissão na Tesouraria para receber parcelas de acordos.',
+      };
+    }
+
+    const agreement = (curState.quotaAgreements || []).find((a) => a.id === data.agreementId);
+    if (!agreement) return { success: false, error: 'Acordo parcelado não encontrado.' };
+    if (agreement.status !== 'ativo') {
+      return { success: false, error: 'Este acordo não está ativo para recebimento.' };
+    }
+
+    const targetInst =
+      agreement.installments.find(
+        (i: QuotaInstallment) =>
+          i.status !== 'pago' &&
+          ((data.installmentId && i.id === data.installmentId) ||
+            (data.installmentNumber !== undefined && i.installmentNumber === data.installmentNumber))
+      ) || agreement.installments.find((i: QuotaInstallment) => i.status !== 'pago');
+
+    if (!targetInst) {
+      return { success: false, error: 'Não existem parcelas pendentes neste acordo.' };
+    }
+
+    const paidCents = Math.round(Number(data.amountPaidInCents || targetInst.amountInCents));
+    if (!Number.isFinite(paidCents) || paidCents <= 0) {
+      return { success: false, error: 'O valor da parcela deve ser superior a zero.' };
+    }
+
+    const now = getNowISOString();
+    const lockCheck = isDateInLockedFiscalPeriod(curState.monthlyClosings, now);
+    if (lockCheck.locked) {
+      return {
+        success: false,
+        error: `O mês fiscal ${lockCheck.month}/${lockCheck.year} encontra-se encerrado. Solicite a reabertura à Direção.`,
+      };
+    }
+
+    const quotaConfig = resolveQuotaConfig(curState.settings, curState.fees);
+    const feeId = quotaConfig.activeQuotaFeeId || DEFAULT_QUOTA_FEE_ID;
+    let quotaFee =
+      curState.fees.find((f) => f.id === feeId) ||
+      curState.fees.find((f) => f.category === 'quota_diaria') ||
+      curState.fees.find((f) => f.category === 'quota_mensal');
+
+    const createdFeeToAdd: FeeDefinition | null = quotaFee
+      ? null
+      : {
+          id: feeId,
+          title:
+            quotaConfig.frequency === 'mensal'
+              ? 'Quota Regular (Mensal)'
+              : 'Quota Regular (Cada Domingo)',
+          category: quotaConfig.frequency === 'mensal' ? 'quota_mensal' : 'quota_diaria',
+          periodicity: quotaConfig.frequency === 'mensal' ? 'mensal' : 'diaria',
+          amountInCents: quotaConfig.amountInCents,
+          targetCategory: 'todas',
+          active: true,
+          year: curState.settings.currentYear,
+        };
+    if (!quotaFee && createdFeeToAdd) {
+      quotaFee = createdFeeToAdd;
+    }
+
+    const targetAccount =
+      (data.accountId && curState.accounts.find((a) => a.id === data.accountId)) ||
+      resolveFeeTargetAccount({
+        feeDefinitionId: quotaFee?.id || feeId,
+        fees: curState.fees,
+        accounts: curState.accounts,
+        settings: curState.settings,
+        paymentMethod: data.paymentMethod,
+      }) ||
+      curState.accounts.find((a) => a.active) ||
+      curState.accounts[0];
+    if (!targetAccount) {
+      return {
+        success: false,
+        error: 'Conta financeira institucional de destino não encontrada.',
+      };
+    }
+
+    const currentYear = curState.settings.currentYear || getAngolaCurrentYear();
+    const receiptNumber = generateNextDocumentNumber(
+      'REC',
+      currentYear,
+      curState.receipts.map((r) => r.receiptNumber)
+    );
+    const splitResolution = resolveInflowAccountCredits({
+      amountInCents: paidCents,
+      targetAccountId: targetAccount.id,
+      accounts: curState.accounts,
+      splitConfig: curState.settings.accountSplitConfig,
+    });
+
+    const newReceipt: PaymentReceipt = {
+      id: receiptNumber,
+      receiptNumber,
+      memberId: agreement.memberId,
+      memberName: agreement.memberName,
+      feeDefinitionId: quotaFee!.id,
+      feeTitle: quotaFee!.title,
+      periodLabel: `Acordo ${agreement.id} · Parcela ${targetInst.installmentNumber}/${agreement.installmentsCount}`,
+      amountPaidInCents: paidCents,
+      paymentMethod: data.paymentMethod,
+      referenceOrProof: data.referenceOrProof?.trim() || undefined,
+      treasurerUserId: currentUser.id,
+      treasurerName: currentUser.name,
+      treasurerRole: currentUser.role,
+      paidAt: now,
+      status: 'confirmado',
+      notes:
+        data.notes?.trim() ||
+        `Recebimento da Parcela ${targetInst.installmentNumber}/${agreement.installmentsCount} do acordo ${agreement.id}.`,
+      accountId: splitResolution.primaryAccountId,
+      accountName: splitResolution.primaryAccountName,
+      ...(splitResolution.isSplitApplied ? { splitAllocations: splitResolution.allocations } : {}),
+      quotaAgreementId: agreement.id,
+      quotaInstallmentId: targetInst.id,
+      quotaInstallmentNumber: targetInst.installmentNumber,
+    };
+
+    const updatedAgreement = settleAgreementInstallment({
+      agreement,
+      installmentId: targetInst.id,
+      installmentNumber: targetInst.installmentNumber,
+      paidAt: now,
+      paidAmountInCents: paidCents,
+      paymentMethod: data.paymentMethod,
+      receiptId: newReceipt.id,
+      notes: data.notes?.trim(),
+    });
+
+    commitState(
+      (prev) => {
+        const liveSplit = resolveInflowAccountCredits({
+          amountInCents: paidCents,
+          targetAccountId: targetAccount.id,
+          accounts: prev.accounts,
+          splitConfig: prev.settings.accountSplitConfig,
+        });
+        const updatedAccounts = applyCreditsToTreasuryAccounts(prev.accounts, liveSplit.allocations);
+        const nextFees = createdFeeToAdd ? [createdFeeToAdd, ...prev.fees] : prev.fees;
+        const intermediateState: ClubDatabaseState = {
+          ...prev,
+          updatedAt: now,
+          fees: nextFees,
+          receipts: [newReceipt, ...prev.receipts],
+          accounts: updatedAccounts,
+          quotaAgreements: (prev.quotaAgreements || []).map((a) =>
+            a.id === agreement.id ? updatedAgreement : a
+          ),
+        };
+        const unlocked = unlockConditionedReconfirmationsInState(
+          intermediateState,
+          [agreement.memberId],
+          currentUser,
+          now,
+          { receiptNumbers: [newReceipt.receiptNumber] }
+        );
+        return {
+          ...intermediateState,
+          members: unlocked.members,
+          users: unlocked.users,
+          enrollmentCertificates: unlocked.enrollmentCertificates,
+          notifications: unlocked.notifications,
+          auditLogs: unlocked.auditLogs,
+        };
+      },
+      { saveLocal: true, pushCloud: true }
+    );
+
+    const linkedUser = curState.users.find((u) => u.linkedMemberId === agreement.memberId);
+    if (linkedUser) {
+      addNotification({
+        title:
+          updatedAgreement.status === 'concluido'
+            ? 'Acordo Parcelado Concluído (100% Liquidado)'
+            : `Parcela ${targetInst.installmentNumber}/${agreement.installmentsCount} Confirmada`,
+        message:
+          updatedAgreement.status === 'concluido'
+            ? `Recibo ${receiptNumber} (${formatKz(paidCents)}) emitido e o seu acordo ${agreement.id} foi integralmente quitado!`
+            : `Recibo ${receiptNumber} (${formatKz(paidCents)}) emitido para a Parcela ${targetInst.installmentNumber}/${agreement.installmentsCount} do acordo ${agreement.id}.`,
+        category: 'financial',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser.id,
+        targetMemberId: agreement.memberId,
+        isConfidential: true,
+        priority: 'normal',
+      });
+    }
+
+    logAction(
+      'treasury',
+      'PAGAMENTO_PARCELA_ACORDO',
+      `Parcela ${targetInst.installmentNumber}/${agreement.installmentsCount} do acordo ${agreement.id} (${agreement.memberName}) recebida (${formatKz(paidCents)}) · Recibo ${receiptNumber}`,
+      agreement.id,
+      agreement.memberName
+    );
+
+    return { success: true, receipt: newReceipt, agreement: updatedAgreement };
+  };
+
+  const cancelQuotaAgreement = (
+    agreementId: string,
+    reason: string
+  ): { success: boolean; error?: string } => {
+    const curState = stateRef.current;
+    const existing = (curState.quotaAgreements || []).find((a) => a.id === agreementId);
+    if (!existing) return { success: false, error: 'Acordo parcelado não encontrado.' };
+
+    const isTreasuryActor = canRegularizeQuotas(
+      currentUser.role,
+      curState.settings.viceTreasurerConfig,
+      curState.settings.permissionsMatrix
+    );
+    const linkedMember = getStrictLinkedMember(currentUser, curState.members);
+    const isMemberWithdrawingProposal =
+      existing.status === 'proposto' &&
+      linkedMember &&
+      linkedMember.id === existing.memberId;
+
+    if (!isTreasuryActor && !isMemberWithdrawingProposal) {
+      return {
+        success: false,
+        error: 'Sem permissão para cancelar este acordo parcelado.',
+      };
+    }
+
+    if (existing.status === 'concluido' || existing.status === 'cancelado') {
+      return { success: false, error: 'Este acordo já foi concluído ou cancelado.' };
+    }
+
+    const cleanReason = (reason || '').trim();
+    if (cleanReason.length < 3) {
+      return { success: false, error: 'Indique o motivo do cancelamento (mínimo 3 caracteres).' };
+    }
+
+    const now = getNowISOString();
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        quotaAgreements: (prev.quotaAgreements || []).map((a) =>
+          a.id === agreementId
+            ? {
+                ...a,
+                status: 'cancelado',
+                cancelledByUserId: currentUser.id,
+                cancelledByName: currentUser.name,
+                cancelledAt: now,
+                cancellationReason: cleanReason,
+                updatedAt: now,
+              }
+            : a
+        ),
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    if (isTreasuryActor) {
+      const linkedUser = curState.users.find((u) => u.linkedMemberId === existing.memberId);
+      if (linkedUser) {
+        addNotification({
+          title: 'Acordo Parcelado Cancelado',
+          message: `O acordo ${existing.id} foi cancelado pela Tesouraria. Motivo: ${cleanReason}`,
+          category: 'financial',
+          targetModule: 'member_portal',
+          recipientUserId: linkedUser.id,
+          targetMemberId: existing.memberId,
+          isConfidential: true,
+          priority: 'alta',
+        });
+      }
+    }
+
+    logAction(
+      isTreasuryActor ? 'treasury' : 'member_portal',
+      'CANCELAMENTO_ACORDO_PARCELADO',
+      `Acordo ${existing.id} (${existing.memberName}) cancelado por ${currentUser.name}. Motivo: ${cleanReason}`,
+      existing.id,
+      existing.memberName,
+      cleanReason
+    );
+
+    return { success: true };
+  };
+
+  const createQuotaExemption = (data: {
+    memberId: string;
+    kind: QuotaExemptionKind;
+    discountPercent?: number;
+    customUnitAmountInCents?: number;
+    startDate: string;
+    endDate: string;
+    reason: string;
+    sponsorName?: string;
+    notes?: string;
+  }): { success: boolean; exemption?: MemberQuotaExemption; error?: string } => {
+    const curState = stateRef.current;
+    if (
+      !hasManageQuotaExemptionsPermission(
+        currentUser.role,
+        curState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error: 'Sem permissão na Tesouraria/Direção para conceder bolsas ou isenções temporárias.',
+      };
+    }
+
+    const member = curState.members.find(
+      (m) => m.id === data.memberId || m.manualNumber === data.memberId
+    );
+    if (!member) {
+      return { success: false, error: 'Membro não encontrado para atribuir bolsa ou isenção.' };
+    }
+
+    const startDate = String(data.startDate || '').slice(0, 10);
+    const endDate = String(data.endDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      return { success: false, error: 'Indique datas válidas (início e término) para a vigência da bolsa/isenção.' };
+    }
+    if (endDate < startDate) {
+      return { success: false, error: 'A data de término não pode ser anterior à data de início.' };
+    }
+
+    const cleanReason = (data.reason || '').trim();
+    if (cleanReason.length < 3) {
+      return { success: false, error: 'Indique o motivo ou fundamentação (mínimo 3 caracteres).' };
+    }
+
+    if (data.kind === 'desconto_percentual') {
+      const pct = Number(data.discountPercent);
+      if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
+        return { success: false, error: 'O desconto percentual deve situar-se entre 1% e 100%.' };
+      }
+    }
+    if (data.kind === 'valor_fixo') {
+      const val = Math.round(Number(data.customUnitAmountInCents));
+      if (!Number.isFinite(val) || val < 0) {
+        return { success: false, error: 'Indique um valor unitário fixo válido em Kwanzas.' };
+      }
+    }
+
+    const now = getNowISOString();
+    const currentYear = curState.settings.currentYear || getAngolaCurrentYear();
+    const existingExemptions = curState.quotaExemptions || [];
+    const exemptionId = generateNextDocumentNumber(
+      'BLQ',
+      currentYear,
+      existingExemptions.map((ex) => ex.id)
+    );
+
+    const newExemption: MemberQuotaExemption = {
+      id: exemptionId,
+      memberId: member.id,
+      memberName: member.fullName,
+      memberManualNumber: member.manualNumber,
+      kind: data.kind,
+      ...(data.discountPercent !== undefined ? { discountPercent: Number(data.discountPercent) } : {}),
+      ...(data.customUnitAmountInCents !== undefined
+        ? { customUnitAmountInCents: Math.max(0, Math.round(data.customUnitAmountInCents)) }
+        : {}),
+      startDate,
+      endDate,
+      reason: cleanReason,
+      ...(data.sponsorName?.trim() ? { sponsorOrProgram: data.sponsorName.trim() } : {}),
+      ...(data.notes?.trim() ? { notes: data.notes.trim() } : {}),
+      status: 'ativa',
+      createdByUserId: currentUser.id,
+      createdByName: currentUser.name,
+      createdByRole: currentUser.role,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const kindLabel = QUOTA_EXEMPTION_KIND_LABELS[data.kind] || data.kind;
+    commitState(
+      (prev) => {
+        const intermediateState: ClubDatabaseState = {
+          ...prev,
+          updatedAt: now,
+          quotaExemptions: [newExemption, ...(prev.quotaExemptions || [])],
+        };
+        const unlocked = unlockConditionedReconfirmationsInState(
+          intermediateState,
+          [member.id],
+          currentUser,
+          now
+        );
+        return {
+          ...intermediateState,
+          members: unlocked.members,
+          users: unlocked.users,
+          enrollmentCertificates: unlocked.enrollmentCertificates,
+          notifications: unlocked.notifications,
+          auditLogs: unlocked.auditLogs,
+        };
+      },
+      { saveLocal: true, pushCloud: true }
+    );
+
+    const linkedUser = curState.users.find(
+      (u) =>
+        u.linkedMemberId === member.id ||
+        (member.manualNumber && u.manualNumber === member.manualNumber)
+    );
+    if (linkedUser) {
+      addNotification({
+        title: `${kindLabel} Atribuída`,
+        message: `Foi registada na sua ficha uma ${kindLabel} (${exemptionId}) válida de ${formatDateAO(startDate)} a ${formatDateAO(endDate)}.`,
+        category: 'financial',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser.id,
+        targetMemberId: member.id,
+        isConfidential: true,
+        priority: 'normal',
+      });
+    }
+
+    logAction(
+      'treasury',
+      'CONCESSAO_BOLSA_ISENCAO',
+      `${kindLabel} (${exemptionId}) atribuída a ${member.fullName} (${formatDateAO(startDate)} a ${formatDateAO(endDate)}). Motivo: ${cleanReason}`,
+      exemptionId,
+      member.fullName,
+      cleanReason
+    );
+
+    return { success: true, exemption: newExemption };
+  };
+
+  const revokeQuotaExemption = (
+    exemptionId: string,
+    reason: string
+  ): { success: boolean; error?: string } => {
+    const curState = stateRef.current;
+    if (
+      !hasManageQuotaExemptionsPermission(
+        currentUser.role,
+        curState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error: 'Sem permissão na Tesouraria/Direção para revogar bolsas ou isenções temporárias.',
+      };
+    }
+
+    const existing = (curState.quotaExemptions || []).find((ex) => ex.id === exemptionId);
+    if (!existing) {
+      return { success: false, error: 'Registo de bolsa/isenção não encontrado.' };
+    }
+    if (existing.status !== 'ativa') {
+      return { success: false, error: 'Apenas bolsas/isenções ativas podem ser revogadas.' };
+    }
+
+    const cleanReason = (reason || '').trim();
+    if (cleanReason.length < 3) {
+      return { success: false, error: 'Indique o motivo da revogação (mínimo 3 caracteres).' };
+    }
+
+    const now = getNowISOString();
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        quotaExemptions: (prev.quotaExemptions || []).map((ex) =>
+          ex.id === exemptionId
+            ? {
+                ...ex,
+                status: 'revogada' as const,
+                revokedByUserId: currentUser.id,
+                revokedByName: currentUser.name,
+                revokedAt: now,
+                revocationReason: cleanReason,
+                updatedAt: now,
+              }
+            : ex
+        ),
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    const linkedUser = curState.users.find((u) => u.linkedMemberId === existing.memberId);
+    if (linkedUser) {
+      addNotification({
+        title: 'Bolsa / Isenção Revogada',
+        message: `A sua bolsa/isenção (${existing.id}) foi encerrada em ${formatDateAO(now)}. Motivo: ${cleanReason}`,
+        category: 'financial',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser.id,
+        targetMemberId: existing.memberId,
+        isConfidential: true,
+        priority: 'normal',
+      });
+    }
+
+    logAction(
+      'treasury',
+      'REVOGACAO_BOLSA_ISENCAO',
+      `Bolsa/Isenção ${existing.id} (${existing.memberName}) revogada por ${currentUser.name}. Motivo: ${cleanReason}`,
+      existing.id,
+      existing.memberName,
+      cleanReason
+    );
 
     return { success: true };
   };
@@ -12133,6 +13752,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     accountId?: string;
     resubmittedFromProofId?: string;
     notes?: string;
+    quotaAgreementId?: string;
+    quotaInstallmentId?: string;
+    quotaInstallmentNumber?: number;
   }) => {
     if (!can('member_portal', 'VIEW')) {
       return { success: false, error: 'Sem permissão para submeter comprovativos pelo Portal do Membro.' };
@@ -12189,6 +13811,11 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       status: 'submetido',
       ...(cleanResubmittedFrom ? { resubmittedFromProofId: cleanResubmittedFrom } : {}),
       ...(cleanNotes ? { notes: cleanNotes } : {}),
+      ...(data.quotaAgreementId ? { quotaAgreementId: data.quotaAgreementId } : {}),
+      ...(data.quotaInstallmentId ? { quotaInstallmentId: data.quotaInstallmentId } : {}),
+      ...(data.quotaInstallmentNumber !== undefined
+        ? { quotaInstallmentNumber: data.quotaInstallmentNumber }
+        : {}),
       createdAt: now,
     };
 
@@ -12459,6 +14086,11 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           accountId: proofSplit.primaryAccountId || stipulatedAccountId,
           accountName: proofSplit.primaryAccountName || stipulatedAccount?.name || proof.accountName,
           ...(proofSplit.isSplitApplied ? { splitAllocations: proofSplit.allocations } : {}),
+          ...(proof.quotaAgreementId ? { quotaAgreementId: proof.quotaAgreementId } : {}),
+          ...(proof.quotaInstallmentId ? { quotaInstallmentId: proof.quotaInstallmentId } : {}),
+          ...(proof.quotaInstallmentNumber !== undefined
+            ? { quotaInstallmentNumber: proof.quotaInstallmentNumber }
+            : {}),
         };
       }
 
@@ -12745,7 +14377,56 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
 
-          return {
+          let nextQuotaAgreements = prev.quotaAgreements || [];
+          let nextQuotaWaivers = prev.quotaWaivers || [];
+          let nextNotifications = prev.notifications || [];
+          let nextAuditLogs = prev.auditLogs || [];
+
+          if (proof.quotaAgreementId && baseReceipt) {
+            nextQuotaAgreements = nextQuotaAgreements.map((ag) => {
+              if (ag.id !== proof.quotaAgreementId || ag.status !== 'ativo') return ag;
+              return settleAgreementInstallment({
+                agreement: ag,
+                installmentId: proof.quotaInstallmentId,
+                installmentNumber: proof.quotaInstallmentNumber,
+                paidAt: now,
+                paidAmountInCents: baseReceipt.amountPaidInCents,
+                paymentMethod: proof.paymentMethod,
+                receiptId: baseReceipt.id,
+                proofId: proof.id,
+                notes: proof.notes,
+              });
+            });
+          }
+
+          if (
+            isReactivationFromEnrollment &&
+            finalizedMemberFromEnrollment &&
+            matchingEnrollment?.reentryFinancialResolution
+          ) {
+            const finApplied = applyReentryFinancialResolutionInState(
+              {
+                ...prev,
+                members: nextMembers,
+                receipts: nextReceipts,
+                quotaWaivers: nextQuotaWaivers,
+                quotaAgreements: nextQuotaAgreements,
+                notifications: nextNotifications,
+                auditLogs: nextAuditLogs,
+              },
+              finalizedMemberFromEnrollment,
+              matchingEnrollment.reentryFinancialResolution,
+              currentUser,
+              now,
+              matchingEnrollment.protocolNumber
+            );
+            nextQuotaWaivers = finApplied.quotaWaivers;
+            nextQuotaAgreements = finApplied.quotaAgreements;
+            nextNotifications = finApplied.notifications;
+            nextAuditLogs = finApplied.auditLogs;
+          }
+
+          const intermediateState: ClubDatabaseState = {
             ...prev,
             updatedAt: now,
             members: nextMembers,
@@ -12755,7 +14436,37 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
             accounts: updatedAccounts,
             enrollmentRequests: nextEnrollments,
             enrollmentCertificates: nextEnrollmentCertificates,
+            quotaAgreements: nextQuotaAgreements,
+            quotaWaivers: nextQuotaWaivers,
+            notifications: nextNotifications,
+            auditLogs: nextAuditLogs,
           };
+
+          const unlocked = resolvedMemberId
+            ? unlockConditionedReconfirmationsInState(
+                intermediateState,
+                [resolvedMemberId],
+                currentUser,
+                now,
+                {
+                  receiptNumbers: generatedReceiptNumbers,
+                  ...(generatedCompletionCertificate && matchingReconfMember
+                    ? { skipCertForMemberIds: [matchingReconfMember.id] }
+                    : {}),
+                }
+              )
+            : null;
+
+          return unlocked
+            ? {
+                ...intermediateState,
+                members: unlocked.members,
+                users: unlocked.users,
+                enrollmentCertificates: unlocked.enrollmentCertificates,
+                notifications: unlocked.notifications,
+                auditLogs: unlocked.auditLogs,
+              }
+            : intermediateState;
         },
         { saveLocal: true, pushCloud: true }
       );
@@ -13220,6 +14931,161 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       success: true,
       member: updatedMember,
       certificate: issuedDirectorReconfCert,
+    };
+  };
+
+  const dispenseReconfirmationTreasuryCondition = (
+    memberId: string,
+    note: string
+  ): {
+    success: boolean;
+    member?: Member;
+    certificate?: EnrollmentCompletionCertificate;
+    error?: string;
+  } => {
+    if (currentUser.role !== 'diretor' && currentUser.role !== 'admin_tecnico') {
+      return {
+        success: false,
+        error: 'Apenas o Diretor ou Administrador Técnico pode dispensar a condicionante financeira na reconfirmação.',
+      };
+    }
+
+    const liveState = stateRef.current;
+    const targetMember = (liveState.members || []).find((m) => m.id === memberId);
+    if (!targetMember) {
+      return { success: false, error: 'Ficha de membro não encontrada.' };
+    }
+    if (targetMember.reconfirmationTreasuryConditionStatus !== 'aguardando_tesouraria') {
+      return {
+        success: false,
+        error: 'Este membro não se encontra a aguardar liberação condicionada da Tesouraria na reconfirmação.',
+      };
+    }
+
+    const cleanNote = (note || '').trim();
+    if (cleanNote.length < 3) {
+      return {
+        success: false,
+        error: 'Indique a justificação do Diretor para dispensar a condicionante (mínimo 3 caracteres).',
+      };
+    }
+
+    const now = getNowISOString();
+    const activePeriodId =
+      targetMember.reconfirmationFeePeriodId || liveState.settings.enrollmentConfig?.periodId;
+    const hasPendingDataReview = (liveState.reconfirmationRequests || []).some(
+      (r) => r.memberId === memberId && r.status === 'pendente'
+    );
+
+    const updatedMember: Member = {
+      ...targetMember,
+      ...(hasPendingDataReview
+        ? {}
+        : {
+            status: 'ativo' as const,
+            archiveReason: undefined,
+            archivedAt: undefined,
+            lastReconfirmedPeriodId: activePeriodId || targetMember.lastReconfirmedPeriodId,
+            lastReconfirmedAt: targetMember.lastReconfirmedAt || now,
+          }),
+      reconfirmationTreasuryConditionStatus: 'dispensado_diretor',
+      reconfirmationTreasuryConditionReason: cleanNote,
+      reconfirmationTreasuryConditionUpdatedAt: now,
+      reconfirmationTreasuryConditionByName: currentUser.name,
+      updatedAt: now,
+    };
+
+    const nextMembers = liveState.members.map((m) => (m.id === memberId ? updatedMember : m));
+    const nextUsers = hasPendingDataReview
+      ? liveState.users
+      : liveState.users.map((u) => {
+          if (
+            u.linkedMemberId === memberId &&
+            !isInstitutionalAccountRecord(u) &&
+            !isPendingMemberAccountConfirmation(u) &&
+            u.accountApprovalStatus !== 'rejeitada'
+          ) {
+            const { deactivatedByArchive: _removedFlag, ...rest } = u;
+            return { ...rest, active: true };
+          }
+          return u;
+        });
+
+    let nextEnrollmentCertificates = liveState.enrollmentCertificates || [];
+    let issuedCert: EnrollmentCompletionCertificate | undefined;
+    if (!hasPendingDataReview) {
+      const dirYear = liveState.settings.currentYear || getAngolaCurrentYear();
+      const enrollmentCfg = liveState.settings.enrollmentConfig;
+      const dirPeriodLabel =
+        enrollmentCfg?.openDate && enrollmentCfg?.closeDate
+          ? `Ano ${dirYear} (${formatDateAO(enrollmentCfg.openDate)} a ${formatDateAO(enrollmentCfg.closeDate)})`
+          : `Ano Social ${dirYear}`;
+      issuedCert = buildEnrollmentCompletionCertificate({
+        type: 'reconfirmacao',
+        member: updatedMember,
+        existingCertificates: nextEnrollmentCertificates,
+        year: dirYear,
+        reconfirmationPeriodId: activePeriodId,
+        reconfirmationPeriodLabel: dirPeriodLabel,
+        isFeeExemptByDirector: true,
+        issuedAt: now,
+        validatedBy: {
+          id: currentUser.id,
+          name: currentUser.name,
+          role: currentUser.role,
+        },
+        notes: `Condicionante financeira dispensada pelo Diretor: ${cleanNote}`,
+      });
+      nextEnrollmentCertificates = upsertEnrollmentCompletionCertificate(
+        nextEnrollmentCertificates,
+        issuedCert
+      );
+    }
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'members',
+      'DISPENSA_CONDICAO_TESOURARIA_RECONFIRMACAO',
+      `Diretor dispensou a condicionante financeira de reconfirmação para ${updatedMember.fullName} (${updatedMember.manualNumber}): ${cleanNote}`,
+      updatedMember.id,
+      updatedMember.fullName,
+      cleanNote
+    );
+
+    const notif: ClubNotification = {
+      id: `NOTIF-DIR-COND-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: 'Condicionante de Reconfirmação Dispensada',
+      message: `O Diretor dispensou a condicionante financeira da reconfirmação de ${updatedMember.fullName} (${updatedMember.manualNumber}). ${hasPendingDataReview ? 'Aguarda apenas análise da Secretaria.' : 'Acesso ao sistema liberado.'}`,
+      timestamp: now,
+      read: false,
+      category: 'member',
+      targetModule: 'member_portal',
+      targetId: updatedMember.id,
+      recipientRoles: ['secretario', 'tesoureiro', 'membro'],
+      recipientUserId: updatedMember.id,
+      priority: 'alta',
+    };
+
+    const nextState: ClubDatabaseState = {
+      ...liveState,
+      members: nextMembers,
+      users: nextUsers,
+      enrollmentCertificates: nextEnrollmentCertificates,
+      notifications: [notif, ...(liveState.notifications || [])],
+      auditLogs: [auditEntry, ...liveState.auditLogs],
+      updatedAt: now,
+    };
+
+    setState(nextState);
+    saveStateToStorage(nextState);
+    pushToFirestore(nextState);
+
+    return {
+      success: true,
+      member: updatedMember,
+      certificate: issuedCert,
     };
   };
 
@@ -14705,6 +16571,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         associateDirectives: Array.isArray(parsed.associateDirectives) ? parsed.associateDirectives : [],
         teamEvaluations: Array.isArray(parsed.teamEvaluations) ? parsed.teamEvaluations : [],
         quotaWaivers: Array.isArray(parsed.quotaWaivers) ? parsed.quotaWaivers : [],
+        quotaAgreements: Array.isArray(parsed.quotaAgreements) ? parsed.quotaAgreements : [],
         musicItems: Array.isArray(parsed.musicItems) ? parsed.musicItems : [],
         enrollmentRequests: Array.isArray(parsed.enrollmentRequests) ? parsed.enrollmentRequests : [],
         teamChatMessages: Array.isArray(parsed.teamChatMessages) ? parsed.teamChatMessages : [],
@@ -16201,6 +18068,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         approveMemberReconfirmationRequest,
         rejectMemberReconfirmationRequest,
         directorDecideReconfirmationRejectedFee,
+        dispenseReconfirmationTreasuryCondition,
         resubmitReconfirmationFeeFromLookup,
         finalizeEnrollmentPeriodIfEnded,
         exportEnrollmentReconfirmationList,
@@ -16212,6 +18080,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         waiveMemberQuotaDebt,
         waiveAllPendingQuotaDebts,
         reverseQuotaDebtWaiver,
+        createQuotaAgreement,
+        approveQuotaAgreementProposal,
+        rejectQuotaAgreementProposal,
+        payQuotaAgreementInstallment,
+        cancelQuotaAgreement,
+        createQuotaExemption,
+        revokeQuotaExemption,
         createExpense,
         approveExpense,
         rejectExpense,

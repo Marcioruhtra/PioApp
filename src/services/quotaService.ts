@@ -4,14 +4,20 @@ import {
   ExpenseRequest,
   FeeDefinition,
   Member,
+  MemberQuotaExemption,
   ModuleName,
   MonthlyClosing,
   MonthlyClosingAccountSnapshot,
+  PaymentMethod,
   PaymentProofReport,
   PaymentReceipt,
   PermissionAction,
+  QuotaAgreementFrequency,
   QuotaConfig,
   QuotaDebtWaiver,
+  QuotaExemptionKind,
+  QuotaInstallment,
+  QuotaPaymentAgreement,
   ReceiptSplitAllocation,
   RoleType,
   TreasuryAccount,
@@ -32,6 +38,7 @@ export interface MemberQuotaSummary {
   periodsCharged: number;
   grossDueInCents: number;
   totalWaivedInCents: number;
+  totalExemptionDiscountInCents: number;
   totalDueInCents: number;
   totalPaidInCents: number;
   balanceDueInCents: number;
@@ -42,6 +49,8 @@ export interface MemberQuotaSummary {
   status: MemberQuotaStatus;
   quotaReceipts: PaymentReceipt[];
   quotaWaivers: QuotaDebtWaiver[];
+  quotaExemptions: MemberQuotaExemption[];
+  activeExemption?: MemberQuotaExemption | null;
   lastPaymentDate?: string;
   lastWaiverDate?: string;
 }
@@ -50,6 +59,7 @@ export interface ClubQuotaTotals {
   totalMembers: number;
   totalGrossDueInCents: number;
   totalWaivedInCents: number;
+  totalExemptionDiscountInCents: number;
   totalDueInCents: number;
   totalPaidInCents: number;
   totalBalanceDueInCents: number;
@@ -184,6 +194,89 @@ export function countChargeableMonths(startDateStr: string, endDateStr: string):
   return Math.max(0, monthsDiff);
 }
 
+export function listChargeableMonthKeys(startDateStr: string, endDateStr: string): string[] {
+  const start = parseISOCalendarDateUTC(startDateStr);
+  const end = parseISOCalendarDateUTC(endDateStr);
+  if (!start || !end || start.getTime() > end.getTime()) return [];
+
+  const result: string[] = [];
+  let y = start.getUTCFullYear();
+  let m = start.getUTCMonth() + 1;
+  const endY = end.getUTCFullYear();
+  const endM = end.getUTCMonth() + 1;
+
+  while (y < endY || (y === endY && m <= endM)) {
+    result.push(`${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  return result;
+}
+
+export const QUOTA_EXEMPTION_KIND_LABELS: Record<QuotaExemptionKind, string> = {
+  bolsa: 'Bolsa / Apadrinhamento',
+  isencao_total: 'Isenção Total (100%)',
+  desconto_percentual: 'Desconto Percentual Temporário',
+  valor_fixo: 'Tarifa Fixa Reduzida',
+};
+
+export function doesExemptionBelongToMember(
+  exemption: MemberQuotaExemption,
+  member: Member
+): boolean {
+  if (!exemption || !member) return false;
+  if (exemption.memberId && exemption.memberId === member.id) return true;
+  if (member.manualNumber && exemption.memberManualNumber === member.manualNumber) return true;
+  if (member.manualNumber && exemption.memberId === member.manualNumber) return true;
+  return false;
+}
+
+export function computeExemptionNetPeriodAmountInCents(
+  unitQuotaInCents: number,
+  exemption: Pick<MemberQuotaExemption, 'kind' | 'discountPercent' | 'customUnitAmountInCents'>
+): number {
+  const unit = Math.max(0, Math.round(unitQuotaInCents || 0));
+  if (unit === 0) return 0;
+
+  if (exemption.kind === 'isencao_total') {
+    return 0;
+  }
+
+  if (
+    exemption.kind === 'valor_fixo' ||
+    (exemption.kind === 'bolsa' && typeof exemption.customUnitAmountInCents === 'number')
+  ) {
+    const custom = Math.max(0, Math.round(exemption.customUnitAmountInCents || 0));
+    return Math.min(unit, custom);
+  }
+
+  if (
+    exemption.kind === 'desconto_percentual' ||
+    (exemption.kind === 'bolsa' && typeof exemption.discountPercent === 'number')
+  ) {
+    const pct = Math.max(0, Math.min(100, Number(exemption.discountPercent || 0)));
+    return Math.max(0, Math.round((unit * (100 - pct)) / 100));
+  }
+
+  // Bolsa padrão sem customização: cobertura de 100%
+  return 0;
+}
+
+export function isExemptionActiveOnDate(
+  exemption: MemberQuotaExemption,
+  referenceDateStr: string = getTodayISODate()
+): boolean {
+  if (!exemption || exemption.status !== 'ativa') return false;
+  const ref = referenceDateStr.slice(0, 10);
+  const start = (exemption.startDate || '').slice(0, 10);
+  const end = (exemption.endDate || '').slice(0, 10);
+  if (!start || !end) return false;
+  return start <= ref && ref <= end;
+}
+
 /**
  * Verifica pela Grelha de Permissões (ou matriz institucional) se o papel pode definir/alterar o valor das quotas.
  */
@@ -215,6 +308,18 @@ export function hasWaiveQuotaDebtPermission(
   return (
     hasPermission(role, 'treasury', 'WAIVE_QUOTA_DEBT') ||
     Boolean(ROLE_PERMISSIONS_MATRIX[role]?.treasury?.includes('WAIVE_QUOTA_DEBT'))
+  );
+}
+
+export function hasManageQuotaExemptionsPermission(
+  role: RoleType,
+  permissionsMatrix?: Record<RoleType, Record<ModuleName, PermissionAction[]>>
+): boolean {
+  if (role === 'admin_tecnico' || role === 'diretor' || role === 'tesoureiro') return true;
+  if (role === 'vice_tesoureiro') return false;
+  return (
+    hasWaiveQuotaDebtPermission(role, permissionsMatrix) ||
+    hasConfigureQuotaPermission(role, permissionsMatrix)
   );
 }
 
@@ -336,7 +441,8 @@ export function calculateMemberQuotaSummary(
   fees: FeeDefinition[],
   receipts: PaymentReceipt[],
   referenceDateStr: string = getTodayISODate(),
-  quotaWaivers: QuotaDebtWaiver[] = []
+  quotaWaivers: QuotaDebtWaiver[] = [],
+  quotaExemptions: MemberQuotaExemption[] = []
 ): MemberQuotaSummary {
   const unitQuotaInCents = resolveUnitQuotaForMember(member, config);
 
@@ -356,10 +462,44 @@ export function calculateMemberQuotaSummary(
   }
 
   const refDateISO = formatCalendarDateISO(refParsed);
-  const periodsCharged =
+  const chargeableDates =
     config.frequency === 'mensal'
-      ? countChargeableMonths(effectiveStartDate, refDateISO)
-      : countChargeableSundays(effectiveStartDate, refDateISO);
+      ? listChargeableMonthKeys(effectiveStartDate, refDateISO)
+      : listChargeableSundays(effectiveStartDate, refDateISO);
+  const periodsCharged = chargeableDates.length;
+
+  const memberExemptions = (quotaExemptions || [])
+    .filter((ex) => ex && doesExemptionBelongToMember(ex, member))
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  const activeExemptionsList = memberExemptions.filter((ex) => ex.status === 'ativa');
+
+  let totalExemptionDiscountInCents = 0;
+  if (unitQuotaInCents > 0 && activeExemptionsList.length > 0 && chargeableDates.length > 0) {
+    for (const periodKey of chargeableDates) {
+      let bestNet = unitQuotaInCents;
+      for (const ex of activeExemptionsList) {
+        const startCmp =
+          config.frequency === 'mensal'
+            ? (ex.startDate || '').slice(0, 7)
+            : (ex.startDate || '').slice(0, 10);
+        const endCmp =
+          config.frequency === 'mensal'
+            ? (ex.endDate || '').slice(0, 7)
+            : (ex.endDate || '').slice(0, 10);
+        if (startCmp && endCmp && startCmp <= periodKey && periodKey <= endCmp) {
+          const candidateNet = computeExemptionNetPeriodAmountInCents(unitQuotaInCents, ex);
+          if (candidateNet < bestNet) {
+            bestNet = candidateNet;
+          }
+        }
+      }
+      totalExemptionDiscountInCents += Math.max(0, unitQuotaInCents - bestNet);
+    }
+  }
+
+  const activeExemption =
+    activeExemptionsList.find((ex) => isExemptionActiveOnDate(ex, refDateISO)) || null;
 
   const carryDebt = Math.max(0, Math.round(member.quotaCarryOver?.debtInCents || 0));
   const carryCredit = Math.max(0, Math.round(member.quotaCarryOver?.creditInCents || 0));
@@ -385,7 +525,10 @@ export function calculateMemberQuotaSummary(
   );
   const totalWaivedInCents = carryWaived + activeWaivedInCents;
 
-  const totalDueInCents = Math.max(0, grossDueInCents - totalWaivedInCents);
+  const totalDueInCents = Math.max(
+    0,
+    grossDueInCents - totalWaivedInCents - totalExemptionDiscountInCents
+  );
 
   const quotaReceipts = receipts
     .filter((r) => isQuotaReceiptForCycle(r, config, fees) && doesReceiptBelongToMember(r, member))
@@ -429,6 +572,7 @@ export function calculateMemberQuotaSummary(
     periodsCharged,
     grossDueInCents,
     totalWaivedInCents,
+    totalExemptionDiscountInCents,
     totalDueInCents,
     totalPaidInCents,
     balanceDueInCents,
@@ -439,6 +583,8 @@ export function calculateMemberQuotaSummary(
     status,
     quotaReceipts,
     quotaWaivers: memberWaivers,
+    quotaExemptions: memberExemptions,
+    activeExemption,
     lastPaymentDate: quotaReceipts[0]?.paidAt,
     lastWaiverDate: memberWaivers[0]?.waivedAt,
   };
@@ -450,6 +596,7 @@ export function calculateMemberQuotaSummary(
 export function calculateClubQuotaTotals(summaries: MemberQuotaSummary[]): ClubQuotaTotals {
   let totalGrossDueInCents = 0;
   let totalWaivedInCents = 0;
+  let totalExemptionDiscountInCents = 0;
   let totalDueInCents = 0;
   let totalPaidInCents = 0;
   let totalPaidCappedInCents = 0;
@@ -463,6 +610,7 @@ export function calculateClubQuotaTotals(summaries: MemberQuotaSummary[]): ClubQ
   for (const s of summaries) {
     totalGrossDueInCents += s.grossDueInCents;
     totalWaivedInCents += s.totalWaivedInCents;
+    totalExemptionDiscountInCents += s.totalExemptionDiscountInCents || 0;
     totalDueInCents += s.totalDueInCents;
     totalPaidInCents += s.totalPaidInCents;
     totalPaidCappedInCents += Math.min(s.totalPaidInCents, s.totalDueInCents);
@@ -489,6 +637,7 @@ export function calculateClubQuotaTotals(summaries: MemberQuotaSummary[]): ClubQ
     totalMembers: summaries.length,
     totalGrossDueInCents,
     totalWaivedInCents,
+    totalExemptionDiscountInCents,
     totalDueInCents,
     totalPaidInCents,
     totalBalanceDueInCents,
@@ -1476,11 +1625,258 @@ export function buildAccountLedger(params: {
 
 export interface QuickProofOption {
   id: string;
-  kind: 'quota_balance' | 'quota_single' | 'fee_item';
+  kind: 'agreement_installment' | 'quota_balance' | 'quota_single' | 'fee_item';
   feeDefinitionId: string;
   label: string;
   subtitle: string;
   amountInCents: number;
+  quotaAgreementId?: string;
+  quotaInstallmentId?: string;
+  quotaInstallmentNumber?: number;
+}
+
+export const QUOTA_AGREEMENT_FREQUENCY_LABELS: Record<QuotaAgreementFrequency, string> = {
+  semanal: 'Semanal',
+  quinzenal: 'Quinzenal',
+  mensal: 'Mensal',
+};
+
+function parseIsoDateParts(isoDate: string): { year: number; month: number; day: number } | null {
+  const clean = String(isoDate || '').slice(0, 10);
+  const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!year || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return { year, month, day };
+}
+
+function formatUtcIsoDate(year: number, month: number, day: number): string {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function generateInstallmentDueDate(
+  firstDueDateISO: string,
+  indexZeroBased: number,
+  frequency: QuotaAgreementFrequency
+): string {
+  const parts = parseIsoDateParts(firstDueDateISO) || parseIsoDateParts(getTodayISODate())!;
+  if (indexZeroBased <= 0) {
+    return formatUtcIsoDate(parts.year, parts.month, parts.day);
+  }
+
+  if (frequency === 'semanal' || frequency === 'quinzenal') {
+    const stepDays = frequency === 'semanal' ? 7 : 14;
+    const utc = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + indexZeroBased * stepDays));
+    return formatUtcIsoDate(utc.getUTCFullYear(), utc.getUTCMonth() + 1, utc.getUTCDate());
+  }
+
+  // Mensal: avança meses preservando o dia ou o último dia do mês destino
+  const totalMonths = parts.year * 12 + (parts.month - 1) + indexZeroBased;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = (totalMonths % 12) + 1;
+  const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+  const targetDay = Math.min(parts.day, daysInTargetMonth);
+  return formatUtcIsoDate(targetYear, targetMonth, targetDay);
+}
+
+/**
+ * Gera o plano exato de parcelas garantindo soma 100% idêntica a totalAmountInCents
+ * e evitando valores quebrados em cêntimos sempre que o total estiver em Kwanzas inteiros.
+ */
+export function generateQuotaInstallmentSchedule(params: {
+  agreementId: string;
+  totalAmountInCents: number;
+  installmentsCount: number;
+  frequency: QuotaAgreementFrequency;
+  firstDueDate: string;
+}): QuotaInstallment[] {
+  const safeTotal = Math.max(0, Math.round(params.totalAmountInCents || 0));
+  const safeCount = Math.max(2, Math.min(24, Math.round(params.installmentsCount || 2)));
+  const cleanFirstDate = parseIsoDateParts(params.firstDueDate)
+    ? params.firstDueDate.slice(0, 10)
+    : getTodayISODate();
+
+  const amountsInCents: number[] = [];
+  if (safeTotal % 100 === 0 && safeTotal >= safeCount * 100) {
+    const totalKz = Math.round(safeTotal / 100);
+    const baseKz = Math.floor(totalKz / safeCount);
+    const remKz = totalKz % safeCount;
+    for (let i = 0; i < safeCount; i++) {
+      amountsInCents.push((baseKz + (i < remKz ? 1 : 0)) * 100);
+    }
+  } else {
+    const baseCents = Math.floor(safeTotal / safeCount);
+    const remCents = safeTotal % safeCount;
+    for (let i = 0; i < safeCount; i++) {
+      amountsInCents.push(baseCents + (i < remCents ? 1 : 0));
+    }
+  }
+
+  return amountsInCents.map((amt, index) => ({
+    id: `${params.agreementId}-P${String(index + 1).padStart(2, '0')}`,
+    installmentNumber: index + 1,
+    dueDate: generateInstallmentDueDate(cleanFirstDate, index, params.frequency),
+    amountInCents: amt,
+    status: 'pendente',
+  }));
+}
+
+export interface QuotaAgreementSummary {
+  totalCount: number;
+  paidCount: number;
+  pendingCount: number;
+  overdueCount: number;
+  overdueInstallments: QuotaInstallment[];
+  overdueAmountInCents: number;
+  paidAmountInCents: number;
+  remainingAmountInCents: number;
+  nextPendingInstallment: QuotaInstallment | null;
+  progressPercent: number;
+  isOverdue: boolean;
+}
+
+export function summarizeQuotaAgreement(
+  agreement: QuotaPaymentAgreement,
+  todayISO: string = getTodayISODate()
+): QuotaAgreementSummary {
+  const installments = Array.isArray(agreement.installments) ? agreement.installments : [];
+  const totalCount = installments.length;
+  const paidInstallments = installments.filter((i) => i.status === 'pago');
+  const pendingInstallments = installments
+    .filter((i) => i.status !== 'pago')
+    .sort((a, b) => a.installmentNumber - b.installmentNumber);
+
+  const overdueInstallments =
+    agreement.status === 'ativo'
+      ? pendingInstallments.filter((i) => Boolean(i.dueDate) && i.dueDate.slice(0, 10) < todayISO)
+      : [];
+
+  const paidAmountInCents = paidInstallments.reduce(
+    (sum, i) => sum + Math.max(0, Math.round(i.paidAmountInCents ?? i.amountInCents ?? 0)),
+    0
+  );
+  const agreedTotal = Math.max(
+    0,
+    Math.round(
+      agreement.agreedTotalInCents ||
+        installments.reduce((sum, i) => sum + Math.max(0, Math.round(i.amountInCents || 0)), 0)
+    )
+  );
+  const remainingAmountInCents = Math.max(
+    0,
+    pendingInstallments.reduce((sum, i) => sum + Math.max(0, Math.round(i.amountInCents || 0)), 0)
+  );
+  const overdueAmountInCents = overdueInstallments.reduce(
+    (sum, i) => sum + Math.max(0, Math.round(i.amountInCents || 0)),
+    0
+  );
+
+  const progressPercent =
+    agreedTotal > 0
+      ? Math.min(100, Math.round((paidAmountInCents / agreedTotal) * 100))
+      : totalCount > 0
+      ? Math.min(100, Math.round((paidInstallments.length / totalCount) * 100))
+      : 0;
+
+  return {
+    totalCount,
+    paidCount: paidInstallments.length,
+    pendingCount: pendingInstallments.length,
+    overdueCount: overdueInstallments.length,
+    overdueInstallments,
+    overdueAmountInCents,
+    paidAmountInCents,
+    remainingAmountInCents,
+    nextPendingInstallment: pendingInstallments[0] || null,
+    progressPercent,
+    isOverdue: overdueInstallments.length > 0,
+  };
+}
+
+export function getActiveOrProposedAgreementForMember(
+  agreements: QuotaPaymentAgreement[] = [],
+  memberId?: string | null
+): QuotaPaymentAgreement | undefined {
+  if (!memberId || !Array.isArray(agreements)) return undefined;
+  const memberAgreements = agreements.filter((a) => a && a.memberId === memberId);
+  return (
+    memberAgreements.find((a) => a.status === 'ativo') ||
+    memberAgreements.find((a) => a.status === 'proposto')
+  );
+}
+
+export function settleAgreementInstallment(params: {
+  agreement: QuotaPaymentAgreement;
+  installmentId?: string;
+  installmentNumber?: number;
+  paidAt: string;
+  paidAmountInCents: number;
+  paymentMethod: PaymentMethod;
+  receiptId: string;
+  proofId?: string;
+  notes?: string;
+}): QuotaPaymentAgreement {
+  const { agreement, installmentId, installmentNumber, paidAt, paidAmountInCents, paymentMethod, receiptId, proofId, notes } =
+    params;
+
+  let matched = false;
+  const nextInstallments = agreement.installments.map((inst) => {
+    const isTarget =
+      inst.status !== 'pago' &&
+      ((installmentId && inst.id === installmentId) ||
+        (installmentNumber !== undefined && inst.installmentNumber === installmentNumber));
+    if (!isTarget && (!installmentId && installmentNumber === undefined)) {
+      return inst;
+    }
+    if (isTarget) {
+      matched = true;
+      return {
+        ...inst,
+        status: 'pago' as const,
+        paidAt,
+        paidAmountInCents: Math.max(0, Math.round(paidAmountInCents || inst.amountInCents)),
+        paymentMethod,
+        linkedReceiptId: receiptId,
+        ...(proofId ? { linkedProofId: proofId } : {}),
+        ...(notes ? { notes } : {}),
+      };
+    }
+    return inst;
+  });
+
+  // Se nenhum ID específico bateu, liquida a próxima parcela pendente
+  const finalInstallments = matched
+    ? nextInstallments
+    : (() => {
+        const firstPending = nextInstallments.find((i) => i.status !== 'pago');
+        if (!firstPending) return nextInstallments;
+        return nextInstallments.map((inst) =>
+          inst.id === firstPending.id
+            ? {
+                ...inst,
+                status: 'pago' as const,
+                paidAt,
+                paidAmountInCents: Math.max(0, Math.round(paidAmountInCents || inst.amountInCents)),
+                paymentMethod,
+                linkedReceiptId: receiptId,
+                ...(proofId ? { linkedProofId: proofId } : {}),
+                ...(notes ? { notes } : {}),
+              }
+            : inst
+        );
+      })();
+
+  const allPaid = finalInstallments.length > 0 && finalInstallments.every((i) => i.status === 'pago');
+
+  return {
+    ...agreement,
+    installments: finalInstallments,
+    status: allPaid ? 'concluido' : agreement.status,
+    ...(allPaid ? { completedAt: paidAt } : {}),
+    updatedAt: paidAt,
+  };
 }
 
 /**
@@ -1504,14 +1900,16 @@ export function getUnresolvedRejectedProofs(
 
 /**
  * Constrói atalhos inteligentes para o formulário de Reportar Pagamento no Portal do Membro,
- * ligando diretamente a dívida de quotas em aberto e as taxas/contribuições ativas da Tesouraria.
+ * ligando diretamente a dívida de quotas em aberto, parcelas de acordo ativo e taxas/contribuições ativas da Tesouraria.
  */
 export function buildQuickProofItemsForMember(params: {
   memberQuotaSummary: MemberQuotaSummary | null;
   selectableFees: FeeDefinition[];
   defaultQuotaFeeId?: string;
+  quotaAgreements?: QuotaPaymentAgreement[];
+  todayISO?: string;
 }): QuickProofOption[] {
-  const { memberQuotaSummary, selectableFees, defaultQuotaFeeId } = params;
+  const { memberQuotaSummary, selectableFees, defaultQuotaFeeId, quotaAgreements = [], todayISO } = params;
   const items: QuickProofOption[] = [];
 
   const quotaFee =
@@ -1521,6 +1919,28 @@ export function buildQuickProofItemsForMember(params: {
     selectableFees[0];
 
   if (memberQuotaSummary && quotaFee) {
+    const activeAgreement = quotaAgreements.find(
+      (ag) => ag && ag.memberId === memberQuotaSummary.member.id && ag.status === 'ativo'
+    );
+    if (activeAgreement) {
+      const agSummary = summarizeQuotaAgreement(activeAgreement, todayISO);
+      if (agSummary.nextPendingInstallment) {
+        const nextInst = agSummary.nextPendingInstallment;
+        const isOverdue = Boolean(nextInst.dueDate) && nextInst.dueDate.slice(0, 10) < (todayISO || getTodayISODate());
+        items.push({
+          id: `quick-agreement-${activeAgreement.id}-${nextInst.id}`,
+          kind: 'agreement_installment',
+          feeDefinitionId: quotaFee.id,
+          label: `Parcela ${nextInst.installmentNumber}/${agSummary.totalCount} · Acordo ${activeAgreement.id}`,
+          subtitle: `${isOverdue ? 'Em atraso · ' : ''}Vencimento: ${nextInst.dueDate} · ${quotaFee.title}`,
+          amountInCents: nextInst.amountInCents,
+          quotaAgreementId: activeAgreement.id,
+          quotaInstallmentId: nextInst.id,
+          quotaInstallmentNumber: nextInst.installmentNumber,
+        });
+      }
+    }
+
     if (memberQuotaSummary.balanceDueInCents > 0) {
       const periods = memberQuotaSummary.remainingPeriods;
       items.push({

@@ -17,6 +17,7 @@ import {
   calculateMemberQuotaSummary,
   getUnresolvedRejectedProofs,
   resolveQuotaConfig,
+  summarizeQuotaAgreement,
 } from './quotaService';
 import { normalizeActivityType } from '../utils/activityUtils';
 import { evaluateIdentityCardValidity, getTodayISODate } from '../utils/date';
@@ -59,7 +60,8 @@ function computeActiveQuotaTotals(state: ClubDatabaseState) {
       state.fees || [],
       state.receipts || [],
       today,
-      state.quotaWaivers || []
+      state.quotaWaivers || [],
+      state.quotaExemptions || []
     )
   );
   return calculateClubQuotaTotals(summaries);
@@ -94,6 +96,9 @@ export function buildRolePendingActions(params: {
   ).length;
   const pendingDirectorReconfFee = (state.members || []).filter(
     (m) => m.reconfirmationFeeStatus === 'recusado_tesouraria'
+  ).length;
+  const conditionedReconfCount = (state.members || []).filter(
+    (m) => m.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria'
   ).length;
   const pendingUpdates = (state.requests || []).filter(
     (r) => r.category === 'atualizacao_dados' && (r.status === 'pendente' || r.status === 'em_analise')
@@ -215,6 +220,19 @@ export function buildRolePendingActions(params: {
         targetTab: 'enrollments',
         actionLabel: 'Decidir Reconfirmações',
         severity: 'urgente',
+      });
+    }
+
+    if (conditionedReconfCount > 0 && canMembersView) {
+      items.push({
+        id: 'pending-director-conditioned-reconf',
+        title: 'Reconfirmações Condicionadas à Tesouraria',
+        description: `${conditionedReconfCount} membro(s) aguardam regularização de quotas ou acordo na Tesouraria para concluir a reconfirmação.`,
+        count: conditionedReconfCount,
+        targetModule: 'members',
+        targetTab: 'enrollments',
+        actionLabel: 'Acompanhar',
+        severity: 'atencao',
       });
     }
 
@@ -417,6 +435,35 @@ export function buildRolePendingActions(params: {
       });
     }
 
+    const proposedAgreementsCount = (state.quotaAgreements || []).filter(
+      (ag) => ag && ag.status === 'proposto'
+    ).length;
+    if (proposedAgreementsCount > 0) {
+      items.push({
+        id: 'pending-quota-agreement-proposals',
+        title: 'Propostas de Acordo Parcelado por Analisar',
+        description: `${proposedAgreementsCount} membro(s) solicitou(aram) parcelamento de quotas em atraso.`,
+        count: proposedAgreementsCount,
+        targetModule: 'treasury',
+        targetTab: 'quotas',
+        actionLabel: 'Analisar Acordos',
+        severity: 'atencao',
+      });
+    }
+
+    if (conditionedReconfCount > 0) {
+      items.push({
+        id: 'pending-treasury-conditioned-reconf',
+        title: 'Reconfirmações Aguardando Liberação Financeira',
+        description: `${conditionedReconfCount} membro(s) dependem da conferência de quotas, acordo ou bolsa na Tesouraria para liberar a reconfirmação.`,
+        count: conditionedReconfCount,
+        targetModule: 'treasury',
+        targetTab: 'quotas',
+        actionLabel: 'Ver Condicionantes',
+        severity: 'urgente',
+      });
+    }
+
     const quotaTotals = computeActiveQuotaTotals(state);
     if (quotaTotals.inDebtCount > 0) {
       items.push({
@@ -461,6 +508,22 @@ export function buildRolePendingActions(params: {
     }
 
     if (canRegQuotas) {
+      const proposedAgreementsCount = (state.quotaAgreements || []).filter(
+        (ag) => ag && ag.status === 'proposto'
+      ).length;
+      if (proposedAgreementsCount > 0) {
+        items.push({
+          id: 'pending-quota-agreement-proposals-vice',
+          title: 'Propostas de Acordo Parcelado',
+          description: `${proposedAgreementsCount} proposta(s) de parcelamento aguardam análise da Tesouraria.`,
+          count: proposedAgreementsCount,
+          targetModule: 'treasury',
+          targetTab: 'quotas',
+          actionLabel: 'Ver Acordos',
+          severity: 'atencao',
+        });
+      }
+
       const quotaTotals = computeActiveQuotaTotals(state);
       if (quotaTotals.inDebtCount > 0) {
         items.push({
@@ -674,6 +737,40 @@ export function buildRolePendingActions(params: {
         });
       }
 
+      const activeMemberAgreement = (state.quotaAgreements || []).find(
+        (ag) => ag && ag.memberId === linkedMember.id && ag.status === 'ativo'
+      );
+      if (activeMemberAgreement) {
+        const agSummary = summarizeQuotaAgreement(activeMemberAgreement, getTodayISODate());
+        if (agSummary.overdueCount > 0) {
+          items.push({
+            id: 'member-agreement-overdue',
+            title: 'Parcelas do Acordo em Atraso',
+            description: `${agSummary.overdueCount} parcela(s) vencida(s) no acordo ${activeMemberAgreement.id} (${formatKz(agSummary.overdueAmountInCents)}).`,
+            count: agSummary.overdueCount,
+            targetModule: 'member_portal',
+            targetTab: 'geral',
+            actionLabel: 'Pagar Parcela',
+            severity: 'urgente',
+          });
+        }
+      }
+
+      if (linkedMember.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria') {
+        items.push({
+          id: 'member-reconf-treasury-condition',
+          title: 'Reconfirmação Aguardando Liberação Financeira',
+          description:
+            linkedMember.reconfirmationTreasuryConditionReason ||
+            'A ativação final da sua reconfirmação aguarda a confirmação das quotas ou aprovação do acordo na Tesouraria.',
+          count: 1,
+          targetModule: 'member_portal',
+          targetTab: 'geral',
+          actionLabel: 'Consultar Estado',
+          severity: 'atencao',
+        });
+      }
+
       const quotaConfig = resolveQuotaConfig(state.settings, state.fees || []);
       const summary = calculateMemberQuotaSummary(
         linkedMember,
@@ -681,7 +778,8 @@ export function buildRolePendingActions(params: {
         state.fees || [],
         state.receipts || [],
         getTodayISODate(),
-        state.quotaWaivers || []
+        state.quotaWaivers || [],
+        state.quotaExemptions || []
       );
       if (summary.balanceDueInCents > 0) {
         items.push({

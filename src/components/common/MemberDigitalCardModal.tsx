@@ -54,15 +54,14 @@ export const MemberDigitalCardModal: React.FC<MemberDigitalCardModalProps> = ({
       ) || member
     : null;
 
-  const rawGuardian = liveMember?.guardianName?.trim();
   const rawEmergency = liveMember?.emergencyContact?.name?.trim();
   const cleanEmergencyName = rawEmergency ? rawEmergency.replace(/\s*\([^)]*\)/g, '').trim() : '';
 
-  const guardianDisplayName =
-    rawGuardian ||
+  const emergencyDisplayName =
     cleanEmergencyName ||
     rawEmergency ||
-    'Não registado';
+    liveMember?.fullName ||
+    'Contacto Próprio';
 
   const showsInvestiture = liveMember ? (liveMember.category === 'embaixador' || liveMember.category === 'lider') : false;
 
@@ -75,8 +74,8 @@ export const MemberDigitalCardModal: React.FC<MemberDigitalCardModalProps> = ({
       fullName: liveMember.fullName,
       category: liveMember.category,
       unitOrTeam: getMemberTeamLabel(liveMember, state.users),
-      guardian: guardianDisplayName,
-      guardianPhone: liveMember.guardianPhone || liveMember.emergencyContact?.phone || 'N/A',
+      emergencyContact: emergencyDisplayName,
+      emergencyPhone: liveMember.emergencyContact?.phone || liveMember.phone || 'N/A',
       investitureDate: liveMember.investitureDate || (showsInvestiture ? 'Sim' : 'N/A'),
       bi: liveMember.identityCardNumber,
       status: liveMember.status,
@@ -94,7 +93,7 @@ export const MemberDigitalCardModal: React.FC<MemberDigitalCardModalProps> = ({
     })
       .then((url) => setQrCodeDataUrl(url))
       .catch((err) => console.error('Erro ao gerar QR Code:', err));
-  }, [liveMember, state.users, settings.currentYear, guardianDisplayName, showsInvestiture]);
+  }, [liveMember, state.users, settings.currentYear, emergencyDisplayName, showsInvestiture]);
 
   if (!liveMember) return null;
 
@@ -430,14 +429,14 @@ export const MemberDigitalCardModal: React.FC<MemberDigitalCardModalProps> = ({
                   <div className="bg-slate-50 dark:bg-slate-800 print:bg-slate-50 p-1.5 px-2 print:p-2.5 print:px-3 rounded-lg border border-slate-200 dark:border-slate-700 print:border-slate-200">
                     <div className="flex items-center gap-1 text-slate-500 dark:text-slate-400 print:text-slate-600 font-bold text-[7.5px] print:text-[9.5px] uppercase">
                       <Phone className="w-2.5 h-2.5 print:w-3 print:h-3 text-blue-600 shrink-0" />
-                      <span>Emergência / Encarregado</span>
+                      <span>Contacto de Emergência</span>
                     </div>
                     <p className="font-semibold text-slate-800 dark:text-slate-100 print:text-slate-900 truncate text-[8.5px] print:text-[11.5px] mt-0.5">
-                      {guardianDisplayName}
+                      {emergencyDisplayName}
                     </p>
-                    {(liveMember.guardianPhone || liveMember.emergencyContact?.phone) && (
+                    {(liveMember.emergencyContact?.phone || liveMember.phone) && (
                       <p className="font-mono text-[8px] print:text-[10.5px] text-slate-600 dark:text-slate-300 print:text-slate-700 truncate">
-                        {liveMember.guardianPhone || liveMember.emergencyContact?.phone}
+                        {liveMember.emergencyContact?.phone || liveMember.phone}
                       </p>
                     )}
                   </div>

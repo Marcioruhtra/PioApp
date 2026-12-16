@@ -2,8 +2,8 @@
  * Serviço de Verificação de Integridade de Dados dos Membros (Integrity Service)
  * Garante que:
  * 1. Todos os membros possuam estrutura íntegra e sincronizada de Contactos de Emergência e Alergias.
- * 2. As informações de emergência (nome, parentesco, telefone) e dados médicos/alergias
- *    sejam preservados e compatibilizados com o Encarregado de Educação se houver omissões.
+ * 2. Cada membro é responsável por si próprio; as informações de emergência (nome, relação, telefone)
+ *    e dados médicos/alergias são preservadas sem exigir Encarregado de Educação.
  * 3. Validação contínua e reparação de integridade antes da persistência no Cloud Firestore e no carregamento remoto.
  */
 
@@ -21,18 +21,14 @@ export interface IntegrityCheckResult {
 }
 
 /**
- * Valida e higieniza um membro individual, garantindo integridade e consistência estrita
- * entre os dados de emergência, encarregado de educação e alergias/avisos médicos.
+ * Valida e higieniza um membro individual, garantindo integridade e consistência
+ * entre os dados de contacto de emergência e alergias/avisos médicos.
  */
 export function sanitizeMemberIntegrity(member: Member): { sanitized: Member; changes: string[] } {
   const changes: string[] = [];
   const cleanMember: Member = { ...member };
 
-  // 1. Garantir que o nome do encarregado de educação esteja presente e limpo
-  const rawGuardianName = (cleanMember.guardianName || '').trim();
-  const rawGuardianPhone = (cleanMember.guardianPhone || '').trim();
-
-  // 2. Normalizar e verificar integridade do Contacto de Emergência
+  // 1. Normalizar e verificar integridade do Contacto de Emergência
   const currentEmergency = cleanMember.emergencyContact || {
     name: '',
     relationship: '',
@@ -47,34 +43,13 @@ export function sanitizeMemberIntegrity(member: Member): { sanitized: Member; ch
   let resolvedEmergencyPhone = emergencyPhone;
   let resolvedEmergencyRel = emergencyRel;
 
-  // Se o contacto de emergência não tiver nome, sincroniza com o encarregado
   if (!resolvedEmergencyName) {
-    if (rawGuardianName) {
-      resolvedEmergencyName = rawGuardianName;
-      changes.push(`Nome de emergência preenchido a partir do Encarregado: "${rawGuardianName}"`);
-    } else {
-      resolvedEmergencyName = cleanMember.fullName || 'Contacto Familiar';
-      changes.push(`Nome de emergência predefinido para o titular da ficha: "${resolvedEmergencyName}"`);
-    }
+    resolvedEmergencyName = cleanMember.fullName || 'Contacto Próprio';
+    changes.push(`Nome de emergência predefinido para o titular da ficha: "${resolvedEmergencyName}"`);
   }
 
-  // Se o encarregado não tiver nome mas houver contacto de emergência distinto do titular, sincroniza
-  if (
-    !cleanMember.guardianName &&
-    resolvedEmergencyName &&
-    resolvedEmergencyName !== cleanMember.fullName &&
-    resolvedEmergencyName !== 'Contacto Familiar'
-  ) {
-    cleanMember.guardianName = resolvedEmergencyName;
-    changes.push(`Encarregado sincronizado a partir do contacto de emergência: "${resolvedEmergencyName}"`);
-  }
-
-  // Se não houver telefone de emergência, sincroniza com o encarregado ou com o telefone do membro
   if (!resolvedEmergencyPhone) {
-    if (rawGuardianPhone) {
-      resolvedEmergencyPhone = rawGuardianPhone;
-      changes.push(`Telefone de emergência sincronizado a partir do Encarregado: "${rawGuardianPhone}"`);
-    } else if (cleanMember.phone) {
+    if (cleanMember.phone) {
       resolvedEmergencyPhone = cleanMember.phone;
       changes.push(`Telefone de emergência preenchido com o telefone principal do membro: "${cleanMember.phone}"`);
     } else {
@@ -82,21 +57,9 @@ export function sanitizeMemberIntegrity(member: Member): { sanitized: Member; ch
     }
   }
 
-  // Se o encarregado não tiver telefone mas houver telefone de emergência distinto do telefone do membro, sincroniza
-  if (
-    !cleanMember.guardianPhone &&
-    resolvedEmergencyPhone &&
-    resolvedEmergencyPhone !== cleanMember.phone &&
-    resolvedEmergencyPhone !== '+244 9XX XXX XXX'
-  ) {
-    cleanMember.guardianPhone = resolvedEmergencyPhone;
-    changes.push(`Telefone do encarregado sincronizado com telefone de emergência: "${resolvedEmergencyPhone}"`);
-  }
-
-  // Se não houver parentesco, atribui um padrão coerente
   if (!resolvedEmergencyRel) {
-    resolvedEmergencyRel = cleanMember.guardianName ? 'Encarregado de Educação' : 'Familiar';
-    changes.push(`Grau de parentesco de emergência normalizado: "${resolvedEmergencyRel}"`);
+    resolvedEmergencyRel = 'Contacto Próprio';
+    changes.push(`Relação de emergência normalizada: "${resolvedEmergencyRel}"`);
   }
 
   cleanMember.emergencyContact = {

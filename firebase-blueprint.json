@@ -30,6 +30,8 @@
         "associateDirectives": { "type": "array" },
         "teamEvaluations": { "type": "array" },
         "quotaWaivers": { "type": "array" },
+        "quotaExemptions": { "type": "array" },
+        "quotaAgreements": { "type": "array" },
         "musicItems": { "type": "array" },
         "enrollmentRequests": { "type": "array" },
         "reconfirmationRequests": { "type": "array" },

@@ -1169,7 +1169,7 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
                   <span>Verificação de Integridade de Dados dos Membros (Firestore Sync)</span>
                 </h2>
                 <p className="text-xs text-blue-950 mt-1 max-w-2xl leading-relaxed">
-                  Executa um diagnóstico profundo no cadastro para garantir que as informações de <strong>Contactos de Emergência</strong>, <strong>Encarregados de Educação</strong> e <strong>Alergias/Avisos Médicos</strong> de todos os membros estejam estritamente íntegras, normalizadas e sincronizadas com a base de dados principal do Firestore.
+                  Executa um diagnóstico profundo no cadastro para garantir que as informações de <strong>Contactos de Emergência</strong> e <strong>Alergias/Avisos Médicos</strong> de todos os membros estejam estritamente íntegras, normalizadas e sincronizadas com a base de dados principal do Firestore.
                   <br />
                   <span className="font-semibold text-blue-900 mt-1 inline-block">
                     ✓ Valida 100% dos membros: higieniza campos nulos, repara inconsistências e força sincronização imediata na nuvem.
@@ -2191,7 +2191,7 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
             isOpen={Boolean(integrityModalResult)}
             onClose={() => setIntegrityModalResult(null)}
             title="Relatório de Integridade e Sincronização dos Membros"
-            description="Diagnóstico detalhado dos dados de emergência, encarregados e saúde sincronizados com a nuvem."
+            description="Diagnóstico detalhado dos dados de emergência e saúde sincronizados com a nuvem."
             maxWidth="lg"
           >
             <div className="space-y-4 text-xs">
@@ -2221,7 +2221,7 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
                   <div>
                     <h4 className="font-bold text-xs text-emerald-950">Dados 100% Íntegros e Consistentes!</h4>
                     <p className="mt-1 text-[11px] text-emerald-800 leading-relaxed">
-                      Todos os contactos de emergência, encarregados de educação e anotações médicas dos membros estão devidamente preenchidos e em perfeita harmonia com o banco de dados principal do Firestore.
+                      Todos os contactos de emergência e anotações médicas dos membros estão devidamente preenchidos e em perfeita harmonia com o banco de dados principal do Firestore.
                     </p>
                   </div>
                 </div>

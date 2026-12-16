@@ -35,11 +35,10 @@ interface BatchMemberPrintModalProps {
   defaultMode?: 'cards' | 'sheets';
 }
 
-function getGuardianDisplay(member: Member): string {
-  const rawGuardian = member.guardianName?.trim();
+function getEmergencyDisplay(member: Member): string {
   const rawEmergency = member.emergencyContact?.name?.trim();
   const cleanEmergencyName = rawEmergency ? rawEmergency.replace(/\s*\([^)]*\)/g, '').trim() : '';
-  return rawGuardian || cleanEmergencyName || rawEmergency || 'Não registado';
+  return cleanEmergencyName || rawEmergency || member.fullName || 'Contacto Próprio';
 }
 
 export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
@@ -83,8 +82,8 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
             fullName: m.fullName,
             category: m.category,
             unitOrTeam: getMemberTeamLabel(m, state.users),
-            guardian: getGuardianDisplay(m),
-            guardianPhone: m.guardianPhone || m.emergencyContact?.phone || 'N/A',
+            emergencyContact: getEmergencyDisplay(m),
+            emergencyPhone: m.emergencyContact?.phone || m.phone || 'N/A',
             investitureDate: m.investitureDate || (showsInvestiture ? 'Sim' : 'N/A'),
             bi: m.identityCardNumber,
             status: m.status,
@@ -279,7 +278,7 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                         : showsInvestiture
                         ? 'Registada'
                         : null;
-                      const guardianDisplay = getGuardianDisplay(m);
+                      const emergencyDisplay = getEmergencyDisplay(m);
                       const allergiesNotes = m.allergiesOrMedicalNotes?.trim() || 'Sem registo de alergias';
                       const qrUrl = qrMap[m.id];
 
@@ -448,14 +447,14 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                                   <div className="bg-slate-50 dark:bg-slate-800 print:bg-slate-50 p-1.5 px-2 print:p-2 print:px-3 rounded-lg border border-slate-200 dark:border-slate-700 print:border-slate-200">
                                     <div className="flex items-center gap-1 text-slate-500 dark:text-slate-400 print:text-slate-600 font-bold text-[7.5px] print:text-[9px] uppercase">
                                       <Phone className="w-2.5 h-2.5 print:w-3 print:h-3 text-blue-600 shrink-0" />
-                                      <span>Emergência / Encarregado</span>
+                                      <span>Contacto de Emergência</span>
                                     </div>
                                     <p className="font-semibold text-slate-800 dark:text-slate-100 print:text-slate-900 truncate text-[8.5px] print:text-[10.5px] mt-0.5">
-                                      {guardianDisplay}
+                                      {emergencyDisplay}
                                     </p>
-                                    {(m.guardianPhone || m.emergencyContact?.phone) && (
+                                    {(m.emergencyContact?.phone || m.phone) && (
                                       <p className="font-mono text-[8px] print:text-[10px] text-slate-600 dark:text-slate-300 print:text-slate-700 truncate tabular-nums">
-                                        {m.guardianPhone || m.emergencyContact?.phone}
+                                        {m.emergencyContact?.phone || m.phone}
                                       </p>
                                     )}
                                   </div>
@@ -625,7 +624,7 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
 
                       <div className="p-3.5 rounded-lg border border-slate-200 space-y-2">
                         <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-600 border-b border-slate-100 pb-1">
-                          Contactos, Encarregado e Documentação
+                          Contactos, Emergência e Documentação
                         </h4>
                         <div className="space-y-1.5 text-[11px] tabular-nums">
                           <div>
@@ -639,9 +638,9 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                             <strong className="text-slate-900">{m.address || 'Não registada'}</strong>
                           </div>
                           <div>
-                            <span className="text-slate-500">Encarregado / Emergência: </span>
+                            <span className="text-slate-500">Contacto de Emergência: </span>
                             <strong className="text-slate-900">
-                              {getGuardianDisplay(m)} ({m.guardianPhone || m.emergencyContact?.phone || 'N/A'})
+                              {getEmergencyDisplay(m)} ({m.emergencyContact?.phone || m.phone || 'N/A'})
                             </strong>
                           </div>
                           <div>

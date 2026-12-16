@@ -47,7 +47,7 @@ const TARGET_MODE_META: Record<
     label: 'Nova Inscrição',
     posterTitle: 'Inscrições Abertas',
     posterSubtitle: 'Submeta a sua ficha oficial de admissão online diretamente no portal do Clube.',
-    step2Text: 'Preencha os seus dados pessoais, do encarregado e anexe o B.I. e fotografia.',
+    step2Text: 'Preencha os seus dados pessoais, contactos e anexe o B.I. e fotografia.',
   },
   reconfirmacao: {
     label: 'Reconfirmação Anual',

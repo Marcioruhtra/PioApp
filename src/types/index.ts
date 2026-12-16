@@ -186,6 +186,14 @@ export interface Member {
   reconfirmationFeeDirectorDecisionByUserId?: string;
   reconfirmationFeeDirectorDecisionByName?: string;
   reconfirmationFeeDirectorNote?: string;
+  reconfirmationTreasuryConditionStatus?:
+    | 'regular'
+    | 'aguardando_tesouraria'
+    | 'liberado_tesouraria'
+    | 'dispensado_diretor';
+  reconfirmationTreasuryConditionReason?: string;
+  reconfirmationTreasuryConditionUpdatedAt?: string;
+  reconfirmationTreasuryConditionByName?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -247,6 +255,9 @@ export interface PaymentReceipt {
   accountId?: string;
   accountName?: string;
   splitAllocations?: ReceiptSplitAllocation[];
+  quotaAgreementId?: string;
+  quotaInstallmentId?: string;
+  quotaInstallmentNumber?: number;
 }
 
 export interface TreasuryAccount {
@@ -623,6 +634,9 @@ export interface PaymentProofReport {
   combinedQuotaSettlement?: CombinedQuotaSettlementDetail;
   linkedReceiptId?: string;
   linkedQuotaReceiptId?: string;
+  quotaAgreementId?: string;
+  quotaInstallmentId?: string;
+  quotaInstallmentNumber?: number;
   expiresAt?: string;
   createdAt: string;
 }
@@ -733,6 +747,95 @@ export interface QuotaDebtWaiver {
   reversedByName?: string;
 }
 
+export type QuotaExemptionKind = 'bolsa' | 'isencao_total' | 'desconto_percentual' | 'valor_fixo';
+export type QuotaExemptionStatus = 'ativa' | 'revogada';
+
+export interface MemberQuotaExemption {
+  id: string; // ex: BLQ-2026-0001
+  memberId: string;
+  memberName: string;
+  memberManualNumber: string;
+  kind: QuotaExemptionKind;
+  discountPercent?: number; // 1 a 100
+  customUnitAmountInCents?: number; // Valor reduzido por período cobrado
+  sponsorOrProgram?: string;
+  startDate: string; // AAAA-MM-DD (inclusivo)
+  endDate: string; // AAAA-MM-DD (inclusivo)
+  reason: string;
+  exemptEnrollmentFee?: boolean;
+  status: QuotaExemptionStatus;
+  createdByUserId: string;
+  createdByName: string;
+  createdByRole: RoleType;
+  createdAt: string;
+  revokedByUserId?: string;
+  revokedByName?: string;
+  revokedAt?: string;
+  revocationReason?: string;
+  notes?: string;
+  updatedAt?: string;
+}
+
+export type ReentryFinancialMode = 'preservar_saldo' | 'criar_acordo' | 'anistia_perdao';
+
+export type QuotaAgreementFrequency = 'semanal' | 'quinzenal' | 'mensal';
+
+export type QuotaAgreementStatus =
+  | 'proposto'
+  | 'ativo'
+  | 'concluido'
+  | 'cancelado'
+  | 'rejeitado';
+
+export type QuotaInstallmentStatus = 'pendente' | 'pago';
+
+export interface QuotaInstallment {
+  id: string;
+  installmentNumber: number;
+  dueDate: string; // YYYY-MM-DD
+  amountInCents: number;
+  status: QuotaInstallmentStatus;
+  paidAt?: string;
+  paidAmountInCents?: number;
+  paymentMethod?: PaymentMethod;
+  linkedReceiptId?: string;
+  linkedProofId?: string;
+  notes?: string;
+}
+
+export interface QuotaPaymentAgreement {
+  id: string; // ex: ACQ-2026-0001
+  memberId: string;
+  memberName: string;
+  memberManualNumber: string;
+  totalDebtSnapshotInCents: number;
+  agreedTotalInCents: number;
+  installmentsCount: number;
+  frequency: QuotaAgreementFrequency;
+  firstDueDate: string; // YYYY-MM-DD
+  installments: QuotaInstallment[];
+  status: QuotaAgreementStatus;
+  origin: 'tesouraria' | 'portal_membro';
+  notes?: string;
+  createdByUserId: string;
+  createdByName: string;
+  createdByRole: RoleType;
+  createdAt: string;
+  approvedByUserId?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectedByUserId?: string;
+  rejectedByName?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
+  cancelledByUserId?: string;
+  cancelledByName?: string;
+  cancelledAt?: string;
+  cancellationReason?: string;
+  completedAt?: string;
+  updatedAt: string;
+}
+
 export interface EnrollmentScheduleConfig {
   isOpen: boolean;
   periodId?: string; // Identificador único do período de inscrições
@@ -762,6 +865,7 @@ export interface EnrollmentScheduleConfig {
   enrollmentFeeAccountNumber?: string; // IBAN / Nº de conta exibido ao candidato
   enrollmentFeeInstructions?: string; // Instruções de pagamento (ex: descrição da transferência)
   allowRejectedResubmissionAfterClose?: boolean; // Permite apenas a candidatos com inscrição recusada refazer/submeter após o encerramento do período (predefinição: true)
+  requireQuotaRegularizationOnReconfirmation?: boolean; // Condiciona conclusão da reconfirmação à regularidade de quotas / acordo / bolsa na Tesouraria
   updatedAt?: string;
   updatedByUserId?: string;
   updatedByName?: string;
@@ -1152,6 +1256,22 @@ export interface MemberEnrollmentRequest {
   directorDecisionAt?: string;
   directorDecisionReason?: string;
   reviewChecklist?: EnrollmentReviewChecklistState;
+  reentryFinancialResolution?: {
+    mode: ReentryFinancialMode;
+    balanceSnapshotInCents?: number;
+    creditSnapshotInCents?: number;
+    agreementId?: string;
+    waiverId?: string;
+    installmentsCount?: number;
+    frequency?: QuotaAgreementFrequency;
+    firstDueDate?: string;
+    appliedByUserId?: string;
+    appliedByName?: string;
+    appliedAt?: string;
+    decidedAt?: string;
+    decidedByName?: string;
+    reason?: string;
+  };
 }
 
 export type EnrollmentReviewChecklistKey =
@@ -1240,6 +1360,12 @@ export interface MemberReconfirmationReviewRequest {
   };
   enrollmentFeePaymentMode?: 'pagar_agora' | 'numerario_presencial' | 'pagar_depois';
   linkedFeeProofId?: string;
+  treasuryConditionStatus?:
+    | 'regular'
+    | 'aguardando_tesouraria'
+    | 'liberado_tesouraria'
+    | 'dispensado_diretor';
+  treasuryConditionNote?: string;
   reviewedByUserId?: string;
   reviewedByName?: string;
   reviewedByRole?: RoleType;

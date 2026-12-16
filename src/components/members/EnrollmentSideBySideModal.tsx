@@ -33,6 +33,8 @@ import {
   MemberEnrollmentRequest,
   PaymentReceipt,
   PaymentProofReport,
+  QuotaAgreementFrequency,
+  ReentryFinancialMode,
 } from '../../types';
 import { useClub } from '../../context/ClubContext';
 import { Modal } from '../common/Modal';
@@ -54,6 +56,10 @@ import {
   formatRequestedDocumentsSummary,
   isAutoArchivedForNonReconfirmation,
 } from '../../services/enrollmentService';
+import {
+  QUOTA_AGREEMENT_FREQUENCY_LABELS,
+  hasWaiveQuotaDebtPermission,
+} from '../../services/quotaService';
 import { evaluateIdentityCardValidity, formatDateAO, formatDateTimeAO } from '../../utils/date';
 import { formatKz } from '../../utils/currency';
 import {
@@ -124,6 +130,8 @@ export const EnrollmentSideBySideModal: React.FC<EnrollmentSideBySideModalProps>
   showFeedback,
 }) => {
   const {
+    state,
+    currentUser,
     updateEnrollmentReviewMessage,
     updateEnrollmentReviewChecklist,
     toggleEnrollmentCandidateEdit,
@@ -149,6 +157,10 @@ export const EnrollmentSideBySideModal: React.FC<EnrollmentSideBySideModalProps>
   const [rotation, setRotation] = useState(0);
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   const [showTimelineCard, setShowTimelineCard] = useState(false);
+  const [reentryMode, setReentryMode] = useState<ReentryFinancialMode>('preservar_saldo');
+  const [reentryInstallments, setReentryInstallments] = useState<number>(3);
+  const [reentryFrequency, setReentryFrequency] = useState<QuotaAgreementFrequency>('mensal');
+  const [reentryReason, setReentryReason] = useState<string>('');
 
   const attachmentSlots = useMemo<AttachmentSlotDescriptor[]>(() => {
     if (!request) return [];
@@ -224,6 +236,10 @@ export const EnrollmentSideBySideModal: React.FC<EnrollmentSideBySideModalProps>
     );
     setCandidateEditNote(request.candidateEditNote || '');
     setShowTimelineCard(false);
+    setReentryMode(dupInfo?.memberMatches.find((m) => m.isReentryCandidate)?.financialMemory?.suggestedMode || 'preservar_saldo');
+    setReentryInstallments(3);
+    setReentryFrequency('mensal');
+    setReentryReason('');
 
     const firstAvailable = attachmentSlots.find((s) => s.available);
     setActiveSlot(firstAvailable?.key || 'bi');
@@ -386,70 +402,218 @@ export const EnrollmentSideBySideModal: React.FC<EnrollmentSideBySideModalProps>
 
                 {dupInfo.memberMatches.length > 0 && (
                   <div className="space-y-2">
-                    {dupInfo.memberMatches.map((match) => (
-                      <div
-                        key={match.member.id}
-                        className="p-2.5 bg-white/90 dark:bg-slate-900/80 rounded-lg border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                      >
-                        <div className="space-y-0.5">
-                          <div className="font-bold text-slate-900 dark:text-white">
-                            {match.member.fullName}{' '}
-                            <span className="font-mono text-blue-900 dark:text-blue-300">
-                              ({match.member.manualNumber})
-                            </span>
+                    {dupInfo.memberMatches.map((match) => {
+                      const mem = match.financialMemory;
+                      const canGrantAmnesty = hasWaiveQuotaDebtPermission(
+                        currentUser.role,
+                        state.settings.permissionsMatrix
+                      );
+                      return (
+                        <div
+                          key={match.member.id}
+                          className="p-2.5 bg-white/95 dark:bg-slate-900/80 rounded-lg border border-slate-200 dark:border-slate-700 space-y-2"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <div className="font-bold text-slate-900 dark:text-white">
+                                {match.member.fullName}{' '}
+                                <span className="font-mono text-blue-900 dark:text-blue-300">
+                                  ({match.member.manualNumber})
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                                Estado:{' '}
+                                <strong className="uppercase">
+                                  {match.member.status}
+                                  {isAutoArchivedForNonReconfirmation(match.member) ? ' (Não reconfirmou)' : ''}
+                                </strong>
+                                {' · '}
+                                {match.matchReasons.join(', ')}
+                              </div>
+                            </div>
+                            {match.isReentryCandidate && isReviewable && canApproveEnrollments && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const res = reactivateMemberFromEnrollment(
+                                    request.id,
+                                    match.member.id,
+                                    {
+                                      reason: `Reabilitação de ficha existente (${match.member.manualNumber}) a partir da inscrição ${request.protocolNumber}`,
+                                      financialResolution:
+                                        mem && mem.balanceDueInCents > 0
+                                          ? {
+                                              mode: reentryMode,
+                                              installmentsCount:
+                                                reentryMode === 'criar_acordo' ? reentryInstallments : undefined,
+                                              frequency:
+                                                reentryMode === 'criar_acordo' ? reentryFrequency : undefined,
+                                              reason: reentryReason.trim() || undefined,
+                                            }
+                                          : undefined,
+                                    }
+                                  );
+                                  if (res.success && res.member) {
+                                    onClose();
+                                    showFeedback(
+                                      'success',
+                                      `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada e vinculada ao comprovativo.`,
+                                      res.certificate
+                                    );
+                                  } else if (res.success && res.pendingTreasury) {
+                                    onClose();
+                                    showFeedback(
+                                      'success',
+                                      'Reingresso aprovado pela Secretaria! A inscrição aguarda agora a validação do comprovativo de pagamento pela Tesouraria.'
+                                    );
+                                  } else if (res.success && res.pendingDirector) {
+                                    onClose();
+                                    showFeedback(
+                                      'error',
+                                      'Reingresso aprovado pela Secretaria, mas o comprovativo foi recusado pela Tesouraria. Encaminhado para decisão definitiva do Diretor.'
+                                    );
+                                  } else {
+                                    showFeedback('error', res.error || 'Não foi possível reabilitar a ficha.');
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 text-[11px] font-bold bg-indigo-800 hover:bg-indigo-900 text-white rounded-lg shadow-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Reabilitar Ficha (Reingresso)</span>
+                              </button>
+                            )}
                           </div>
-                          <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                            Estado:{' '}
-                            <strong className="uppercase">
-                              {match.member.status}
-                              {isAutoArchivedForNonReconfirmation(match.member) ? ' (Não reconfirmou)' : ''}
-                            </strong>
-                            {' · '}
-                            {match.matchReasons.join(', ')}
-                          </div>
+
+                          {mem && (
+                            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 text-[11px]">
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700 dark:text-slate-300 tabular-nums">
+                                <span>
+                                  Saldo em Dívida:{' '}
+                                  <strong className={mem.balanceDueInCents > 0 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}>
+                                    {formatKz(mem.balanceDueInCents)}
+                                  </strong>
+                                </span>
+                                {mem.creditInCents > 0 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>
+                                      Crédito Antecipado: <strong className="text-blue-800 dark:text-blue-300">+{formatKz(mem.creditInCents)}</strong>
+                                    </span>
+                                  </>
+                                )}
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  Histórico Pago: <strong>{formatKz(mem.totalPaidHistoricalInCents)}</strong>
+                                </span>
+                                {mem.activeOrProposedAgreementsCount > 0 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{mem.activeOrProposedAgreementsCount} acordo(s) em curso</span>
+                                  </>
+                                )}
+                                {mem.activeExemptionsCount > 0 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{mem.activeExemptionsCount} bolsa/isenção ativa</span>
+                                  </>
+                                )}
+                              </div>
+
+                              {match.isReentryCandidate &&
+                                isReviewable &&
+                                canApproveEnrollments &&
+                                mem.balanceDueInCents > 0 && (
+                                  <div className="p-2 rounded bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
+                                    <div className="font-semibold text-slate-800 dark:text-slate-200">
+                                      Tratamento da Dívida Anterior no Reingresso:
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setReentryMode('preservar_saldo')}
+                                        className={`p-1.5 rounded border text-left transition-colors cursor-pointer ${
+                                          reentryMode === 'preservar_saldo'
+                                            ? 'bg-blue-900 text-white border-blue-900 font-semibold'
+                                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                                        }`}
+                                      >
+                                        Preservar Saldo
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setReentryMode('criar_acordo')}
+                                        className={`p-1.5 rounded border text-left transition-colors cursor-pointer ${
+                                          reentryMode === 'criar_acordo'
+                                            ? 'bg-blue-900 text-white border-blue-900 font-semibold'
+                                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                                        }`}
+                                      >
+                                        Acordo Parcelado
+                                      </button>
+                                      {canGrantAmnesty && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setReentryMode('anistia_perdao')}
+                                          className={`p-1.5 rounded border text-left transition-colors cursor-pointer ${
+                                            reentryMode === 'anistia_perdao'
+                                              ? 'bg-amber-800 text-white border-amber-800 font-semibold'
+                                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                                          }`}
+                                        >
+                                          Anistia / Zerar Dívida
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {reentryMode === 'criar_acordo' && (
+                                      <div className="grid grid-cols-2 gap-2">
+                                        <label className="block">
+                                          <span className="text-[10px] text-slate-500">Parcelas</span>
+                                          <select
+                                            value={reentryInstallments}
+                                            onChange={(e) => setReentryInstallments(Number(e.target.value))}
+                                            className="w-full mt-0.5 p-1 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-[11px]"
+                                          >
+                                            {[2, 3, 4, 6, 8, 12].map((n) => (
+                                              <option key={n} value={n}>
+                                                {n}x ({formatKz(Math.ceil(mem.balanceDueInCents / n))})
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </label>
+                                        <label className="block">
+                                          <span className="text-[10px] text-slate-500">Frequência</span>
+                                          <select
+                                            value={reentryFrequency}
+                                            onChange={(e) => setReentryFrequency(e.target.value as QuotaAgreementFrequency)}
+                                            className="w-full mt-0.5 p-1 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-[11px]"
+                                          >
+                                            {(['mensal', 'quinzenal', 'semanal'] as QuotaAgreementFrequency[]).map((f) => (
+                                              <option key={f} value={f}>
+                                                {QUOTA_AGREEMENT_FREQUENCY_LABELS[f]}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </label>
+                                      </div>
+                                    )}
+
+                                    {reentryMode === 'anistia_perdao' && (
+                                      <input
+                                        type="text"
+                                        value={reentryReason}
+                                        onChange={(e) => setReentryReason(e.target.value)}
+                                        placeholder="Motivo da anistia no reingresso..."
+                                        className="w-full p-1.5 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-[11px]"
+                                      />
+                                    )}
+                                  </div>
+                                )}
+                            </div>
+                          )}
                         </div>
-                        {match.isReentryCandidate && isReviewable && canApproveEnrollments && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const res = reactivateMemberFromEnrollment(
-                                request.id,
-                                match.member.id,
-                                {
-                                  reason: `Reabilitação de ficha existente (${match.member.manualNumber}) a partir da inscrição ${request.protocolNumber}`,
-                                }
-                              );
-                              if (res.success && res.member) {
-                                onClose();
-                                showFeedback(
-                                  'success',
-                                  `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada e vinculada ao comprovativo.`,
-                                  res.certificate
-                                );
-                              } else if (res.success && res.pendingTreasury) {
-                                onClose();
-                                showFeedback(
-                                  'success',
-                                  'Reingresso aprovado pela Secretaria! A inscrição aguarda agora a validação do comprovativo de pagamento pela Tesouraria.'
-                                );
-                              } else if (res.success && res.pendingDirector) {
-                                onClose();
-                                showFeedback(
-                                  'error',
-                                  'Reingresso aprovado pela Secretaria, mas o comprovativo foi recusado pela Tesouraria. Encaminhado para decisão definitiva do Diretor.'
-                                );
-                              } else {
-                                showFeedback('error', res.error || 'Não foi possível reabilitar a ficha.');
-                              }
-                            }}
-                            className="px-2.5 py-1.5 text-[11px] font-bold bg-indigo-800 hover:bg-indigo-900 text-white rounded-lg shadow-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>Reabilitar Ficha (Reingresso)</span>
-                          </button>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -750,18 +914,18 @@ export const EnrollmentSideBySideModal: React.FC<EnrollmentSideBySideModalProps>
               )}
               <div>
                 <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block">
-                  Encarregado de Educação
+                  Contacto de Emergência
                 </span>
                 <span className="text-slate-800 dark:text-slate-200">
-                  {request.guardianName || 'Não informado'}
+                  {request.emergencyContact?.name || 'Contacto Próprio'}
                 </span>
               </div>
               <div>
                 <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 block">
-                  Tel. Encarregado
+                  Tel. Emergência
                 </span>
                 <span className="text-slate-800 dark:text-slate-200 tabular-nums">
-                  {request.guardianPhone || 'Não informado'}
+                  {request.emergencyContact?.phone || request.phone || 'Não informado'}
                 </span>
               </div>
               <div>

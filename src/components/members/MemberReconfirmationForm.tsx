@@ -4,6 +4,7 @@ import {
   buildQuickUnchangedReconfirmationInput,
   ENROLLMENT_PAYMENT_METHOD_OPTIONS,
   evaluateMemberReconfirmationPeriodLock,
+  evaluateMemberTripartiteSemaphore,
   evaluateQuickReconfirmationEligibility,
   isAutoArchivedForNonReconfirmation,
   MemberReconfirmationInput,
@@ -15,6 +16,7 @@ import { MemberRegistrationForm } from './MemberRegistrationForm';
 import {
   calculateMemberQuotaSummary,
   DEFAULT_QUOTA_FEE_ID,
+  QUOTA_EXEMPTION_KIND_LABELS,
   resolveFeeTargetAccountDetail,
   resolveQuotaConfig,
 } from '../../services/quotaService';
@@ -110,8 +112,21 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
     state.fees || [],
     state.receipts || [],
     getTodayISODate(),
-    state.quotaWaivers || []
+    state.quotaWaivers || [],
+    state.quotaExemptions || []
   );
+  const tripartiteSemaphore = evaluateMemberTripartiteSemaphore({
+    member,
+    settings: state.settings,
+    fees: state.fees || [],
+    receipts: state.receipts || [],
+    quotaWaivers: state.quotaWaivers || [],
+    quotaExemptions: state.quotaExemptions || [],
+    quotaAgreements: state.quotaAgreements || [],
+    paymentProofs: state.paymentProofs || [],
+    reconfirmationRequests: state.reconfirmationRequests || [],
+    todayISO: getTodayISODate(),
+  });
   const hasOverdueQuotas = quotaSummary.balanceDueInCents > 0;
   const quotaTargetAccountDetail = resolveFeeTargetAccountDetail({
     feeDefinitionId: quotaFeeId,
@@ -266,6 +281,15 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
     if (!eligibility.canQuickReconfirm || isQuickSubmitting) return;
     setQuickError(null);
 
+    if (tripartiteSemaphore.requiresTreasuryConditioning && !isCombinedQuotaSelected) {
+      setQuickError(
+        `Reconfirmação condicionada pela Tesouraria: possui saldo em aberto (${formatKz(
+          tripartiteSemaphore.balanceDueInCents
+        )}) sem acordo parcelado ativo. Marque a liquidação conjunta das quotas em atraso ou regularize antes via Portal/Tesouraria.`
+      );
+      return;
+    }
+
     if (showSummaryPaymentControls) {
       if (isSummaryPaymentMandatory && feeMode !== 'pagar_agora' && feeMode !== 'numerario_presencial') {
         setQuickError(
@@ -364,6 +388,17 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
         error:
           reconfirmationLock.message ||
           'Já realizou a sua reconfirmação neste período. Só é permitida uma reconfirmação por período aberto.',
+      };
+    }
+    if (
+      tripartiteSemaphore.requiresTreasuryConditioning &&
+      !data.includeOverdueQuotasInPayment
+    ) {
+      return {
+        success: false,
+        error: `Reconfirmação condicionada pela Tesouraria: possui saldo de ${formatKz(
+          tripartiteSemaphore.balanceDueInCents
+        )} em aberto sem acordo parcelado ativo. Selecione a liquidação conjunta das quotas no pagamento ou regularize antes na Tesouraria.`,
       };
     }
     const reconfInput: MemberReconfirmationInput = {
@@ -553,6 +588,75 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
             </div>
           )}
 
+          {/* Semáforo Tripartido: Secretaria · Tesouraria · Membro */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3.5 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-blue-900 dark:text-blue-400 shrink-0" />
+                <span>Semáforo Tripartido de Prontidão</span>
+              </div>
+              <span
+                className={`text-[11px] font-bold ${
+                  tripartiteSemaphore.overallColor === 'green'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : tripartiteSemaphore.overallColor === 'amber'
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {tripartiteSemaphore.overallLabel}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {[
+                { key: 'Secretaria', data: tripartiteSemaphore.secretaria },
+                { key: 'Tesouraria', data: tripartiteSemaphore.tesouraria },
+                { key: 'Membro', data: tripartiteSemaphore.membro },
+              ].map((pillar) => (
+                <div
+                  key={pillar.key}
+                  className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 space-y-0.5"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {pillar.key}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold ${
+                        pillar.data.color === 'green'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : pillar.data.color === 'amber'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-rose-700 dark:text-rose-400'
+                      }`}
+                    >
+                      {pillar.data.label}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                    {pillar.data.detail}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            {quotaSummary.activeExemption && (
+              <div className="text-[11px] text-blue-900 dark:text-blue-300 pt-1 border-t border-slate-100 dark:border-slate-800 tabular-nums">
+                Benefício ativo ({QUOTA_EXEMPTION_KIND_LABELS[quotaSummary.activeExemption.kind]}): poupança de{' '}
+                <strong>{formatKz(quotaSummary.totalExemptionDiscountInCents)}</strong> neste ciclo (vigente até{' '}
+                {formatDateAO(quotaSummary.activeExemption.endDate)}).
+              </div>
+            )}
+
+            {tripartiteSemaphore.requiresTreasuryConditioning && (
+              <div className="p-2.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/35 text-amber-950 dark:text-amber-200 text-[11px]">
+                <strong>Regularização exigida neste período:</strong> Saldo de{' '}
+                <strong className="tabular-nums">{formatKz(tripartiteSemaphore.balanceDueInCents)}</strong> em aberto. Para concluir a reconfirmação sem bloqueio, ative a liquidação conjunta das quotas em atraso abaixo ou formalize um acordo parcelado na Tesouraria.
+              </div>
+            )}
+          </div>
+
           {viewMode === 'summary' ? (
         <div className="space-y-4">
           {/* Bloco do Cartão-Resumo Visual */}
@@ -653,31 +757,29 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
                 </div>
               </div>
 
-              {/* Encarregado & Emergência */}
+              {/* Contacto de Emergência */}
               <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 space-y-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-blue-900 dark:text-blue-300 uppercase tracking-wider">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Encarregado &amp; Emergência</span>
+                  <span>Contacto de Emergência</span>
                 </div>
                 <div className="space-y-1 text-[11px]">
                   <div className="flex justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">Encarregado:</span>
+                    <span className="text-slate-500 dark:text-slate-400">Nome do Contacto:</span>
                     <span className="font-semibold text-slate-900 dark:text-white text-right">
-                      {member.guardianName?.trim() || 'Não indicado'}
+                      {member.emergencyContact?.name?.trim() || member.fullName || 'Contacto Próprio'}
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">Tel. Encarregado:</span>
+                    <span className="text-slate-500 dark:text-slate-400">Relação / Parentesco:</span>
                     <span className="font-semibold text-slate-900 dark:text-white text-right">
-                      {member.guardianPhone?.trim() || '—'}
+                      {member.emergencyContact?.relationship?.trim() || 'Contacto Próprio'}
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">Contacto Emergência:</span>
+                    <span className="text-slate-500 dark:text-slate-400">Tel. Emergência:</span>
                     <span className="font-semibold text-slate-900 dark:text-white text-right">
-                      {member.emergencyContact?.name
-                        ? `${member.emergencyContact.name}${member.emergencyContact.phone ? ` (${member.emergencyContact.phone})` : ''}`
-                        : 'Não indicado'}
+                      {member.emergencyContact?.phone?.trim() || member.phone || '—'}
                     </span>
                   </div>
                 </div>

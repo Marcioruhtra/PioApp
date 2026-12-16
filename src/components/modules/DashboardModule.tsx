@@ -75,9 +75,18 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
       state.fees,
       state.receipts,
       undefined,
-      state.quotaWaivers || []
+      state.quotaWaivers || [],
+      state.quotaExemptions || []
     );
-  }, [linkedMember, currentUser.role, state.settings, state.fees, state.receipts, state.quotaWaivers]);
+  }, [
+    linkedMember,
+    currentUser.role,
+    state.settings,
+    state.fees,
+    state.receipts,
+    state.quotaWaivers,
+    state.quotaExemptions,
+  ]);
 
   // Tesouraria (visível apenas para papéis com permissão treasury:VIEW)
   const canViewTreasury = can('treasury', 'VIEW');
@@ -418,12 +427,22 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate }) 
                     ? 'Pagamento Parcial'
                     : 'Em Atraso'}
                 </div>
-                <div className="text-xs text-slate-500 mt-2">
+                <div className="text-xs text-slate-500 mt-2 tabular-nums">
                   {memberQuotaSummary.balanceDueInCents > 0
                     ? `Saldo em aberto: ${formatKz(memberQuotaSummary.balanceDueInCents)}`
                     : memberQuotaSummary.creditInCents > 0
                     ? `Crédito disponível: ${formatKz(memberQuotaSummary.creditInCents)}`
                     : `Ciclo ${state.settings.currentYear} regularizado (${memberQuotaSummary.progressPercent}%)`}
+                  {memberQuotaSummary.activeExemption && (
+                    <div className="text-[11px] text-blue-800 font-semibold mt-1">
+                      Bolsa / Isenção ativa: poupança de {formatKz(memberQuotaSummary.totalExemptionDiscountInCents)}
+                    </div>
+                  )}
+                  {linkedMember?.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria' && (
+                    <div className="text-[11px] text-amber-700 font-semibold mt-1">
+                      Reconfirmação aguarda regularização na Tesouraria
+                    </div>
+                  )}
                 </div>
               </>
             ) : (

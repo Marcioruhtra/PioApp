@@ -25,13 +25,18 @@ import {
   MemberCategory,
   MemberDocumentationStatus,
   MemberEnrollmentRequest,
+  MemberQuotaExemption,
   MemberReconfirmationReviewRequest,
+  MemberStatus,
   ModuleName,
   PaymentMethod,
   PaymentProofReport,
   PaymentReceipt,
   PermissionAction,
+  QuotaDebtWaiver,
+  QuotaPaymentAgreement,
   ReconfirmationFieldChange,
+  ReentryFinancialMode,
   RoleType,
   TreasuryAccount,
   UserAccount,
@@ -48,6 +53,7 @@ import {
   getTodayISODate,
   parseAngolaDateTime,
 } from '../utils/date';
+import { formatKz } from '../utils/currency';
 import { isMemberNumberUnique, findPotentialDuplicateMember } from './storageService';
 import { sanitizeMemberIntegrity } from './memberIntegrityService';
 import {
@@ -59,10 +65,12 @@ import {
 } from './accountSyncService';
 import { hasExportEnrollmentReconfListsPermission } from './permissionService';
 import {
+  calculateMemberQuotaSummary,
   DEFAULT_QUOTA_FEE_ID,
   resolveDefaultInflowAccount,
   resolveFeeTargetAccountDetail,
   resolveQuotaConfig,
+  summarizeQuotaAgreement,
 } from './quotaService';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -231,7 +239,8 @@ export function generateNextEnrollmentProtocol(
 /**
  * Valida todos os campos obrigatórios do formulário de inscrição e registo de membro.
  * Regra institucional:
- * - Todos os campos visíveis são obrigatórios, EXCEPTO "Grupo Sanguíneo" (bloodType) e "Curso Profissional / Área Académica" (professionalCourse).
+ * - Cada membro é responsável por si próprio; nenhum campo de Encarregado é exigido (nem para menores).
+ * - Todos os campos visíveis obrigatórios devem ser preenchidos, EXCEPTO "Grupo Sanguíneo" (bloodType), "Curso Profissional / Área Académica" (professionalCourse) e Contactos de Emergência opcionais.
  * - Em modo "self_enrollment" (inscrição no clube), os campos "Nº de Matrícula" (preenchimento automático final), "Equipa" e "Data Pretendida de Admissão" não são preenchidos pelo candidato.
  * - Em modo "secretary" (registo de membro) com categoria "aspirante", "Data de Admissão" não aparece e fica isenta.
  * - Para categorias "embaixador" e "lider", "Data Oficial de Investidura" é obrigatória.
@@ -251,8 +260,6 @@ export function validateRegistrationFields(
   const cleanUnit = (data.unitOrTeam || '').trim();
   const cleanJoined = (data.joinedDate || '').trim();
   const cleanInvestiture = (data.investitureDate || '').trim();
-  const cleanGuardianName = (data.guardianName || '').trim();
-  const cleanGuardianPhone = (data.guardianPhone || '').trim();
   const cleanMedical = (data.allergiesOrMedicalNotes || '').trim();
 
   const manualNum =
@@ -316,13 +323,6 @@ export function validateRegistrationFields(
     };
   }
 
-  if (mode === 'secretary' && !cleanGuardianName) {
-    return { valid: false, error: 'O Nome do Encarregado de Educação é obrigatório.' };
-  }
-  if (mode === 'secretary' && !cleanGuardianPhone) {
-    return { valid: false, error: 'O Telefone do Encarregado é obrigatório.' };
-  }
-
   if (!cleanMedical && !options?.skipMedicalCheck) {
     return {
       valid: false,
@@ -369,16 +369,6 @@ export function validateRegistrationFields(
             'A fotografia anexada foi reprovada na validação prévia de qualidade. Substitua por uma foto mais nítida.',
         };
       }
-    }
-
-    const ageYears = calculateAgeYears(cleanBirth);
-    const isMinor = ageYears !== null && ageYears < 18;
-    if (isMinor && (!cleanGuardianName || !cleanGuardianPhone) && !options?.skipGuardianCheck) {
-      return {
-        valid: false,
-        error:
-          'Para candidatos menores de 18 anos, o Nome e Telefone do Encarregado de Educação são obrigatórios.',
-      };
     }
 
     const feeCfg = options?.enrollmentConfig;
@@ -1120,8 +1110,6 @@ export function buildEnrollmentRequest(
 ): MemberEnrollmentRequest {
   const protocol = generateNextEnrollmentProtocol(currentYear, existingRequests);
   const now = getNowISOString();
-  const guardianName = (data.guardianName || '').trim();
-  const guardianPhone = (data.guardianPhone || '').trim();
   const cleanName = data.fullName.trim();
   const cleanPhone = data.phone.trim();
   const feeReport = buildEnrollmentFeeReportFromData(data);
@@ -1141,14 +1129,10 @@ export function buildEnrollmentRequest(
     category: data.category,
     // Na inscrição direta no clube, candidatos não escolhem equipa (definida na autorização pela Secretaria)
     unitOrTeam: undefined,
-    guardianName: guardianName || undefined,
-    guardianPhone: guardianPhone || undefined,
     emergencyContact: {
-      name: (data.emergencyName || '').trim() || guardianName || cleanName,
-      relationship:
-        (data.emergencyRelationship || '').trim() ||
-        (guardianName ? 'Encarregado de Educação' : 'Contacto Próprio'),
-      phone: (data.emergencyPhone || '').trim() || guardianPhone || cleanPhone,
+      name: (data.emergencyName || '').trim() || cleanName,
+      relationship: (data.emergencyRelationship || '').trim() || 'Contacto Próprio',
+      phone: (data.emergencyPhone || '').trim() || cleanPhone,
       phoneVerified: false,
     },
     bloodType: (data.bloodType || '').trim() || undefined,
@@ -1307,9 +1291,6 @@ export function buildApprovedMemberFromEnrollment(
     address: req.address,
     category: finalCategory,
     unitOrTeam: finalUnit,
-    guardianName: (req.guardianName || '').trim() || undefined,
-    guardianPhone: (req.guardianPhone || '').trim() || undefined,
-    guardianValidated: Boolean((req.guardianName || '').trim()),
     emergencyContact: req.emergencyContact,
     bloodType: (req.bloodType || '').trim() || undefined,
     allergiesOrMedicalNotes: req.allergiesOrMedicalNotes,
@@ -2027,19 +2008,34 @@ export interface MemberReconfirmationInput {
 export function isMemberBlockedByReconfirmationFee(
   member?: Pick<
     Member,
-    'reconfirmationFeePeriodId' | 'reconfirmationFeeStatus'
+    'reconfirmationFeePeriodId' | 'reconfirmationFeeStatus' | 'reconfirmationTreasuryConditionStatus'
   > | null,
   enrollmentConfig?: EnrollmentScheduleConfig
 ): {
   blocked: boolean;
   status?: Member['reconfirmationFeeStatus'];
+  treasuryConditionStatus?: Member['reconfirmationTreasuryConditionStatus'];
 } {
+  if (!member) {
+    return { blocked: false };
+  }
+
   if (
-    !member ||
+    enrollmentConfig?.requireQuotaRegularizationOnReconfirmation &&
+    member.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria'
+  ) {
+    return {
+      blocked: true,
+      status: member.reconfirmationFeeStatus,
+      treasuryConditionStatus: 'aguardando_tesouraria',
+    };
+  }
+
+  if (
     !enrollmentConfig?.enrollmentFeeEnabled ||
     !enrollmentConfig?.enrollmentFeeRequired
   ) {
-    return { blocked: false };
+    return { blocked: false, treasuryConditionStatus: member.reconfirmationTreasuryConditionStatus };
   }
 
   const activePeriodId = String(enrollmentConfig.periodId || '').trim();
@@ -2057,10 +2053,297 @@ export function isMemberBlockedByReconfirmationFee(
     status === 'recusado_tesouraria' ||
     status === 'aguardando_reenvio'
   ) {
-    return { blocked: true, status };
+    return { blocked: true, status, treasuryConditionStatus: member.reconfirmationTreasuryConditionStatus };
   }
 
-  return { blocked: false, status };
+  return { blocked: false, status, treasuryConditionStatus: member.reconfirmationTreasuryConditionStatus };
+}
+
+export type TripartiteSemaphoreColor = 'green' | 'amber' | 'red';
+
+export interface TripartitePillarState {
+  color: TripartiteSemaphoreColor;
+  label: string;
+  detail: string;
+}
+
+export interface MemberTripartiteSemaphoreResult {
+  overallColor: TripartiteSemaphoreColor;
+  overallLabel: string;
+  secretaria: TripartitePillarState;
+  tesouraria: TripartitePillarState;
+  membro: TripartitePillarState;
+  balanceDueInCents: number;
+  creditInCents: number;
+  totalExemptionDiscountInCents: number;
+  hasActiveExemption: boolean;
+  activeAgreement?: QuotaPaymentAgreement;
+  proposedAgreement?: QuotaPaymentAgreement;
+  hasPendingTreasuryProof: boolean;
+  requiresTreasuryConditioning: boolean;
+  canProceedWithoutExtraPayment: boolean;
+  isAwaitingTreasuryValidation: boolean;
+}
+
+export function evaluateMemberTripartiteSemaphore(params: {
+  member: Member;
+  settings?: Partial<ClubSettings>;
+  fees?: FeeDefinition[];
+  receipts?: PaymentReceipt[];
+  quotaWaivers?: QuotaDebtWaiver[];
+  quotaExemptions?: MemberQuotaExemption[];
+  quotaAgreements?: QuotaPaymentAgreement[];
+  paymentProofs?: PaymentProofReport[];
+  reconfirmationRequests?: MemberReconfirmationReviewRequest[];
+  todayISO?: string;
+}): MemberTripartiteSemaphoreResult {
+  const {
+    member,
+    settings,
+    fees = [],
+    receipts = [],
+    quotaWaivers = [],
+    quotaExemptions = [],
+    quotaAgreements = [],
+    paymentProofs = [],
+    reconfirmationRequests = [],
+  } = params;
+  const todayISO = params.todayISO || getTodayISODate();
+  const enrollmentConfig = settings?.enrollmentConfig;
+  const activePeriodId = enrollmentConfig?.periodId;
+
+  // Pilar 1: Secretaria & Documentação
+  const biEval = evaluateIdentityCardValidity(member.identityCardExpiryDate);
+  const pendingReview = reconfirmationRequests.find(
+    (r) => r.memberId === member.id && r.status === 'pendente'
+  );
+  const missingDoc = member.documentationStatus === 'falta_documento';
+
+  let secretaria: TripartitePillarState;
+  if (biEval.isExpired || missingDoc) {
+    secretaria = {
+      color: 'red',
+      label: biEval.isExpired ? 'B.I. Expirado' : 'Documento em Falta',
+      detail: biEval.isExpired
+        ? 'Bilhete de Identidade caducado. Requer renovação antes de validar.'
+        : member.missingDocumentsNote || 'Ficha marcada como Falta de Documento na Secretaria.',
+    };
+  } else if (biEval.isExpiringSoon || pendingReview) {
+    secretaria = {
+      color: 'amber',
+      label: pendingReview ? 'Alteração em Análise' : 'B.I. a Expirar',
+      detail: pendingReview
+        ? `Pedido ${pendingReview.id} aguarda conferência da Secretaria.`
+        : `Validade do B.I. expira em ${biEval.daysRemaining ?? 30} dias.`,
+    };
+  } else {
+    secretaria = {
+      color: 'green',
+      label: 'Documentação Regular',
+      detail: 'Identificação e dossiê documental válidos na Secretaria.',
+    };
+  }
+
+  // Pilar 2: Tesouraria & Quotas
+  const quotaConfig = resolveQuotaConfig(settings, fees);
+  const quotaSummary = calculateMemberQuotaSummary(
+    member,
+    quotaConfig,
+    fees,
+    receipts,
+    todayISO,
+    quotaWaivers,
+    quotaExemptions
+  );
+
+  const memberAgreements = quotaAgreements.filter(
+    (ag) => ag && (ag.memberId === member.id || ag.memberManualNumber === member.manualNumber)
+  );
+  const activeAgreement = memberAgreements.find((ag) => ag.status === 'ativo');
+  const proposedAgreement = memberAgreements.find((ag) => ag.status === 'proposto');
+  const activeAgSummary = activeAgreement ? summarizeQuotaAgreement(activeAgreement, todayISO) : null;
+  const hasPendingTreasuryProof = paymentProofs.some(
+    (p) =>
+      p &&
+      p.status === 'submetido' &&
+      (p.memberId === member.id || p.memberId === member.manualNumber)
+  );
+  const isConditionBlockedFee =
+    member.reconfirmationFeeStatus === 'recusado_tesouraria' ||
+    member.reconfirmationFeeStatus === 'aguardando_reenvio';
+
+  let tesouraria: TripartitePillarState;
+  if (member.reconfirmationTreasuryConditionStatus === 'dispensado_diretor') {
+    tesouraria = {
+      color: 'green',
+      label: 'Dispensado pela Direção',
+      detail:
+        member.reconfirmationTreasuryConditionReason ||
+        'Condicionante financeira dispensada pela Direção.',
+    };
+  } else if (isConditionBlockedFee) {
+    tesouraria = {
+      color: 'red',
+      label: 'Comprovativo Recusado',
+      detail:
+        member.reconfirmationFeeRejectionReason ||
+        'Pagamento recusado pela Tesouraria. Reenvie ou aguarde decisão da Direção.',
+    };
+  } else if (member.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria') {
+    tesouraria = {
+      color: 'amber',
+      label: 'Aguarda Tesouraria',
+      detail:
+        quotaSummary.balanceDueInCents > 0
+          ? `Reconfirmação condicionada à confirmação de ${formatKz(quotaSummary.balanceDueInCents)} ou acordo ativo.`
+          : 'Aguarda validação final do comprovativo na Tesouraria.',
+    };
+  } else if (quotaSummary.balanceDueInCents === 0) {
+    if (quotaSummary.activeExemption && quotaSummary.totalExemptionDiscountInCents > 0) {
+      tesouraria = {
+        color: 'green',
+        label: 'Bolsa / Isenção Ativa',
+        detail: `Cobertura vigente (${formatKz(quotaSummary.totalExemptionDiscountInCents)} isentos/descontados).`,
+      };
+    } else if (quotaSummary.creditInCents > 0) {
+      tesouraria = {
+        color: 'green',
+        label: 'Crédito Antecipado',
+        detail: `Saldo a favor de ${formatKz(quotaSummary.creditInCents)} na Tesouraria.`,
+      };
+    } else {
+      tesouraria = {
+        color: 'green',
+        label: 'Quotas Regulares',
+        detail: 'Sem dívidas de quotas vencidas na Tesouraria.',
+      };
+    }
+  } else if (activeAgreement && activeAgSummary && !activeAgSummary.isOverdue) {
+    tesouraria = {
+      color: 'amber',
+      label: 'Em Acordo Ativo',
+      detail: `Acordo ${activeAgreement.id} em dia (${activeAgSummary.paidCount}/${activeAgSummary.totalCount} parcelas pagas).`,
+    };
+  } else if (hasPendingTreasuryProof || proposedAgreement) {
+    tesouraria = {
+      color: 'amber',
+      label: proposedAgreement ? 'Acordo Proposto' : 'Comprovativo Enviado',
+      detail: proposedAgreement
+        ? `Proposta ${proposedAgreement.id} aguarda aprovação do Tesoureiro.`
+        : 'Comprovativo submetido aguarda conferência na Tesouraria.',
+    };
+  } else if (activeAgreement && activeAgSummary?.isOverdue) {
+    tesouraria = {
+      color: 'red',
+      label: 'Acordo com Atraso',
+      detail: `${activeAgSummary.overdueCount} parcela(s) vencida(s) (${formatKz(activeAgSummary.overdueAmountInCents)}).`,
+    };
+  } else {
+    tesouraria = {
+      color: 'red',
+      label: `Em Atraso (${formatKz(quotaSummary.balanceDueInCents)})`,
+      detail: `${quotaSummary.remainingPeriods} período(s) em atraso na Tesouraria.`,
+    };
+  }
+
+  // Pilar 3: Gestão de Membros & Reconfirmação
+  const isAlreadyReconfirmed = Boolean(
+    activePeriodId && member.lastReconfirmedPeriodId === activePeriodId
+  );
+  let membro: TripartitePillarState;
+  if (member.status === 'transferido' || (member.status === 'arquivado' && !isAutoArchivedForNonReconfirmation(member))) {
+    membro = {
+      color: 'red',
+      label: member.status === 'transferido' ? 'Transferido' : 'Arquivado',
+      detail: member.archiveReason || 'Ficha indisponível no estado atual.',
+    };
+  } else if (isAlreadyReconfirmed && member.status === 'ativo') {
+    membro = {
+      color: 'green',
+      label: 'Ativo e Reconfirmado',
+      detail: 'Permanência confirmada no período atual.',
+    };
+  } else if (member.status === 'ativo') {
+    membro = {
+      color: enrollmentConfig?.isOpen && enrollmentConfig?.enableReconfirmation ? 'amber' : 'green',
+      label:
+        enrollmentConfig?.isOpen && enrollmentConfig?.enableReconfirmation
+          ? 'Aguarda Reconfirmação'
+          : 'Membro Ativo',
+      detail:
+        enrollmentConfig?.isOpen && enrollmentConfig?.enableReconfirmation
+          ? 'Período aberto para confirmação anual de dados.'
+          : 'Ficha ativa na Gestão de Membros.',
+    };
+  } else {
+    membro = {
+      color: 'amber',
+      label: isAutoArchivedForNonReconfirmation(member) ? 'Não Reconfirmado' : 'Inativo',
+      detail: 'Pode regularizar permanência caso o período esteja aberto.',
+    };
+  }
+
+  const isConditionedMode = Boolean(enrollmentConfig?.requireQuotaRegularizationOnReconfirmation);
+  const coveredByActiveAgreement = Boolean(
+    activeAgreement && activeAgSummary && !activeAgSummary.isOverdue
+  );
+  const canProceedWithoutExtraPayment =
+    !isConditionedMode ||
+    quotaSummary.balanceDueInCents === 0 ||
+    coveredByActiveAgreement ||
+    Boolean(proposedAgreement) ||
+    hasPendingTreasuryProof ||
+    member.reconfirmationTreasuryConditionStatus === 'dispensado_diretor';
+
+  const requiresTreasuryConditioning = Boolean(
+    isConditionedMode &&
+      quotaSummary.balanceDueInCents > 0 &&
+      !coveredByActiveAgreement &&
+      member.reconfirmationTreasuryConditionStatus !== 'dispensado_diretor'
+  );
+
+  const isAwaitingTreasuryValidation = Boolean(
+    member.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria' ||
+      (isConditionedMode && (hasPendingTreasuryProof || Boolean(proposedAgreement)))
+  );
+
+  let overallColor: TripartiteSemaphoreColor = 'green';
+  let overallLabel = 'Apto (Semáforo Verde)';
+
+  if (secretaria.color === 'red' || tesouraria.color === 'red' || membro.color === 'red') {
+    overallColor =
+      requiresTreasuryConditioning && secretaria.color !== 'red' && membro.color !== 'red'
+        ? 'red'
+        : 'red';
+    overallLabel =
+      tesouraria.color === 'red' && isConditionedMode
+        ? 'Condicionado à Regularização Financeira'
+        : 'Com Pendência Bloqueante';
+  } else if (secretaria.color === 'amber' || tesouraria.color === 'amber' || membro.color === 'amber') {
+    overallColor = 'amber';
+    overallLabel =
+      member.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria'
+        ? 'Condicionada à Tesouraria'
+        : 'Em Verificação / Regularização';
+  }
+
+  return {
+    overallColor,
+    overallLabel,
+    secretaria,
+    tesouraria,
+    membro,
+    balanceDueInCents: quotaSummary.balanceDueInCents,
+    creditInCents: quotaSummary.creditInCents,
+    totalExemptionDiscountInCents: quotaSummary.totalExemptionDiscountInCents,
+    hasActiveExemption: Boolean(quotaSummary.activeExemption),
+    activeAgreement,
+    proposedAgreement,
+    hasPendingTreasuryProof,
+    requiresTreasuryConditioning,
+    canProceedWithoutExtraPayment,
+    isAwaitingTreasuryValidation,
+  };
 }
 
 export function validateReconfirmationFeeInput(params: {
@@ -2780,18 +3063,13 @@ export function applyMemberReconfirmation(params: {
     phone: cleanPhone,
     email: cleanEmail,
     address: cleanAddress,
-    guardianName: (data.guardianName || '').trim() || undefined,
-    guardianPhone: (data.guardianPhone || '').trim() || undefined,
-    guardianValidated: (data.guardianName || '').trim()
-      ? Boolean((data.guardianPhone || '').trim())
-      : member.guardianValidated,
     emergencyContact: {
-      name: (data.emergencyName || '').trim() || member.emergencyContact?.name || (data.guardianName || '').trim() || cleanName,
+      name: (data.emergencyName || '').trim() || member.emergencyContact?.name || cleanName,
       relationship:
         (data.emergencyRelationship || '').trim() ||
         member.emergencyContact?.relationship ||
-        ((data.guardianName || '').trim() ? 'Encarregado de Educação' : 'Familiar'),
-      phone: (data.emergencyPhone || '').trim() || member.emergencyContact?.phone || (data.guardianPhone || '').trim() || cleanPhone,
+        'Contacto Próprio',
+      phone: (data.emergencyPhone || '').trim() || member.emergencyContact?.phone || cleanPhone,
       phoneVerified: member.emergencyContact?.phoneVerified || false,
     },
     bloodType: (data.bloodType || '').trim() || undefined,
@@ -2998,8 +3276,6 @@ export function buildResubmittedEnrollmentRequest(
 ): MemberEnrollmentRequest {
   const newProtocol = generateNextEnrollmentProtocol(currentYear, existingRequests);
   const now = getNowISOString();
-  const guardianName = (data.guardianName || '').trim();
-  const guardianPhone = (data.guardianPhone || '').trim();
   const cleanName = data.fullName.trim();
   const cleanPhone = data.phone.trim();
 
@@ -3021,14 +3297,10 @@ export function buildResubmittedEnrollmentRequest(
     address: data.address.trim(),
     category: data.category,
     unitOrTeam: undefined,
-    guardianName: guardianName || undefined,
-    guardianPhone: guardianPhone || undefined,
     emergencyContact: {
-      name: (data.emergencyName || '').trim() || guardianName || cleanName,
-      relationship:
-        (data.emergencyRelationship || '').trim() ||
-        (guardianName ? 'Encarregado de Educação' : 'Contacto Próprio'),
-      phone: (data.emergencyPhone || '').trim() || guardianPhone || cleanPhone,
+      name: (data.emergencyName || '').trim() || cleanName,
+      relationship: (data.emergencyRelationship || '').trim() || 'Contacto Próprio',
+      phone: (data.emergencyPhone || '').trim() || cleanPhone,
       phoneVerified: false,
     },
     bloodType: (data.bloodType || '').trim() || undefined,
@@ -3302,8 +3574,8 @@ export function buildEnrollmentAndReconfirmationCsv(params: {
       'Telefone',
       'Email',
       'Municipio_Bairro',
-      'Encarregado',
-      'Telefone_Encarregado',
+      'Contacto_Emergencia',
+      'Telefone_Emergencia',
       'Entrega_Documentos',
       'Data_Submissao',
       'Data_Analise',
@@ -3326,8 +3598,8 @@ export function buildEnrollmentAndReconfirmationCsv(params: {
         req.phone,
         req.email,
         req.address,
-        req.guardianName || '',
-        req.guardianPhone || '',
+        req.emergencyContact?.name || '',
+        req.emergencyContact?.phone || '',
         req.documentDeliveryMethod === 'anexar_digital' ? 'Anexado no Sistema' : 'Presencial na Secretaria',
         req.submittedAt ? formatDateTimeAO(req.submittedAt) : '',
         req.reviewedAt ? formatDateTimeAO(req.reviewedAt) : '',
@@ -3359,8 +3631,8 @@ export function buildEnrollmentAndReconfirmationCsv(params: {
       'Telefone',
       'Email',
       'Municipio_Bairro',
-      'Encarregado',
-      'Telefone_Encarregado',
+      'Contacto_Emergencia',
+      'Telefone_Emergencia',
       'Data_Reconfirmacao',
       'Total_Reconfirmacoes',
       'Estado_Documentacao',
@@ -3382,8 +3654,8 @@ export function buildEnrollmentAndReconfirmationCsv(params: {
         m.phone,
         m.email || '',
         m.address,
-        m.guardianName || '',
-        m.guardianPhone || '',
+        m.emergencyContact?.name || '',
+        m.emergencyContact?.phone || '',
         m.lastReconfirmedAt ? formatDateTimeAO(m.lastReconfirmedAt) : '',
         m.reconfirmationCount || 1,
         resolveMemberDocumentationStatus(m) === 'regularizado' ? 'Regularizada' : 'Falta Documento',
@@ -3415,8 +3687,8 @@ export function buildEnrollmentAndReconfirmationCsv(params: {
       'Telefone',
       'Email',
       'Municipio_Bairro',
-      'Encarregado',
-      'Telefone_Encarregado',
+      'Contacto_Emergencia',
+      'Telefone_Emergencia',
       'Ultima_Reconfirmacao',
       'Observacao',
     ];
@@ -3443,8 +3715,8 @@ export function buildEnrollmentAndReconfirmationCsv(params: {
         m.phone,
         m.email || '',
         m.address,
-        m.guardianName || '',
-        m.guardianPhone || '',
+        m.emergencyContact?.name || '',
+        m.emergencyContact?.phone || '',
         m.lastReconfirmedAt ? formatDateTimeAO(m.lastReconfirmedAt) : 'Nunca reconfirmou',
         m.status === 'arquivado' ? m.archiveReason || '' : 'Aguarda reconfirmação de dados',
       ];
@@ -3871,7 +4143,7 @@ export function getAccountLoginBlockReason(params: {
 export const ENROLLMENT_EDIT_SCOPE_LABELS: Record<EnrollmentEditScope, string> = {
   identificacao: 'Identificação Pessoal (Nome, Nascimento, Sexo, B.I. e Validade)',
   contactos: 'Contactos e Residência (Telefone, E-mail e Bairro)',
-  encarregado_emergencia: 'Encarregado de Educação e Emergência',
+  encarregado_emergencia: 'Contacto de Emergência e Segurança',
   categoria_saude: 'Categoria, Curso, Investidura, Grupo Sanguíneo e Alergias',
   documentos: 'Documentos Anexados (B.I. e Fotografia)',
 };
@@ -4081,8 +4353,6 @@ export function applyCandidateEnrollmentUpdate(
   }
 
   const now = nowISO || getNowISOString();
-  const guardianName = (mergedSubmission.guardianName || '').trim();
-  const guardianPhone = (mergedSubmission.guardianPhone || '').trim();
   const cleanName = mergedSubmission.fullName.trim();
   const cleanPhone = mergedSubmission.phone.trim();
 
@@ -4098,14 +4368,10 @@ export function applyCandidateEnrollmentUpdate(
     email: mergedSubmission.email.trim(),
     address: mergedSubmission.address.trim(),
     category: mergedSubmission.category,
-    guardianName: guardianName || undefined,
-    guardianPhone: guardianPhone || undefined,
     emergencyContact: {
-      name: (mergedSubmission.emergencyName || '').trim() || guardianName || cleanName,
-      relationship:
-        (mergedSubmission.emergencyRelationship || '').trim() ||
-        (guardianName ? 'Encarregado de Educação' : 'Contacto Próprio'),
-      phone: (mergedSubmission.emergencyPhone || '').trim() || guardianPhone || cleanPhone,
+      name: (mergedSubmission.emergencyName || '').trim() || cleanName,
+      relationship: (mergedSubmission.emergencyRelationship || '').trim() || 'Contacto Próprio',
+      phone: (mergedSubmission.emergencyPhone || '').trim() || cleanPhone,
       phoneVerified: req.emergencyContact?.phoneVerified || false,
     },
     bloodType: (mergedSubmission.bloodType || '').trim() || undefined,
@@ -4363,8 +4629,9 @@ export function detectReconfirmationDataChanges(
   compare('phone', 'Telefone Principal', member.phone, data.phone);
   compare('email', 'E-mail', (member.email || '').toLowerCase(), (data.email || '').toLowerCase());
   compare('address', 'Município / Bairro', member.address, data.address);
-  compare('guardianName', 'Nome do Encarregado', member.guardianName, data.guardianName);
-  compare('guardianPhone', 'Telefone do Encarregado', member.guardianPhone, data.guardianPhone);
+  compare('emergencyName', 'Contacto de Emergência', member.emergencyContact?.name, data.emergencyName);
+  compare('emergencyRelationship', 'Parentesco de Emergência', member.emergencyContact?.relationship, data.emergencyRelationship);
+  compare('emergencyPhone', 'Telefone de Emergência', member.emergencyContact?.phone, data.emergencyPhone);
   compare('bloodType', 'Grupo Sanguíneo', member.bloodType, data.bloodType);
   compare('allergiesOrMedicalNotes', 'Alergias / Cuidados Médicos', member.allergiesOrMedicalNotes, data.allergiesOrMedicalNotes);
   compare('professionalCourse', 'Curso Profissional / Área Académica', member.professionalCourse, data.professionalCourse);
@@ -4628,11 +4895,92 @@ export function rejectReconfirmationReviewRequest(params: {
   };
 }
 
+export interface ReentryFinancialMemory {
+  memberId: string;
+  manualNumber: string;
+  previousStatus: MemberStatus;
+  wasAutoArchivedForNonReconfirmation: boolean;
+  archivedAt?: string;
+  archiveReason?: string;
+  balanceDueInCents: number;
+  creditInCents: number;
+  totalPaidHistoricalInCents: number;
+  totalWaivedHistoricalInCents: number;
+  totalExemptionDiscountInCents: number;
+  activeOrProposedAgreementsCount: number;
+  activeExemptionsCount: number;
+  hasFinancialPending: boolean;
+  suggestedMode: ReentryFinancialMode;
+}
+
+export interface ReentryFinancialContext {
+  settings?: Partial<ClubSettings>;
+  fees?: FeeDefinition[];
+  receipts?: PaymentReceipt[];
+  quotaWaivers?: QuotaDebtWaiver[];
+  quotaExemptions?: MemberQuotaExemption[];
+  quotaAgreements?: QuotaPaymentAgreement[];
+  todayISO?: string;
+}
+
+export function inspectReentryFinancialMemory(
+  member: Member,
+  context: ReentryFinancialContext = {}
+): ReentryFinancialMemory {
+  const quotaConfig = resolveQuotaConfig(context.settings, context.fees || []);
+  const summary = calculateMemberQuotaSummary(
+    member,
+    quotaConfig,
+    context.fees || [],
+    context.receipts || [],
+    context.todayISO || getTodayISODate(),
+    context.quotaWaivers || [],
+    context.quotaExemptions || []
+  );
+  const activeOrProposedAgreementsCount = (context.quotaAgreements || []).filter(
+    (ag) =>
+      ag &&
+      (ag.memberId === member.id || ag.memberManualNumber === member.manualNumber) &&
+      (ag.status === 'ativo' || ag.status === 'proposto')
+  ).length;
+  const activeExemptionsCount = (context.quotaExemptions || []).filter(
+    (ex) =>
+      ex &&
+      ex.status === 'ativa' &&
+      (ex.memberId === member.id || ex.memberManualNumber === member.manualNumber)
+  ).length;
+
+  const hasFinancialPending = summary.balanceDueInCents > 0;
+  const suggestedMode: ReentryFinancialMode =
+    hasFinancialPending && activeOrProposedAgreementsCount === 0
+      ? 'criar_acordo'
+      : 'preservar_saldo';
+
+  return {
+    memberId: member.id,
+    manualNumber: member.manualNumber,
+    previousStatus: member.status,
+    wasAutoArchivedForNonReconfirmation: isAutoArchivedForNonReconfirmation(member),
+    archivedAt: member.archivedAt,
+    archiveReason: member.archiveReason,
+    balanceDueInCents: summary.balanceDueInCents,
+    creditInCents: summary.creditInCents,
+    totalPaidHistoricalInCents: summary.totalPaidInCents,
+    totalWaivedHistoricalInCents: summary.totalWaivedInCents,
+    totalExemptionDiscountInCents: summary.totalExemptionDiscountInCents,
+    activeOrProposedAgreementsCount,
+    activeExemptionsCount,
+    hasFinancialPending,
+    suggestedMode,
+  };
+}
+
 export interface EnrollmentDuplicateMemberMatch {
   member: Member;
   matchReasons: string[];
   isReentryCandidate: boolean;
   isAutoArchivedReconfirmation: boolean;
+  financialMemory?: ReentryFinancialMemory;
 }
 
 export interface EnrollmentDuplicateRequestMatch {
@@ -4664,12 +5012,14 @@ function normalizeNameComparable(name?: string): string {
 
 /**
  * Cruza uma solicitação de inscrição com toda a base de Membros (ativos, inativos, arquivados, transferidos)
- * e com outras solicitações de inscrição, identificando possíveis duplicados ou reingressos.
+ * e com outras solicitações de inscrição, identificando possíveis duplicados, reingressos e a respectiva
+ * memória financeira preservada na Tesouraria.
  */
 export function detectEnrollmentDuplicatesAndReentry(
   req: MemberEnrollmentRequest,
   members: Member[],
-  allRequests: MemberEnrollmentRequest[]
+  allRequests: MemberEnrollmentRequest[],
+  financialContext?: ReentryFinancialContext
 ): EnrollmentDuplicateInspectionResult {
   const cleanBI = normalizeIdentityCardNumber(req.identityCardNumber);
   const cleanPhone = normalizePhoneCompact(req.phone);
@@ -4705,11 +5055,15 @@ export function detectEnrollmentDuplicatesAndReentry(
       const isAutoArchived = isAutoArchivedForNonReconfirmation(m);
       const isReentryCandidate =
         m.status === 'arquivado' || m.status === 'inativo' || m.status === 'transferido';
+      const financialMemory = financialContext
+        ? inspectReentryFinancialMemory(m, financialContext)
+        : undefined;
       memberMatches.push({
         member: m,
         matchReasons: reasons,
         isReentryCandidate,
         isAutoArchivedReconfirmation: isAutoArchived,
+        ...(financialMemory ? { financialMemory } : {}),
       });
     }
   }
@@ -4853,10 +5207,6 @@ export function buildReactivatedMemberFromEnrollment(
     address: req.address || existingMember.address,
     category: finalCategory,
     unitOrTeam: finalUnit,
-    guardianName: (req.guardianName || '').trim() || existingMember.guardianName,
-    guardianPhone: (req.guardianPhone || '').trim() || existingMember.guardianPhone,
-    guardianValidated:
-      Boolean((req.guardianName || '').trim()) || existingMember.guardianValidated,
     emergencyContact: req.emergencyContact || existingMember.emergencyContact,
     bloodType: (req.bloodType || '').trim() || existingMember.bloodType,
     allergiesOrMedicalNotes:

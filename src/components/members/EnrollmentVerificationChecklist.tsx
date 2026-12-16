@@ -14,7 +14,7 @@ export const ENROLLMENT_CHECKLIST_ITEMS: Array<{
   { key: 'bi_identidade', label: 'B.I. e Identificação conferidos' },
   { key: 'fotografia', label: 'Fotografia tipo passe conforme' },
   { key: 'categoria_idade', label: 'Idade e Categoria adequadas' },
-  { key: 'encarregado_contactos', label: 'Encarregado e contactos confirmados' },
+  { key: 'encarregado_contactos', label: 'Contactos e emergência confirmados' },
 ];
 
 export const countCompletedEnrollmentChecklist = (
@@ -91,7 +91,9 @@ export const EnrollmentVerificationChecklist: React.FC<EnrollmentVerificationChe
       },
       encarregado_contactos: {
         text: `${request.phone}${
-          request.guardianName ? ` · Enc.: ${request.guardianName}` : ' · Sem encarregado'
+          request.emergencyContact?.name
+            ? ` · Emerg.: ${request.emergencyContact.name}`
+            : ' · Contacto Próprio'
         }`,
       },
     };

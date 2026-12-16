@@ -2469,7 +2469,7 @@ export const AssociateDirectorModule: React.FC<AssociateDirectorModuleProps> = (
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Líder / Encarregado</label>
+              <label className="block font-semibold text-slate-700 mb-1">Líder / Responsável</label>
               <input
                 type="text"
                 value={directiveForm.assignedLeaderName}

@@ -25,7 +25,13 @@ import {
   Loader2,
   Image as ImageIcon,
 } from 'lucide-react';
-import { Member, MemberAttachedDocument, MemberCategory, OfficialDocument } from '../../types';
+import {
+  Member,
+  MemberAttachedDocument,
+  MemberCategory,
+  OfficialDocument,
+  QuotaExemptionKind,
+} from '../../types';
 import { useClub } from '../../context/ClubContext';
 import { Modal } from '../common/Modal';
 import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentViewerModal';
@@ -36,11 +42,21 @@ import {
   getNowISOString,
   getTodayISODate,
 } from '../../utils/date';
-import { formatKz } from '../../utils/currency';
+import { formatKz, parseKzToCents } from '../../utils/currency';
 import { downloadDocumentFile, processProofFile } from '../../utils/fileUpload';
 import { buildMemberDossierData } from '../../utils/memberDossier';
+import { downloadMemberHistoricalPassportPdf } from '../../utils/officialPdfDownload';
+import {
+  hasManageQuotaExemptionsPermission,
+  QUOTA_AGREEMENT_FREQUENCY_LABELS,
+  QUOTA_EXEMPTION_KIND_LABELS,
+  summarizeQuotaAgreement,
+} from '../../services/quotaService';
 import { getMemberTeamLabel, isDirectionMember } from '../../services/accountSyncService';
-import { resolveMemberCommitmentDetails } from '../../services/enrollmentService';
+import {
+  evaluateMemberTripartiteSemaphore,
+  resolveMemberCommitmentDetails,
+} from '../../services/enrollmentService';
 import {
   hasApproveMemberAccountPermission,
   hasDeleteMemberUploadsPermission,
@@ -85,12 +101,29 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
     assignMemberToUnit,
     unarchiveMember,
     updateMember,
+    createQuotaExemption,
+    revokeQuotaExemption,
   } = useClub();
 
   const [activeTab, setActiveTab] = useState<DossierTab>('dados_saude');
   const [viewingDoc, setViewingDoc] = useState<ViewingDocumentPayload | null>(null);
   const [isUploadingDoc, setIsUploadingDoc] = useState<'bi' | 'photo' | 'extra' | null>(null);
   const [extraDocTitle, setExtraDocTitle] = useState('');
+  const [showNewExemptionForm, setShowNewExemptionForm] = useState(false);
+  const [exemptionKind, setExemptionKind] = useState<QuotaExemptionKind>('bolsa');
+  const [exemptionPercentStr, setExemptionPercentStr] = useState('50');
+  const [exemptionFixedAmountStr, setExemptionFixedAmountStr] = useState('');
+  const [exemptionStartDate, setExemptionStartDate] = useState(() => getTodayISODate());
+  const [exemptionEndDate, setExemptionEndDate] = useState(() => `${new Date().getFullYear()}-12-31`);
+  const [exemptionReason, setExemptionReason] = useState('');
+  const [exemptionSponsor, setExemptionSponsor] = useState('');
+  const [revokingExemptionId, setRevokingExemptionId] = useState<string | null>(null);
+  const [revokeExemptionReason, setRevokeExemptionReason] = useState('');
+
+  const canManageExemptions = hasManageQuotaExemptionsPermission(
+    currentUser.role,
+    state.settings.permissionsMatrix
+  );
 
   const member = useMemo(() => {
     if (!memberProp) return null;
@@ -303,6 +336,28 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {canViewDossier360 && (
+              <button
+                type="button"
+                onClick={() => {
+                  downloadMemberHistoricalPassportPdf({
+                    member,
+                    dossier,
+                    settings: state.settings,
+                    users: state.users,
+                    issuedByName: currentUser.name,
+                    includeFinancial: Boolean(canViewFinancialData),
+                    includeTraining: Boolean(canViewTrainingData),
+                  });
+                  onFeedback('success', `Passaporte Histórico (PDF) de ${member.fullName} descarregado.`);
+                }}
+                className="px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Gerar Passaporte Histórico completo em PDF (carreira, atividades, formação e linha do tempo)"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Passaporte (PDF)</span>
+              </button>
+            )}
             {canEdit && (
               <button
                 type="button"
@@ -431,16 +486,6 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
               </div>
             )}
 
-            {dossier.missingGuardianInfo && (
-              <div className="p-3 rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 text-amber-900 dark:text-amber-200 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-bold">Atenção — Menor sem Encarregado completo:</span>{' '}
-                  Este membro tem {dossier.ageYears} anos e ainda não possui nome ou telefone do Encarregado de Educação preenchido na ficha.
-                </div>
-              </div>
-            )}
-
             {/* Identificação & Contactos */}
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-4 py-1">
               <div>
@@ -529,31 +574,19 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
               </div>
             </div>
 
-            {/* Encarregado, Emergência & Saúde */}
+            {/* Emergência & Saúde */}
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
               <div className="flex items-center gap-2 text-slate-800 dark:text-slate-200 font-bold">
                 <Lock className="w-3.5 h-3.5 text-blue-900 dark:text-blue-400" />
-                <span>Saúde, Emergência e Encarregado de Educação</span>
+                <span>Saúde e Contacto de Emergência</span>
               </div>
 
               {canViewSensitiveMemberData ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
                   <div>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">Encarregado de Educação</span>
-                    <p className="font-semibold text-slate-900 dark:text-white mt-0.5">
-                      {member.guardianName || 'Não especificado'}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">Telefone do Encarregado</span>
-                    <p className="font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                      {member.guardianPhone || 'Não especificado'}
-                    </p>
-                  </div>
-                  <div>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">Contacto de Emergência</span>
                     <p className="font-semibold text-slate-900 dark:text-white mt-0.5">
-                      {member.emergencyContact?.name || 'Não especificado'}
+                      {member.emergencyContact?.name || member.fullName || 'Contacto Próprio'}
                       {member.emergencyContact?.relationship && ` (${member.emergencyContact.relationship})`}
                       {member.emergencyContact?.phone && ` · ${member.emergencyContact.phone}`}
                     </p>
@@ -579,7 +612,7 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
                 </div>
               ) : (
                 <p className="text-slate-500 italic">
-                  O acesso aos dados de encarregados e saúde está reservado à Secretaria e Direção.
+                  O acesso aos dados de emergência e saúde está reservado à Secretaria e Direção.
                 </p>
               )}
             </div>
@@ -918,7 +951,7 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
                       <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                         Anexar documento adicional:
                       </span>
-                      {['Autorização do Encarregado', 'Comprovativo de Residência', 'Declaração / Certificado'].map(
+                      {['Comprovativo de Residência', 'Declaração / Certificado', 'Boletim / Cartão de Vacinas'].map(
                         (preset) => (
                           <button
                             key={preset}
@@ -1302,6 +1335,11 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
                       <p className="font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
                         {formatKz(dossier.quotas.summary.grossDueInCents)}
                       </p>
+                      {dossier.quotas.summary.totalExemptionDiscountInCents > 0 && (
+                        <p className="text-[10px] text-blue-800 dark:text-blue-300 tabular-nums mt-0.5">
+                          Bolsas/Isenções: -{formatKz(dossier.quotas.summary.totalExemptionDiscountInCents)}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <span className="text-[11px] text-slate-500">Total Pago</span>
@@ -1312,7 +1350,10 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
                     <div>
                       <span className="text-[11px] text-slate-500">Zerado / Isenções</span>
                       <p className="font-bold text-blue-900 dark:text-blue-300 mt-0.5 tabular-nums">
-                        {formatKz(dossier.quotas.summary.totalWaivedInCents)}
+                        {formatKz(
+                          dossier.quotas.summary.totalWaivedInCents +
+                            dossier.quotas.summary.totalExemptionDiscountInCents
+                        )}
                       </p>
                     </div>
                     <div>
@@ -1322,6 +1363,295 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
                       </p>
                     </div>
                   </div>
+
+                  {(() => {
+                    const sem = evaluateMemberTripartiteSemaphore({
+                      member,
+                      settings: state.settings,
+                      fees: state.fees || [],
+                      receipts: state.receipts || [],
+                      quotaWaivers: state.quotaWaivers || [],
+                      quotaExemptions: state.quotaExemptions || [],
+                      quotaAgreements: state.quotaAgreements || [],
+                      paymentProofs: state.paymentProofs || [],
+                      reconfirmationRequests: state.reconfirmationRequests || [],
+                      todayISO: getTodayISODate(),
+                    });
+                    return (
+                      <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="font-bold text-slate-800 dark:text-slate-200">
+                            Semáforo Tripartido
+                          </span>
+                          <span
+                            className={`font-bold ${
+                              sem.overallColor === 'green'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : sem.overallColor === 'amber'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                            }`}
+                          >
+                            {sem.overallLabel}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          <span>Secretaria: <strong>{sem.secretaria.label}</strong></span>
+                          <span aria-hidden="true">·</span>
+                          <span>Tesouraria: <strong>{sem.tesouraria.label}</strong></span>
+                          <span aria-hidden="true">·</span>
+                          <span>Membro: <strong>{sem.membro.label}</strong></span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Bolsas, Isenções e Descontos Temporários */}
+                  {(dossier.quotas.exemptions.length > 0 || canManageExemptions) && (
+                    <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                      <div className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[11px] text-slate-700 dark:text-slate-300">
+                          Bolsas, Isenções & Descontos Temporários ({dossier.quotas.exemptions.length})
+                        </span>
+                        {canManageExemptions && (
+                          <button
+                            type="button"
+                            onClick={() => setShowNewExemptionForm((v) => !v)}
+                            className="px-2.5 py-1 text-[11px] font-bold bg-blue-900 hover:bg-blue-800 text-white rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {showNewExemptionForm ? 'Fechar Formulário' : '+ Nova Bolsa / Isenção'}
+                          </button>
+                        )}
+                      </div>
+
+                      {showNewExemptionForm && canManageExemptions && (
+                        <div className="p-3 bg-slate-50/70 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <label className="block">
+                              <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">Modalidade</span>
+                              <select
+                                value={exemptionKind}
+                                onChange={(e) => setExemptionKind(e.target.value as QuotaExemptionKind)}
+                                className="w-full mt-0.5 p-1.5 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-xs"
+                              >
+                                {(['bolsa', 'isencao_total', 'desconto_percentual', 'valor_fixo'] as QuotaExemptionKind[]).map((k) => (
+                                  <option key={k} value={k}>
+                                    {QUOTA_EXEMPTION_KIND_LABELS[k]}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="block">
+                              <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">Início</span>
+                              <input
+                                type="date"
+                                value={exemptionStartDate}
+                                onChange={(e) => setExemptionStartDate(e.target.value)}
+                                className="w-full mt-0.5 p-1.5 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-xs"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">Término</span>
+                              <input
+                                type="date"
+                                value={exemptionEndDate}
+                                onChange={(e) => setExemptionEndDate(e.target.value)}
+                                className="w-full mt-0.5 p-1.5 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-xs"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            {exemptionKind === 'desconto_percentual' && (
+                              <label className="block">
+                                <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">Desconto (%)</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={100}
+                                  value={exemptionPercentStr}
+                                  onChange={(e) => setExemptionPercentStr(e.target.value)}
+                                  className="w-full mt-0.5 p-1.5 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-xs tabular-nums"
+                                />
+                              </label>
+                            )}
+                            {exemptionKind === 'valor_fixo' && (
+                              <label className="block">
+                                <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">Quota Reduzida (Kz)</span>
+                                <input
+                                  type="text"
+                                  value={exemptionFixedAmountStr}
+                                  onChange={(e) => setExemptionFixedAmountStr(e.target.value)}
+                                  placeholder="Ex: 500"
+                                  className="w-full mt-0.5 p-1.5 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-xs tabular-nums"
+                                />
+                              </label>
+                            )}
+                            <label className="block">
+                              <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">Patrocinador / Origem (Opcional)</span>
+                              <input
+                                type="text"
+                                value={exemptionSponsor}
+                                onChange={(e) => setExemptionSponsor(e.target.value)}
+                                placeholder="Ex: Fundo Social do Clube"
+                                className="w-full mt-0.5 p-1.5 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-xs"
+                              />
+                            </label>
+                            <label className="block sm:col-span-2">
+                              <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">Motivo / Fundamentação *</span>
+                              <input
+                                type="text"
+                                value={exemptionReason}
+                                onChange={(e) => setExemptionReason(e.target.value)}
+                                placeholder="Ex: Bolsa escolar aprovada pela Direção"
+                                className="w-full mt-0.5 p-1.5 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-xs"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setShowNewExemptionForm(false)}
+                              className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = createQuotaExemption({
+                                  memberId: member.id,
+                                  kind: exemptionKind,
+                                  discountPercent:
+                                    exemptionKind === 'desconto_percentual'
+                                      ? Number(exemptionPercentStr)
+                                      : undefined,
+                                  customUnitAmountInCents:
+                                    exemptionKind === 'valor_fixo'
+                                      ? parseKzToCents(exemptionFixedAmountStr)
+                                      : undefined,
+                                  startDate: exemptionStartDate,
+                                  endDate: exemptionEndDate,
+                                  reason: exemptionReason,
+                                  sponsorName: exemptionSponsor.trim() || undefined,
+                                });
+                                if (res.success) {
+                                  setShowNewExemptionForm(false);
+                                  setExemptionReason('');
+                                  setExemptionSponsor('');
+                                  onFeedback('success', `Benefício ${res.exemption?.id || ''} registado com sucesso.`);
+                                } else {
+                                  onFeedback('error', res.error || 'Erro ao atribuir benefício.');
+                                }
+                              }}
+                              className="px-3 py-1 text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-md cursor-pointer"
+                            >
+                              Atribuir Benefício
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {dossier.quotas.exemptions.length === 0 ? (
+                        <div className="p-3 text-[11px] text-slate-500">
+                          Nenhuma bolsa, isenção ou desconto temporário registado para este membro.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {dossier.quotas.exemptions.map((ex) => (
+                            <div key={ex.id} className="p-2.5 bg-white dark:bg-slate-900 space-y-1.5">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-slate-900 dark:text-white flex flex-wrap items-center gap-x-2">
+                                    <span className="font-mono">{ex.id}</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{QUOTA_EXEMPTION_KIND_LABELS[ex.kind]}</span>
+                                    {ex.kind === 'desconto_percentual' && ex.discountPercent !== undefined && (
+                                      <span className="tabular-nums text-blue-800 dark:text-blue-300">
+                                        (-{ex.discountPercent}%)
+                                      </span>
+                                    )}
+                                    {ex.kind === 'valor_fixo' && ex.customUnitAmountInCents !== undefined && (
+                                      <span className="tabular-nums text-blue-800 dark:text-blue-300">
+                                        ({formatKz(ex.customUnitAmountInCents)}/per.)
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                                    Vigência: {formatDateAO(ex.startDate)} até {formatDateAO(ex.endDate)}
+                                    <span aria-hidden="true"> · </span>
+                                    <span>{ex.reason}</span>
+                                    {ex.sponsorOrProgram ? ` · Origem: ${ex.sponsorOrProgram}` : ''}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span
+                                    className={`text-[11px] font-semibold ${
+                                      ex.status === 'ativa'
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : 'text-rose-700 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {ex.status === 'ativa' ? 'Ativa' : 'Revogada'}
+                                  </span>
+                                  {ex.status === 'ativa' && canManageExemptions && revokingExemptionId !== ex.id && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setRevokingExemptionId(ex.id);
+                                        setRevokeExemptionReason('');
+                                      }}
+                                      className="text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+                                    >
+                                      Revogar
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {revokingExemptionId === ex.id && (
+                                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                                  <input
+                                    type="text"
+                                    value={revokeExemptionReason}
+                                    onChange={(e) => setRevokeExemptionReason(e.target.value)}
+                                    placeholder="Motivo da revogação..."
+                                    className="flex-1 p-1.5 border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-800 text-[11px]"
+                                  />
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => setRevokingExemptionId(null)}
+                                      className="px-2 py-1 text-[11px] text-slate-600 cursor-pointer"
+                                    >
+                                      Cancelar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const res = revokeQuotaExemption(ex.id, revokeExemptionReason);
+                                        if (res.success) {
+                                          setRevokingExemptionId(null);
+                                          setRevokeExemptionReason('');
+                                          onFeedback('success', `Benefício ${ex.id} revogado.`);
+                                        } else {
+                                          onFeedback('error', res.error || 'Erro ao revogar benefício.');
+                                        }
+                                      }}
+                                      className="px-2.5 py-1 text-[11px] font-bold bg-rose-700 text-white rounded cursor-pointer"
+                                    >
+                                      Confirmar
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {dossier.quotas.receipts.length > 0 && (
                     <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
@@ -1392,6 +1722,71 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
                           ))}
                         </tbody>
                       </table>
+                    </div>
+                  )}
+
+                  {dossier.quotas.agreements.length > 0 && (
+                    <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                      <div className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 font-semibold text-[11px] text-slate-600 dark:text-slate-300">
+                        Acordos de Pagamento Parcelado ({dossier.quotas.agreements.length})
+                      </div>
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {dossier.quotas.agreements.map((ag) => {
+                          const agSum = summarizeQuotaAgreement(ag, getTodayISODate());
+                          const statusLabel =
+                            ag.status === 'ativo'
+                              ? agSum.isOverdue
+                                ? `Ativo (${agSum.overdueCount} em atraso)`
+                                : 'Ativo'
+                              : ag.status === 'proposto'
+                              ? 'Aguardando Aprovação'
+                              : ag.status === 'concluido'
+                              ? 'Concluído'
+                              : ag.status === 'rejeitado'
+                              ? 'Recusado'
+                              : 'Cancelado';
+                          return (
+                            <div
+                              key={ag.id}
+                              className="p-2.5 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 dark:text-white">
+                                  <span className="font-mono">{ag.id}</span>
+                                  <span aria-hidden="true"> · </span>
+                                  <span className="tabular-nums">
+                                    {ag.installmentsCount}x ({QUOTA_AGREEMENT_FREQUENCY_LABELS[ag.frequency]})
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                                  Total: {formatKz(ag.agreedTotalInCents)}
+                                  <span aria-hidden="true"> · </span>
+                                  Pagas: {agSum.paidCount}/{agSum.totalCount} ({agSum.progressPercent}%)
+                                  {agSum.nextPendingInstallment && (
+                                    <>
+                                      <span aria-hidden="true"> · </span>
+                                      <span>Próx. venc.: {formatDateAO(agSum.nextPendingInstallment.dueDate)}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              <div
+                                className={`text-[11px] font-semibold shrink-0 ${
+                                  ag.status === 'concluido'
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : agSum.isOverdue
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : ag.status === 'ativo'
+                                    ? 'text-blue-800 dark:text-blue-400'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                {statusLabel}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </>

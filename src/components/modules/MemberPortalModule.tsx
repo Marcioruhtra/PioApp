@@ -55,6 +55,8 @@ import {
   MemberPortalRequestSubtype,
   MemberPortalAttachmentTargetType,
   EnrollmentCompletionCertificate,
+  QuotaAgreementFrequency,
+  QuotaPaymentAgreement,
 } from '../../types';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { ProofDocumentViewerModal } from '../common/ProofDocumentViewerModal';
@@ -78,18 +80,24 @@ import { MemberReconfirmationForm } from '../members/MemberReconfirmationForm';
 import {
   evaluateEnrollmentAvailability,
   evaluateMemberReconfirmationPeriodLock,
+  evaluateMemberTripartiteSemaphore,
 } from '../../services/enrollmentService';
 import {
   DEFAULT_QUOTA_FEE_ID,
+  QUOTA_AGREEMENT_FREQUENCY_LABELS,
+  QUOTA_EXEMPTION_KIND_LABELS,
   buildQuickProofItemsForMember,
   calculateMemberQuotaSummary,
   findMatchingReceiptForProof,
   findMatchingReceiptsForProof,
+  generateQuotaInstallmentSchedule,
+  getActiveOrProposedAgreementForMember,
   getSelectableInstitutionalFees,
   getTodayISODate,
   getUnresolvedRejectedProofs,
   resolveFeeTargetAccountDetail,
   resolveQuotaConfig,
+  summarizeQuotaAgreement,
 } from '../../services/quotaService';
 import { getStrictLinkedMember, getMemberTeamLabel } from '../../services/accountSyncService';
 import {
@@ -101,8 +109,10 @@ import {
 import { ROLE_LABELS } from '../../services/permissionService';
 import {
   downloadEnrollmentCompletionCertificatePdf,
+  downloadMemberHistoricalPassportPdf,
   downloadOfficialReceiptPdf,
 } from '../../utils/officialPdfDownload';
+import { buildMemberDossierData } from '../../utils/memberDossier';
 import {
   ACTIVITY_TYPE_COLORS,
   COMMISSION_AUTOMATIC_ROLES,
@@ -154,6 +164,8 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
     replyToMessage,
     submitMemberReconfirmation,
     submitPortalRequest,
+    createQuotaAgreement,
+    cancelQuotaAgreement,
   } = useClub();
 
   const [isProofModalOpen, setIsProofModalOpen] = useState(false);
@@ -185,8 +197,6 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
     email: string;
     identityCardNumber: string;
     identityCardExpiryDate: string;
-    guardianName: string;
-    guardianPhone: string;
     emergencyContactName: string;
     emergencyContactPhone: string;
     attachmentFileName: string;
@@ -204,8 +214,6 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
     email: '',
     identityCardNumber: '',
     identityCardExpiryDate: '',
-    guardianName: '',
-    guardianPhone: '',
     emergencyContactName: '',
     emergencyContactPhone: '',
     attachmentFileName: '',
@@ -271,8 +279,23 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
         state.fees,
         state.receipts,
         getTodayISODate(),
-        state.quotaWaivers || []
+        state.quotaWaivers || [],
+        state.quotaExemptions || []
       )
+    : null;
+  const myTripartiteSemaphore = member
+    ? evaluateMemberTripartiteSemaphore({
+        member,
+        settings: state.settings,
+        fees: state.fees || [],
+        receipts: state.receipts || [],
+        quotaWaivers: state.quotaWaivers || [],
+        quotaExemptions: state.quotaExemptions || [],
+        quotaAgreements: state.quotaAgreements || [],
+        paymentProofs: state.paymentProofs || [],
+        reconfirmationRequests: state.reconfirmationRequests || [],
+        todayISO,
+      })
     : null;
 
   const myMessages = (state.messages || [])
@@ -298,10 +321,36 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
   const memberBiValidity = member
     ? evaluateIdentityCardValidity(member.identityCardExpiryDate)
     : null;
+  const myAgreements = (state.quotaAgreements || [])
+    .filter((ag) => ag.memberId === member?.id)
+    .slice()
+    .sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
+  const activeOrProposedAgreement = getActiveOrProposedAgreementForMember(
+    state.quotaAgreements || [],
+    member?.id
+  );
+  const [isAgreementProposalOpen, setIsAgreementProposalOpen] = useState(false);
+  const [agreementProposalForm, setAgreementProposalForm] = useState<{
+    installmentsCount: number;
+    frequency: QuotaAgreementFrequency;
+    firstDueDate: string;
+    notes: string;
+  }>({
+    installmentsCount: 3,
+    frequency: 'mensal',
+    firstDueDate: getTodayISODate(),
+    notes: '',
+  });
+  const [agreementProposalError, setAgreementProposalError] = useState<string | null>(null);
+  const [cancellingAgreementId, setCancellingAgreementId] = useState<string | null>(null);
+  const [agreementCancelReason, setAgreementCancelReason] = useState('');
+
   const quickProofOptions = buildQuickProofItemsForMember({
     memberQuotaSummary: myQuotaSummary,
     selectableFees: selectableInstitutionalFees,
     defaultQuotaFeeId: activeQuotaConfig.activeQuotaFeeId,
+    quotaAgreements: state.quotaAgreements || [],
+    todayISO,
   });
 
   const openSecretariatRequestModal = (opts?: {
@@ -321,8 +370,6 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
         email: src.proposedChanges?.email || '',
         identityCardNumber: src.proposedChanges?.identityCardNumber || '',
         identityCardExpiryDate: src.proposedChanges?.identityCardExpiryDate || '',
-        guardianName: src.proposedChanges?.guardianName || '',
-        guardianPhone: src.proposedChanges?.guardianPhone || '',
         emergencyContactName: src.proposedChanges?.emergencyContactName || '',
         emergencyContactPhone: src.proposedChanges?.emergencyContactPhone || '',
         attachmentFileName: '',
@@ -368,8 +415,6 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
       email: '',
       identityCardNumber: subtype === 'renovacao_bi' ? member?.identityCardNumber || '' : '',
       identityCardExpiryDate: '',
-      guardianName: '',
-      guardianPhone: '',
       emergencyContactName: '',
       emergencyContactPhone: '',
       attachmentFileName: '',
@@ -416,6 +461,9 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
       state.accounts[0]?.id ||
       '',
     resubmittedFromProofId: '',
+    quotaAgreementId: '',
+    quotaInstallmentId: '',
+    quotaInstallmentNumber: undefined as number | undefined,
     notes: '',
   });
   const [resubmitSourceProof, setResubmitSourceProof] = useState<PaymentProofReport | null>(null);
@@ -424,6 +472,10 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
     feeDefinitionId?: string;
     amountInCents?: number;
     resubmitProof?: PaymentProofReport;
+    quotaAgreementId?: string;
+    quotaInstallmentId?: string;
+    quotaInstallmentNumber?: number;
+    notes?: string;
   }) => {
     setProofSubmitError(null);
     setFileUploadError(null);
@@ -448,6 +500,9 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
         base64: '',
         accountId: resolvedSrcAcc.account?.id || src.accountId || state.accounts[0]?.id || '',
         resubmittedFromProofId: src.id,
+        quotaAgreementId: src.quotaAgreementId || '',
+        quotaInstallmentId: src.quotaInstallmentId || '',
+        quotaInstallmentNumber: src.quotaInstallmentNumber,
         notes: src.notes || '',
       });
       setIsProofModalOpen(true);
@@ -473,6 +528,8 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
       'multicaixa_express',
       targetFee?.accountId
     );
+    const useQuickAgreement =
+      !opts?.feeDefinitionId && !opts?.quotaAgreementId && defaultQuick?.quotaAgreementId;
 
     setProofForm({
       feeDefinitionId: targetFeeId,
@@ -484,7 +541,14 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
       base64: '',
       accountId: resolvedTargetAcc.account?.id || state.accounts[0]?.id || '',
       resubmittedFromProofId: '',
-      notes: '',
+      quotaAgreementId:
+        opts?.quotaAgreementId || (useQuickAgreement ? defaultQuick?.quotaAgreementId || '' : ''),
+      quotaInstallmentId:
+        opts?.quotaInstallmentId || (useQuickAgreement ? defaultQuick?.quotaInstallmentId || '' : ''),
+      quotaInstallmentNumber:
+        opts?.quotaInstallmentNumber ??
+        (useQuickAgreement ? defaultQuick?.quotaInstallmentNumber : undefined),
+      notes: opts?.notes || '',
     });
     setIsProofModalOpen(true);
   };
@@ -589,6 +653,9 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
       attachmentBase64: proofForm.base64,
       accountId: proofForm.accountId,
       resubmittedFromProofId: proofForm.resubmittedFromProofId || undefined,
+      quotaAgreementId: proofForm.quotaAgreementId || undefined,
+      quotaInstallmentId: proofForm.quotaInstallmentId || undefined,
+      quotaInstallmentNumber: proofForm.quotaInstallmentNumber,
       notes: proofForm.notes.trim() || undefined,
     });
     
@@ -614,6 +681,9 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
         base64: '',
         accountId: resetAcc.account?.id || state.accounts[0]?.id || '',
         resubmittedFromProofId: '',
+        quotaAgreementId: '',
+        quotaInstallmentId: '',
+        quotaInstallmentNumber: undefined,
         notes: '',
       });
     } else {
@@ -864,12 +934,36 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
             </button>
             <button
               onClick={() => setIsDigitalCardOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-blue-800 hover:bg-blue-700 rounded-lg border border-blue-900 shadow-xs transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-blue-800 hover:bg-blue-700 rounded-lg border border-blue-900 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title="Gerar PDF para impressão do cartão digital"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Imprimir Cartão (PDF)</span>
             </button>
+            {member && (
+              <button
+                type="button"
+                onClick={() => {
+                  const myDossier = buildMemberDossierData(member, state, todayISO);
+                  downloadMemberHistoricalPassportPdf({
+                    member,
+                    dossier: myDossier,
+                    settings: state.settings,
+                    users: state.users,
+                    issuedByName: currentUser.name,
+                    includeFinancial: true,
+                    includeTraining: true,
+                  });
+                  setPortalActionSuccess('O seu Passaporte Histórico completo foi gerado em PDF.');
+                  setTimeout(() => setPortalActionSuccess(null), 4000);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-100 bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-600 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title="Descarregar Passaporte Histórico / Dossiê Completo em PDF"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Passaporte (PDF)</span>
+              </button>
+            )}
             <button
               onClick={() => {
                 setPasswordFeedback(null);
@@ -1157,6 +1251,55 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                   ))}
               </div>
             </div>
+
+            {myTripartiteSemaphore && (
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900">Semáforo Tripartido do Membro</span>
+                  <span
+                    className={`text-[11px] font-bold ${
+                      myTripartiteSemaphore.overallColor === 'green'
+                        ? 'text-emerald-700'
+                        : myTripartiteSemaphore.overallColor === 'amber'
+                        ? 'text-amber-700'
+                        : 'text-rose-700'
+                    }`}
+                  >
+                    {myTripartiteSemaphore.overallLabel}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                  <span>
+                    Secretaria:{' '}
+                    <strong className={myTripartiteSemaphore.secretaria.color === 'red' ? 'text-rose-700' : myTripartiteSemaphore.secretaria.color === 'amber' ? 'text-amber-700' : 'text-emerald-700'}>
+                      {myTripartiteSemaphore.secretaria.label}
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Tesouraria:{' '}
+                    <strong className={myTripartiteSemaphore.tesouraria.color === 'red' ? 'text-rose-700' : myTripartiteSemaphore.tesouraria.color === 'amber' ? 'text-amber-700' : 'text-emerald-700'}>
+                      {myTripartiteSemaphore.tesouraria.label}
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Membro:{' '}
+                    <strong className={myTripartiteSemaphore.membro.color === 'red' ? 'text-rose-700' : myTripartiteSemaphore.membro.color === 'amber' ? 'text-amber-700' : 'text-emerald-700'}>
+                      {myTripartiteSemaphore.membro.label}
+                    </strong>
+                  </span>
+                </div>
+                {member.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria' && (
+                  <p className="text-[11px] text-amber-800 font-medium pt-1 border-t border-slate-200">
+                    A sua reconfirmação está condicionada à confirmação/regularização financeira na Tesouraria
+                    {member.reconfirmationTreasuryConditionReason
+                      ? ` (${member.reconfirmationTreasuryConditionReason})`
+                      : ''}.
+                  </p>
+                )}
+              </div>
+            )}
 
             {updateRequestFeedback && (
               <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg text-xs flex items-center justify-between gap-2">
@@ -1742,7 +1885,12 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                   </div>
                   {myQuotaSummary.totalWaivedInCents > 0 && (
                     <div className="text-[10px] text-amber-800 mt-0.5 tabular-nums">
-                      Dívida zerada/isenta: {formatKz(myQuotaSummary.totalWaivedInCents)}
+                      Dívida zerada: -{formatKz(myQuotaSummary.totalWaivedInCents)}
+                    </div>
+                  )}
+                  {myQuotaSummary.totalExemptionDiscountInCents > 0 && myQuotaSummary.activeExemption && (
+                    <div className="text-[10px] text-blue-800 mt-0.5 tabular-nums">
+                      {QUOTA_EXEMPTION_KIND_LABELS[myQuotaSummary.activeExemption.kind]}: -{formatKz(myQuotaSummary.totalExemptionDiscountInCents)}
                     </div>
                   )}
                 </div>
@@ -1795,6 +1943,256 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                     style={{ width: `${myQuotaSummary.progressPercent}%` }}
                   />
                 </div>
+              </div>
+
+              {/* Acordo de Pagamento Parcelado do Membro */}
+              <div className="pt-3 border-t border-slate-100 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      Acordo de Pagamento Parcelado
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Regularize dívidas acumuladas em parcelas programadas com aprovação da Tesouraria.
+                    </p>
+                  </div>
+                  {myQuotaSummary.balanceDueInCents > 0 && !activeOrProposedAgreement && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAgreementProposalError(null);
+                        setAgreementProposalForm({
+                          installmentsCount: 3,
+                          frequency: 'mensal',
+                          firstDueDate: todayISO,
+                          notes: '',
+                        });
+                        setIsAgreementProposalOpen(true);
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Propor Acordo Parcelado
+                    </button>
+                  )}
+                </div>
+
+                {activeOrProposedAgreement && (() => {
+                  const ag = activeOrProposedAgreement;
+                  const agSummary = summarizeQuotaAgreement(ag, todayISO);
+                  const quotaFeeId =
+                    activeQuotaConfig.activeQuotaFeeId ||
+                    selectableInstitutionalFees.find(
+                      (f) => f.category === 'quota_diaria' || f.category === 'quota_mensal'
+                    )?.id ||
+                    selectableInstitutionalFees[0]?.id ||
+                    DEFAULT_QUOTA_FEE_ID;
+
+                  return (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-3 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-slate-900 flex flex-wrap items-center gap-x-2">
+                            <span className="font-mono">{ag.id}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums">
+                              {ag.installmentsCount}x ({QUOTA_AGREEMENT_FREQUENCY_LABELS[ag.frequency]})
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums">{formatKz(ag.agreedTotalInCents)}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                            {ag.status === 'proposto'
+                              ? 'Proposta enviada — aguardando aprovação da Tesouraria'
+                              : `${agSummary.paidCount}/${agSummary.totalCount} parcelas liquidadas (${agSummary.progressPercent}%)${
+                                  agSummary.isOverdue ? ` · ${agSummary.overdueCount} parcela(s) em atraso` : ''
+                                }`}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`text-[11px] font-bold ${
+                              ag.status === 'proposto'
+                                ? 'text-amber-800'
+                                : agSummary.isOverdue
+                                ? 'text-rose-700'
+                                : 'text-blue-900'
+                            }`}
+                          >
+                            {ag.status === 'proposto'
+                              ? 'Pendente de Aprovação'
+                              : agSummary.isOverdue
+                              ? 'Ativo · Em Atraso'
+                              : 'Acordo Ativo'}
+                          </span>
+                          {ag.status === 'proposto' && cancellingAgreementId !== ag.id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCancellingAgreementId(ag.id);
+                                setAgreementCancelReason('Proposta retirada pelo membro');
+                              }}
+                              className="px-2.5 py-1 text-[11px] font-semibold text-rose-700 bg-white border border-rose-200 hover:bg-rose-50 rounded-md whitespace-nowrap cursor-pointer"
+                            >
+                              Retirar Proposta
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {cancellingAgreementId === ag.id && (
+                        <div className="p-2.5 bg-white border border-rose-200 rounded-lg space-y-2">
+                          <input
+                            type="text"
+                            value={agreementCancelReason}
+                            onChange={(e) => setAgreementCancelReason(e.target.value)}
+                            placeholder="Motivo do cancelamento..."
+                            className="w-full p-2 border border-slate-200 rounded text-xs"
+                          />
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setCancellingAgreementId(null)}
+                              className="px-2.5 py-1 text-[11px] text-slate-600 cursor-pointer"
+                            >
+                              Voltar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = cancelQuotaAgreement(
+                                  ag.id,
+                                  agreementCancelReason || 'Proposta retirada pelo membro'
+                                );
+                                if (res.success) {
+                                  setCancellingAgreementId(null);
+                                  setPortalActionSuccess('Proposta de acordo retirada.');
+                                  setTimeout(() => setPortalActionSuccess(null), 4000);
+                                }
+                              }}
+                              className="px-3 py-1 text-[11px] font-bold bg-rose-700 text-white rounded hover:bg-rose-800 cursor-pointer"
+                            >
+                              Confirmar Retirada
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white overflow-hidden">
+                        {ag.installments.map((inst) => {
+                          const isPaid = inst.status === 'pago';
+                          const isInstOverdue =
+                            !isPaid && ag.status === 'ativo' && inst.dueDate.slice(0, 10) < todayISO;
+                          const pendingProofForInst = myProofs.find(
+                            (p) =>
+                              p.status === 'submetido' &&
+                              p.quotaAgreementId === ag.id &&
+                              (p.quotaInstallmentId === inst.id ||
+                                p.quotaInstallmentNumber === inst.installmentNumber)
+                          );
+
+                          return (
+                            <div
+                              key={inst.id}
+                              className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                            >
+                              <div className="flex flex-wrap items-center gap-x-2 text-slate-700 tabular-nums">
+                                <span className="font-bold text-slate-900">
+                                  Parcela {inst.installmentNumber}/{ag.installmentsCount}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>Vencimento: {formatDateAO(inst.dueDate)}</span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-bold text-slate-900">
+                                  {formatKz(inst.paidAmountInCents ?? inst.amountInCents)}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {isPaid ? (
+                                  <span className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                                    Pago em {formatDateAO(inst.paidAt || '')}
+                                  </span>
+                                ) : pendingProofForInst ? (
+                                  <span className="text-[11px] font-semibold text-blue-800">
+                                    Comprovativo em análise
+                                  </span>
+                                ) : (
+                                  <>
+                                    <span
+                                      className={`text-[11px] font-semibold ${
+                                        isInstOverdue ? 'text-rose-700' : 'text-slate-500'
+                                      }`}
+                                    >
+                                      {isInstOverdue ? 'Em Atraso' : 'Pendente'}
+                                    </span>
+                                    {ag.status === 'ativo' && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openProofModal({
+                                            feeDefinitionId: quotaFeeId,
+                                            amountInCents: inst.amountInCents,
+                                            quotaAgreementId: ag.id,
+                                            quotaInstallmentId: inst.id,
+                                            quotaInstallmentNumber: inst.installmentNumber,
+                                            notes: `Parcela ${inst.installmentNumber}/${ag.installmentsCount} do acordo ${ag.id}`,
+                                          })
+                                        }
+                                        className="px-2.5 py-1 text-[11px] font-bold text-white bg-blue-900 hover:bg-blue-800 rounded-md whitespace-nowrap cursor-pointer"
+                                      >
+                                        Reportar Parcela
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {!activeOrProposedAgreement && myAgreements.length > 0 && (
+                  <div className="space-y-1.5 text-[11px] text-slate-600">
+                    {myAgreements.slice(0, 2).map((pastAg) => (
+                      <div
+                        key={pastAg.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/50"
+                      >
+                        <div className="tabular-nums">
+                          <strong className="font-mono text-slate-800">{pastAg.id}</strong>
+                          <span aria-hidden="true"> · </span>
+                          <span>{pastAg.installmentsCount}x ({formatKz(pastAg.agreedTotalInCents)})</span>
+                          {(pastAg.rejectionReason || pastAg.cancellationReason) && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span className="text-slate-500">
+                                {pastAg.rejectionReason || pastAg.cancellationReason}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <span
+                          className={`font-semibold ${
+                            pastAg.status === 'concluido'
+                              ? 'text-emerald-700'
+                              : pastAg.status === 'rejeitado'
+                              ? 'text-rose-700'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {pastAg.status === 'concluido'
+                            ? 'Concluído'
+                            : pastAg.status === 'rejeitado'
+                            ? 'Proposta Recusada'
+                            : 'Cancelado'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -3145,6 +3543,36 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
             </div>
           )}
 
+          {proofForm.quotaAgreementId && (
+            <div className="p-3 bg-blue-50 border border-blue-200 text-blue-950 rounded-lg text-[11px] flex items-center justify-between gap-2">
+              <div>
+                <div className="font-bold">
+                  Vinculado ao Acordo {proofForm.quotaAgreementId}
+                  {proofForm.quotaInstallmentNumber
+                    ? ` · Parcela #${proofForm.quotaInstallmentNumber}`
+                    : ''}
+                </div>
+                <p className="text-blue-800 mt-0.5">
+                  Ao ser confirmado pela Tesouraria, esta parcela será automaticamente marcada como paga.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setProofForm((prev) => ({
+                    ...prev,
+                    quotaAgreementId: '',
+                    quotaInstallmentId: '',
+                    quotaInstallmentNumber: undefined,
+                  }))
+                }
+                className="text-[11px] font-semibold text-blue-900 underline shrink-0 cursor-pointer"
+              >
+                Desvincular
+              </button>
+            </div>
+          )}
+
           {!resubmitSourceProof && quickProofOptions.length > 0 && (
             <div className="space-y-1.5">
               <label className="block text-slate-700 font-semibold">
@@ -3154,7 +3582,9 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                 {quickProofOptions.map((opt) => {
                   const isSelected =
                     proofForm.feeDefinitionId === opt.feeDefinitionId &&
-                    parseKzToCents(proofForm.amountStr) === opt.amountInCents;
+                    parseKzToCents(proofForm.amountStr) === opt.amountInCents &&
+                    (proofForm.quotaAgreementId || '') === (opt.quotaAgreementId || '') &&
+                    (proofForm.quotaInstallmentId || '') === (opt.quotaInstallmentId || '');
                   return (
                     <button
                       key={opt.id}
@@ -3170,6 +3600,9 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                           feeDefinitionId: opt.feeDefinitionId,
                           amountStr: String(Math.max(1, Math.round(opt.amountInCents / 100))),
                           accountId: resolvedQuickAcc.account?.id || prev.accountId,
+                          quotaAgreementId: opt.quotaAgreementId || '',
+                          quotaInstallmentId: opt.quotaInstallmentId || '',
+                          quotaInstallmentNumber: opt.quotaInstallmentNumber,
                         }));
                       }}
                       className={`p-2.5 rounded-lg border text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
@@ -4259,8 +4692,6 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                 email: updateRequestForm.email,
                 identityCardNumber: updateRequestForm.identityCardNumber,
                 identityCardExpiryDate: updateRequestForm.identityCardExpiryDate,
-                guardianName: updateRequestForm.guardianName,
-                guardianPhone: updateRequestForm.guardianPhone,
                 emergencyContactName: updateRequestForm.emergencyContactName,
                 emergencyContactPhone: updateRequestForm.emergencyContactPhone,
               },
@@ -4425,30 +4856,6 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                 type="text"
                 value={updateRequestForm.address}
                 onChange={(e) => setUpdateRequestForm((prev) => ({ ...prev, address: e.target.value }))}
-                placeholder="Deixe em branco para manter"
-                className="w-full p-2 border border-slate-200 rounded bg-white"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-600 font-semibold mb-1">
-                Encarregado (Atual: {member.guardianName || '—'})
-              </label>
-              <input
-                type="text"
-                value={updateRequestForm.guardianName}
-                onChange={(e) => setUpdateRequestForm((prev) => ({ ...prev, guardianName: e.target.value }))}
-                placeholder="Deixe em branco para manter"
-                className="w-full p-2 border border-slate-200 rounded bg-white"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-600 font-semibold mb-1">
-                Tel. Encarregado (Atual: {member.guardianPhone || '—'})
-              </label>
-              <input
-                type="text"
-                value={updateRequestForm.guardianPhone}
-                onChange={(e) => setUpdateRequestForm((prev) => ({ ...prev, guardianPhone: e.target.value }))}
                 placeholder="Deixe em branco para manter"
                 className="w-full p-2 border border-slate-200 rounded bg-white"
               />
@@ -4687,6 +5094,178 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                 </div>
               </div>
             </div>
+          </Modal>
+        );
+      })()}
+
+      {/* MODAL: Propor Acordo de Pagamento Parcelado */}
+      {isAgreementProposalOpen && member && myQuotaSummary && (() => {
+        const previewInstallments = generateQuotaInstallmentSchedule({
+          agreementId: 'PREV',
+          totalAmountInCents: myQuotaSummary.balanceDueInCents,
+          installmentsCount: agreementProposalForm.installmentsCount,
+          frequency: agreementProposalForm.frequency,
+          firstDueDate: agreementProposalForm.firstDueDate || todayISO,
+        });
+
+        return (
+          <Modal
+            isOpen={isAgreementProposalOpen}
+            onClose={() => {
+              setIsAgreementProposalOpen(false);
+              setAgreementProposalError(null);
+            }}
+            title="Propor Acordo de Pagamento Parcelado"
+            description="Submeta um plano de regularização da sua dívida de quotas para aprovação da Tesouraria."
+            maxWidth="lg"
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setAgreementProposalError(null);
+                const res = createQuotaAgreement({
+                  memberId: member.id,
+                  installmentsCount: agreementProposalForm.installmentsCount,
+                  frequency: agreementProposalForm.frequency,
+                  firstDueDate: agreementProposalForm.firstDueDate,
+                  agreedTotalInCents: myQuotaSummary.balanceDueInCents,
+                  notes: agreementProposalForm.notes,
+                });
+                if (res.success) {
+                  setIsAgreementProposalOpen(false);
+                  setPortalActionSuccess(
+                    'Proposta de acordo parcelado enviada à Tesouraria para aprovação.'
+                  );
+                  setTimeout(() => setPortalActionSuccess(null), 5000);
+                } else {
+                  setAgreementProposalError(res.error || 'Erro ao submeter proposta.');
+                }
+              }}
+              className="space-y-4 text-xs"
+            >
+              {agreementProposalError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg font-medium">
+                  {agreementProposalError}
+                </div>
+              )}
+
+              <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between">
+                <span className="text-slate-600 font-semibold">Saldo em dívida a parcelar</span>
+                <span className="text-base font-bold text-slate-900 tabular-nums">
+                  {formatKz(myQuotaSummary.balanceDueInCents)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">N.º de Parcelas</label>
+                  <select
+                    value={agreementProposalForm.installmentsCount}
+                    onChange={(e) =>
+                      setAgreementProposalForm((prev) => ({
+                        ...prev,
+                        installmentsCount: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                  >
+                    {[2, 3, 4, 5, 6, 8, 10, 12].map((n) => (
+                      <option key={n} value={n}>
+                        {n} parcelas
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">Periodicidade</label>
+                  <select
+                    value={agreementProposalForm.frequency}
+                    onChange={(e) =>
+                      setAgreementProposalForm((prev) => ({
+                        ...prev,
+                        frequency: e.target.value as QuotaAgreementFrequency,
+                      }))
+                    }
+                    className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                  >
+                    <option value="semanal">Semanal</option>
+                    <option value="quinzenal">Quinzenal</option>
+                    <option value="mensal">Mensal</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">1.º Vencimento</label>
+                  <input
+                    type="date"
+                    min={todayISO}
+                    value={agreementProposalForm.firstDueDate}
+                    onChange={(e) =>
+                      setAgreementProposalForm((prev) => ({
+                        ...prev,
+                        firstDueDate: e.target.value,
+                      }))
+                    }
+                    className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Justificação / Nota para a Tesouraria (Opcional)
+                </label>
+                <input
+                  type="text"
+                  value={agreementProposalForm.notes}
+                  onChange={(e) =>
+                    setAgreementProposalForm((prev) => ({ ...prev, notes: e.target.value }))
+                  }
+                  placeholder="Ex: Compromisso de pagamento no dia 5 de cada mês..."
+                  className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                />
+              </div>
+
+              <div className="border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 font-semibold text-[11px] text-slate-600">
+                  Pré-visualização do Plano de Parcelas ({previewInstallments.length})
+                </div>
+                <div className="divide-y divide-slate-100 max-h-44 overflow-y-auto">
+                  {previewInstallments.map((inst) => (
+                    <div
+                      key={inst.id}
+                      className="px-3 py-2 flex items-center justify-between tabular-nums bg-white"
+                    >
+                      <span className="font-medium text-slate-700">
+                        Parcela {inst.installmentNumber} · Venc. {formatDateAO(inst.dueDate)}
+                      </span>
+                      <span className="font-bold text-slate-900">{formatKz(inst.amountInCents)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAgreementProposalOpen(false);
+                    setAgreementProposalError(null);
+                  }}
+                  className="px-3.5 py-2 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white font-bold rounded-lg shadow-xs cursor-pointer"
+                >
+                  Submeter Proposta de Acordo
+                </button>
+              </div>
+            </form>
           </Modal>
         );
       })()}

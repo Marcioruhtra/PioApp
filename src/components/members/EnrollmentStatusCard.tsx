@@ -1360,50 +1360,48 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
               ))}
             </div>
 
-            {matchingCertificates.length > 0 && (
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
-                <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-                  <FileCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>Comprovativo(s) Oficial(is) de Conclusão Bem-Sucedida Disponível(is):</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {matchingCertificates.map((cert) => (
-                    <React.Fragment key={cert.id}>
+            {matchingCertificates.length > 0 && (() => {
+              const hasValidReconf = matchingCertificates.some(
+                (c) => c && c.type === 'reconfirmacao'
+              );
+              const filteredCerts = matchingCertificates.filter((c) => {
+                if (!c) return false;
+                if (hasValidReconf) return c.type === 'reconfirmacao';
+                return c.type === 'inscricao';
+              });
+
+              if (filteredCerts.length === 0) return null;
+
+              return (
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                  <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                    <FileCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>
+                      {hasValidReconf
+                        ? 'Comprovativo Oficial de Reconfirmação Disponível:'
+                        : 'Comprovativo Oficial de Inscrição Disponível:'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {filteredCerts.map((cert) => (
                       <button
+                        key={cert.id}
                         type="button"
                         onClick={() => setPrintingCertificate(cert)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 font-bold text-[11px] transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 font-bold text-[11px] transition-colors cursor-pointer shadow-xs"
                       >
                         <Printer className="w-3.5 h-3.5" />
                         <span>
                           {cert.type === 'inscricao'
-                            ? `Ver / Imprimir Comprovativo (${cert.certificateNumber})`
-                            : `Ver / Imprimir Reconfirmação (${cert.certificateNumber})`}
+                            ? `Ver Comprovativo de Inscrição (${cert.certificateNumber})`
+                            : `Ver Comprovativo de Reconfirmação (${cert.certificateNumber})`}
                         </span>
                       </button>
-                      {cert.type !== 'inscricao' && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadEnrollmentCompletionCertificatePdf({
-                              certificate: cert,
-                              settings: state.settings,
-                              member: registeredMember,
-                            })
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>
-                            {`Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
-                          </span>
-                        </button>
-                      )}
-                    </React.Fragment>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
 
           {reconfirmationInfo?.isReconfirmationOpen &&
@@ -2088,7 +2086,7 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                               onChange={(e) => setDocExtraTitle(e.target.value)}
                               placeholder={
                                 request.documentRequestNote ||
-                                'Título do documento (ex: Autorização do Encarregado)'
+                                'Título do documento (ex: Comprovativo de Residência)'
                               }
                               className="w-full p-1.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded text-[11px]"
                             />

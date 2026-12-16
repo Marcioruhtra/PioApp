@@ -8,6 +8,7 @@ import {
   MemberEnrollmentRequest,
   PaymentProofReport,
   PaymentReceipt,
+  QuotaPaymentAgreement,
   RoleType,
   UserAccount,
 } from '../types';
@@ -18,7 +19,9 @@ import {
   resolveMemberCommitmentDetails,
   resolveMemberDocumentationStatus,
 } from '../services/enrollmentService';
+import { summarizeQuotaAgreement, QUOTA_AGREEMENT_FREQUENCY_LABELS } from '../services/quotaService';
 import { resolveReceiptOperatorSigner } from './documentSigner';
+import type { MemberDossierData } from './memberDossier';
 
 const CATEGORY_LABELS: Record<Member['category'], string> = {
   embaixador: 'Embaixador',
@@ -475,4 +478,529 @@ export function downloadEnrollmentCompletionCertificatePdf(params: {
   );
   doc.save(`${safePrefix}-${safeNum}.pdf`);
 }
+
+const TIMELINE_CATEGORY_LABELS: Record<string, string> = {
+  cadastro: 'Secretaria / Cadastro',
+  formacao: 'Formação',
+  equipa: 'Equipa',
+  tesouraria: 'Tesouraria / Quotas',
+  auditoria: 'Auditoria',
+  documento: 'Documentos',
+  atividade: 'Atividades',
+};
+
+const AGREEMENT_STATUS_PDF_LABELS: Record<QuotaPaymentAgreement['status'], string> = {
+  proposto: 'Proposto (Aguarda Tesouraria)',
+  ativo: 'Ativo / Em Curso',
+  concluido: 'Liquidado (100%)',
+  cancelado: 'Cancelado',
+  rejeitado: 'Rejeitado',
+};
+
+export function downloadMemberHistoricalPassportPdf(params: {
+  member: Member;
+  dossier: MemberDossierData;
+  settings: Partial<ClubSettings>;
+  users?: UserAccount[];
+  issuedByName?: string;
+  includeFinancial?: boolean;
+  includeTraining?: boolean;
+}): void {
+  const {
+    member,
+    dossier,
+    settings,
+    users = [],
+    issuedByName = 'Sistema Oficial',
+    includeFinancial = true,
+    includeTraining = true,
+  } = params;
+
+  const clubName = settings.clubName || "Clube de Embaixadores Pioneiros D'Alvorada";
+  const address = settings.address || 'Rua do Grupo Desportivo da Banca, Maianga, Luanda, Angola';
+  const phone = settings.phone || '931793101';
+  const email = settings.email || 'ebxpioneirosdalvorada2019@hotmail.com';
+  const year = settings.currentYear || getAngolaCurrentYear();
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+
+  // Cabeçalho institucional do Passaporte
+  doc.setFillColor(15, 23, 42);
+  doc.rect(0, 0, pageWidth, 30, 'F');
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12.5);
+  doc.text(toPdfText(clubName).toUpperCase(), 14, 10.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.text(toPdfText(`${address}  |  Tel: ${phone}  |  ${email}`), 14, 16.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(147, 197, 253);
+  doc.text('PASSAPORTE HISTORICO DO MEMBRO - DOSSIE COMPLETO', 14, 24);
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(9);
+  doc.text(toPdfText(`Matricula: ${member.manualNumber}`), pageWidth - 14, 11, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.text(toPdfText(`Emitido em: ${formatDateTimeAO(new Date().toISOString())}`), pageWidth - 14, 17, {
+    align: 'right',
+  });
+  doc.text(toPdfText(`Ano Social ${year}`), pageWidth - 14, 23, { align: 'right' });
+
+  // Bloco de Identificação + Foto (se disponível)
+  let currentY = 36;
+  const photoDataUrl =
+    (member.photoUrl && member.photoUrl.startsWith('data:image/') ? member.photoUrl : undefined) ||
+    (member.photoDocumentBase64 && member.photoDocumentBase64.startsWith('data:image/')
+      ? member.photoDocumentBase64
+      : undefined);
+
+  const hasPhoto = Boolean(photoDataUrl);
+  const cardWidth = pageWidth - 28;
+  const cardHeight = 42;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(14, currentY, cardWidth, cardHeight, 2, 2, 'FD');
+
+  let photoRendered = false;
+  if (hasPhoto && photoDataUrl) {
+    try {
+      const imgType = photoDataUrl.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(photoDataUrl, imgType, pageWidth - 46, currentY + 3, 28, 36);
+      photoRendered = true;
+    } catch {
+      photoRendered = false;
+    }
+  }
+
+  const textRightLimit = photoRendered ? pageWidth - 52 : pageWidth - 18;
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.text(toPdfText(member.fullName), 18, currentY + 7.5);
+
+  const statusLabel =
+    member.status === 'ativo'
+      ? 'Ativo'
+      : member.status === 'inativo'
+      ? 'Inativo'
+      : member.status === 'arquivado'
+      ? 'Arquivado'
+      : 'Transferido';
+  const docStatus = resolveMemberDocumentationStatus(member);
+  const linkedUserTeam =
+    users.find((u) => u.linkedMemberId === member.id)?.role &&
+    ['diretor', 'diretor_associado', 'secretario', 'tesoureiro'].includes(
+      users.find((u) => u.linkedMemberId === member.id)!.role
+    )
+      ? 'Direção'
+      : member.unitOrTeam || 'Sem Equipa';
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.4);
+  doc.setTextColor(51, 65, 85);
+
+  const col1X = 18;
+  const col2X = Math.min(104, textRightLimit - 45);
+  doc.text(
+    toPdfText(`Categoria: ${CATEGORY_LABELS[member.category] || member.category}  |  Estado: ${statusLabel}`),
+    col1X,
+    currentY + 13.5
+  );
+  doc.text(toPdfText(`Equipa / Unidade: ${linkedUserTeam}`), col1X, currentY + 18.5);
+  doc.text(
+    toPdfText(
+      `Nascimento: ${formatDateAO(member.birthDate)}${dossier.ageYears !== null ? ` (${dossier.ageYears} anos)` : ''}  |  Sexo: ${member.gender === 'F' ? 'Feminino' : 'Masculino'}`
+    ),
+    col1X,
+    currentY + 23.5
+  );
+  doc.text(
+    toPdfText(
+      `B.I.: ${member.identityCardNumber || 'N/D'}${member.identityCardExpiryDate ? ` (Val. ${formatDateAO(member.identityCardExpiryDate)})` : ''}`
+    ),
+    col1X,
+    currentY + 28.5
+  );
+  doc.text(
+    toPdfText(
+      `Telefone: ${member.phone || 'N/D'}  |  Email: ${member.email || 'N/D'}`
+    ),
+    col1X,
+    currentY + 33.5
+  );
+  doc.text(toPdfText(`Morada: ${member.address || 'N/D'}`), col1X, currentY + 38.5);
+
+  doc.text(
+    toPdfText(`Admissão: ${member.joinedDate ? formatDateAO(member.joinedDate) : 'N/D'}`),
+    col2X,
+    currentY + 18.5
+  );
+  doc.text(
+    toPdfText(`Investidura: ${member.investitureDate ? formatDateAO(member.investitureDate) : 'N/D'}`),
+    col2X,
+    currentY + 23.5
+  );
+  doc.text(
+    toPdfText(
+      `Documentação: ${docStatus === 'regularizado' ? 'Regularizada' : 'Em Falta'}`
+    ),
+    col2X,
+    currentY + 28.5
+  );
+  doc.text(
+    toPdfText(
+      `Emergência: ${member.emergencyContact?.name || 'N/D'} (${member.emergencyContact?.phone || 'N/D'})`
+    ),
+    col2X,
+    currentY + 33.5
+  );
+  doc.text(
+    toPdfText(`Tipo Sanguíneo: ${member.bloodType || 'N/D'}`),
+    col2X,
+    currentY + 38.5
+  );
+
+  currentY += cardHeight + 5;
+
+  // Cartões Resumo (KPIs)
+  const kpiWidth = (cardWidth - 9) / 4;
+  const kpis: { label: string; value: string; sub: string }[] = [
+    {
+      label: 'ASSIDUIDADE',
+      value: `${dossier.attendance.attendanceRatePercent}%`,
+      sub: `${dossier.attendance.presentCount} pres. / ${dossier.attendance.totalRecorded} atos`,
+    },
+    {
+      label: 'FORMACAO',
+      value: includeTraining ? `${dossier.training.averageProgressPercent}%` : 'Restrito',
+      sub: includeTraining
+        ? `${dossier.training.completedCount} concl. / ${dossier.training.items.length} mod.`
+        : 'Perfil sem acesso',
+    },
+    {
+      label: 'QUOTAS / SALDO',
+      value: includeFinancial
+        ? dossier.quotas.summary.balanceDueInCents > 0
+          ? formatKz(dossier.quotas.summary.balanceDueInCents)
+          : 'Regularizado'
+        : 'Restrito',
+      sub: includeFinancial
+        ? `Pago: ${formatKz(dossier.quotas.summary.totalPaidInCents)}`
+        : 'Perfil sem acesso',
+    },
+    {
+      label: 'HISTORICO TOTAL',
+      value: `${dossier.timeline.length} marcos`,
+      sub: `${dossier.quotas.documents.length + dossier.quotas.certificates.length} doc(s) emitido(s)`,
+    },
+  ];
+
+  kpis.forEach((kpi, idx) => {
+    const x = 14 + idx * (kpiWidth + 3);
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(x, currentY, kpiWidth, 16, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(toPdfText(kpi.label), x + 3, currentY + 4.5);
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(toPdfText(kpi.value), x + 3, currentY + 9.8);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text(toPdfText(kpi.sub), x + 3, currentY + 13.8);
+  });
+
+  currentY += 22;
+
+  const ensureSpace = (neededMm: number) => {
+    if (currentY + neededMm > pageHeight - 22) {
+      doc.addPage();
+      currentY = 16;
+    }
+  };
+
+  const drawSectionHeading = (title: string) => {
+    ensureSpace(16);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(30, 58, 138);
+    doc.text(toPdfText(title.toUpperCase()), 14, currentY);
+    doc.setDrawColor(203, 213, 225);
+    doc.line(14, currentY + 1.5, pageWidth - 14, currentY + 1.5);
+    currentY += 5;
+  };
+
+  // Secção 1: Percurso Formativo (Módulos & Medalhas)
+  if (includeTraining) {
+    drawSectionHeading(`1. Percurso Formativo e Especialidades (${dossier.training.items.length})`);
+    if (dossier.training.items.length === 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.2);
+      doc.setTextColor(100, 116, 139);
+      doc.text('Sem módulos curriculares ou especialidades registadas até ao momento.', 14, currentY + 2);
+      currentY += 8;
+    } else {
+      autoTable(doc, {
+        startY: currentY,
+        margin: { left: 14, right: 14 },
+        head: [['Tipo', 'Designação', 'Requisitos', 'Progresso', 'Instrutor', 'Estado']],
+        body: dossier.training.items.map((item) => [
+          item.type === 'classe' ? 'Módulo' : 'Medalha',
+          toPdfText(item.targetTitle),
+          `${item.completedRequirements.length}/${item.totalRequirements}`,
+          `${item.progressPercent}%`,
+          toPdfText(item.instructorName || '-'),
+          item.finalAuthorizedApproval
+            ? 'Homologado'
+            : item.instructorValidated
+            ? 'Validado Instrutor'
+            : 'Em Curso',
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontSize: 7.8 },
+        styles: { font: 'helvetica', fontSize: 7.8, cellPadding: 2, textColor: [15, 23, 42] },
+      });
+      currentY = ((doc as any).lastAutoTable?.finalY || currentY + 12) + 7;
+    }
+  }
+
+  // Secção 2: Presenças & Participação em Atividades
+  drawSectionHeading(
+    `2. Presenças e Participação em Atividades (${dossier.attendance.totalRecorded})`
+  );
+  if (dossier.attendance.entries.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Sem registos de chamada em atividades ou reuniões até ao momento.', 14, currentY + 2);
+    currentY += 8;
+  } else {
+    autoTable(doc, {
+      startY: currentY,
+      margin: { left: 14, right: 14 },
+      head: [['Data', 'Atividade / Reunião', 'Local', 'Situação', 'Observações']],
+      body: dossier.attendance.entries.slice(0, 60).map((att) => [
+        toPdfText(formatDateAO(att.date)),
+        toPdfText(att.title),
+        toPdfText(att.location || '-'),
+        att.status === 'presente'
+          ? 'Presente'
+          : att.status === 'justificado'
+          ? 'Justificada'
+          : 'Falta',
+        toPdfText(att.notes || '-'),
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontSize: 7.8 },
+      styles: { font: 'helvetica', fontSize: 7.6, cellPadding: 1.9, textColor: [15, 23, 42] },
+    });
+    currentY = ((doc as any).lastAutoTable?.finalY || currentY + 12) + 7;
+  }
+
+  // Secção 3: Situação Financeira, Acordos Parcelados & Recibos
+  if (includeFinancial) {
+    drawSectionHeading('3. Situação Financeira, Acordos Parcelados e Recibos');
+
+    autoTable(doc, {
+      startY: currentY,
+      margin: { left: 14, right: 14 },
+      head: [['Indicador de Quotas', 'Valor / Detalhe']],
+      body: [
+        [
+          'Regime e Valor Unitário',
+          toPdfText(
+            `${formatKz(dossier.quotas.summary.unitQuotaInCents)} / ${
+              dossier.quotas.summary.frequency === 'domingo' ? 'Domingo' : 'Mês'
+            } (${dossier.quotas.summary.periodsCharged} períodos)`
+          ),
+        ],
+        ['Total Bruto do Ciclo', toPdfText(formatKz(dossier.quotas.summary.grossDueInCents))],
+        ...(dossier.quotas.summary.totalExemptionDiscountInCents > 0
+          ? [
+              [
+                'Descontos / Bolsas / Isenções',
+                toPdfText(
+                  `-${formatKz(dossier.quotas.summary.totalExemptionDiscountInCents)}${
+                    dossier.quotas.summary.activeExemption
+                      ? ` (Ativa: ${dossier.quotas.summary.activeExemption.startDate} a ${dossier.quotas.summary.activeExemption.endDate})`
+                      : ''
+                  }`
+                ),
+              ],
+            ]
+          : []),
+        ['Total Devido Líquido no Ciclo', toPdfText(formatKz(dossier.quotas.summary.totalDueInCents))],
+        ['Total Já Liquidado (Confirmado)', toPdfText(formatKz(dossier.quotas.summary.totalPaidInCents))],
+        [
+          dossier.quotas.summary.creditInCents > 0 ? 'Crédito Antecipado' : 'Saldo em Dívida Atual',
+          toPdfText(
+            dossier.quotas.summary.creditInCents > 0
+              ? `+${formatKz(dossier.quotas.summary.creditInCents)}`
+              : formatKz(dossier.quotas.summary.balanceDueInCents)
+          ),
+        ],
+      ],
+      theme: 'grid',
+      headStyles: { fillColor: [30, 58, 138], textColor: [255, 255, 255], fontSize: 7.8 },
+      columnStyles: { 0: { cellWidth: 68, fontStyle: 'bold', fillColor: [248, 250, 252] } },
+      styles: { font: 'helvetica', fontSize: 7.8, cellPadding: 2, textColor: [15, 23, 42] },
+    });
+    currentY = ((doc as any).lastAutoTable?.finalY || currentY + 12) + 5;
+
+    if (dossier.quotas.agreements.length > 0) {
+      ensureSpace(16);
+      autoTable(doc, {
+        startY: currentY,
+        margin: { left: 14, right: 14 },
+        head: [['Acordo', 'Periodicidade', 'Total Acordado', 'Parcelas Pagas', 'Próx. Vencimento', 'Estado']],
+        body: dossier.quotas.agreements.map((ag) => {
+          const agSum = summarizeQuotaAgreement(ag);
+          return [
+            toPdfText(ag.id),
+            toPdfText(`${ag.installmentsCount}x (${QUOTA_AGREEMENT_FREQUENCY_LABELS[ag.frequency]})`),
+            toPdfText(formatKz(ag.agreedTotalInCents)),
+            `${agSum.paidCount}/${agSum.totalCount} (${agSum.progressPercent}%)`,
+            agSum.nextPendingInstallment ? toPdfText(formatDateAO(agSum.nextPendingInstallment.dueDate)) : '-',
+            toPdfText(AGREEMENT_STATUS_PDF_LABELS[ag.status] || ag.status),
+          ];
+        }),
+        theme: 'grid',
+        headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontSize: 7.6 },
+        styles: { font: 'helvetica', fontSize: 7.6, cellPadding: 1.9, textColor: [15, 23, 42] },
+      });
+      currentY = ((doc as any).lastAutoTable?.finalY || currentY + 10) + 5;
+    }
+
+    if (dossier.quotas.receipts.length > 0) {
+      ensureSpace(16);
+      autoTable(doc, {
+        startY: currentY,
+        margin: { left: 14, right: 14 },
+        head: [['Recibo', 'Data', 'Rubrica / Descrição', 'Método', 'Valor', 'Estado']],
+        body: dossier.quotas.receipts.slice(0, 50).map((r) => [
+          toPdfText(r.receiptNumber),
+          toPdfText(formatDateAO(r.paidAt)),
+          toPdfText(`${r.feeTitle} (${r.periodLabel})`),
+          toPdfText(String(r.paymentMethod || '').replace(/_/g, ' ')),
+          toPdfText(formatKz(r.amountPaidInCents)),
+          r.isCancelled ? 'Anulado' : 'Confirmado',
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontSize: 7.6 },
+        styles: { font: 'helvetica', fontSize: 7.6, cellPadding: 1.9, textColor: [15, 23, 42] },
+      });
+      currentY = ((doc as any).lastAutoTable?.finalY || currentY + 10) + 7;
+    } else {
+      currentY += 3;
+    }
+  }
+
+  // Secção 4: Certificados e Documentos Oficiais Emitidos
+  const totalDocsAndCerts = dossier.quotas.certificates.length + dossier.quotas.documents.length;
+  drawSectionHeading(`4. Certificados e Documentos Oficiais Emitidos (${totalDocsAndCerts})`);
+  if (totalDocsAndCerts === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Nenhum certificado ou documento oficial emitido individualmente até ao momento.', 14, currentY + 2);
+    currentY += 8;
+  } else {
+    const docRows: string[][] = [
+      ...dossier.quotas.certificates.map((c) => [
+        toPdfText(c.certificateNumber),
+        toPdfText(formatDateAO(c.issuedAt)),
+        c.type === 'inscricao' ? 'Certificado de Inscrição' : 'Comprovativo de Reconfirmação',
+        toPdfText(c.reconfirmationPeriodLabel || `Ano ${String(c.issuedAt || '').slice(0, 4)}`),
+        toPdfText(c.validatedByName || '-'),
+      ]),
+      ...dossier.quotas.documents.map((d) => [
+        toPdfText(d.documentNumber),
+        toPdfText(formatDateAO(d.issuedAt)),
+        toPdfText(d.title),
+        toPdfText(d.documentType),
+        toPdfText(d.issuedByName || '-'),
+      ]),
+    ];
+    autoTable(doc, {
+      startY: currentY,
+      margin: { left: 14, right: 14 },
+      head: [['Código / N.º', 'Data', 'Documento / Certificado', 'Tipo', 'Emitido / Validado por']],
+      body: docRows,
+      theme: 'grid',
+      headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontSize: 7.6 },
+      styles: { font: 'helvetica', fontSize: 7.6, cellPadding: 1.9, textColor: [15, 23, 42] },
+    });
+    currentY = ((doc as any).lastAutoTable?.finalY || currentY + 12) + 7;
+  }
+
+  // Secção 5: Linha do Tempo Cronológica Completa (ordem cronológica ascendente como Passaporte)
+  const chronologicalTimeline = [...dossier.timeline].sort((a, b) => a.date.localeCompare(b.date));
+  drawSectionHeading(`5. Linha do Tempo Cronológica do Membro (${chronologicalTimeline.length} registos)`);
+  if (chronologicalTimeline.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Sem eventos históricos registados.', 14, currentY + 2);
+  } else {
+    autoTable(doc, {
+      startY: currentY,
+      margin: { left: 14, right: 14 },
+      head: [['Data', 'Área', 'Evento / Marco', 'Detalhes e Responsável']],
+      body: chronologicalTimeline.map((ev) => [
+        toPdfText(formatDateAO(ev.date)),
+        toPdfText(TIMELINE_CATEGORY_LABELS[ev.category] || ev.category),
+        toPdfText(ev.title),
+        toPdfText(`${ev.description}${ev.actorName ? ` (Resp.: ${ev.actorName})` : ''}`),
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontSize: 7.6 },
+      columnStyles: {
+        0: { cellWidth: 22 },
+        1: { cellWidth: 28 },
+        2: { cellWidth: 46, fontStyle: 'bold' },
+      },
+      styles: { font: 'helvetica', fontSize: 7.4, cellPadding: 1.8, textColor: [15, 23, 42] },
+    });
+  }
+
+  // Rodapé institucional paginado em todas as páginas
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.4);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      toPdfText(`Passaporte Histórico · ${member.fullName} (${member.manualNumber}) · Emitido por ${issuedByName}`),
+      14,
+      pageHeight - 8
+    );
+    doc.text(
+      `Página ${i} de ${pageCount}`,
+      pageWidth - 14,
+      pageHeight - 8,
+      { align: 'right' }
+    );
+  }
+
+  const safeMemberNum = String(member.manualNumber || member.id).replace(/[^A-Za-z0-9_-]/g, '_');
+  doc.save(`Passaporte-Historico-${safeMemberNum}.pdf`);
+}
+
 

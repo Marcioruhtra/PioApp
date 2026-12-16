@@ -43,6 +43,8 @@ import {
   ViceSecretaryAuthorizationRequest,
   TreasuryAccountTransfer,
   EnrollmentCompletionCertificate,
+  QuotaPaymentAgreement,
+  MemberQuotaExemption,
 } from '../types';
 import {
   INITIAL_ACCOUNTS,
@@ -103,6 +105,8 @@ export interface ClubDatabaseState {
   associateDirectives?: AssociateDirective[];
   teamEvaluations?: TeamEvaluation[];
   quotaWaivers?: QuotaDebtWaiver[];
+  quotaExemptions?: MemberQuotaExemption[];
+  quotaAgreements?: QuotaPaymentAgreement[];
   musicItems?: MusicItem[];
   enrollmentRequests?: MemberEnrollmentRequest[];
   reconfirmationRequests?: MemberReconfirmationReviewRequest[];
@@ -162,6 +166,8 @@ export function createCleanCloudShellState(): ClubDatabaseState {
     associateDirectives: [],
     teamEvaluations: [],
     quotaWaivers: [],
+    quotaExemptions: [],
+    quotaAgreements: [],
     musicItems: [],
     enrollmentRequests: [],
     reconfirmationRequests: [],
@@ -229,6 +235,8 @@ export function loadInitialState(): ClubDatabaseState {
     associateDirectives: [],
     teamEvaluations: [],
     quotaWaivers: [],
+    quotaExemptions: [],
+    quotaAgreements: [],
     musicItems: INITIAL_MUSIC_ITEMS,
     enrollmentRequests: [],
     reconfirmationRequests: [],
@@ -276,6 +284,8 @@ export function resetToDemoData(): ClubDatabaseState {
     associateDirectives: [],
     teamEvaluations: [],
     quotaWaivers: [],
+    quotaExemptions: [],
+    quotaAgreements: [],
     musicItems: INITIAL_MUSIC_ITEMS,
     enrollmentRequests: [],
     reconfirmationRequests: [],
@@ -372,6 +382,8 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
     associateDirectives: [],
     teamEvaluations: [],
     quotaWaivers: [],
+    quotaExemptions: [],
+    quotaAgreements: [],
     musicItems: [],
     enrollmentRequests: [],
     reconfirmationRequests: [],
@@ -445,7 +457,8 @@ export function cleanSystemStorageSpace(
       currentState.fees || [],
       currentState.receipts || [],
       cleanupDateStr,
-      currentState.quotaWaivers || []
+      currentState.quotaWaivers || [],
+      currentState.quotaExemptions || []
     );
     return {
       ...m,
@@ -507,6 +520,12 @@ export function cleanSystemStorageSpace(
     associateDirectives: [],
     teamEvaluations: [],
     quotaWaivers: [],
+    quotaExemptions: (currentState.quotaExemptions || []).filter(
+      (ex) => ex && ex.status === 'ativa' && (ex.endDate || '').slice(0, 10) >= cleanupDateStr
+    ),
+    quotaAgreements: (currentState.quotaAgreements || []).filter(
+      (ag) => ag && (ag.status === 'ativo' || ag.status === 'proposto')
+    ),
     musicItems: [],
     teamChatMessages: [],
     teamTasks: [],

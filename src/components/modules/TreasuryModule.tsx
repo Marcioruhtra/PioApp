@@ -49,21 +49,29 @@ import {
   QuotaBillingFrequency,
   MemberCategory,
   EnrollmentCompletionCertificate,
+  QuotaAgreementFrequency,
+  QuotaPaymentAgreement,
+  QuotaExemptionKind,
 } from '../../types';
 import { formatKz, parseKzToCents } from '../../utils/currency';
 import { formatDateAO, formatDateTimeAO, getAngolaCurrentMonth, getAngolaCurrentYear, getMonthNamePT } from '../../utils/date';
 import { getMemberTeamLabel, isDirectionMember } from '../../services/accountSyncService';
 import {
   DEFAULT_QUOTA_FEE_ID,
+  QUOTA_AGREEMENT_FREQUENCY_LABELS,
+  QUOTA_EXEMPTION_KIND_LABELS,
   buildAccountLedger,
   calculateClubQuotaTotals,
   calculateMemberQuotaSummary,
   calculateMonthlyReconciliationPreview,
   findMatchingReceiptForProof,
   findMatchingReceiptsForProof,
+  generateQuotaInstallmentSchedule,
+  getActiveOrProposedAgreementForMember,
   getRubricsCatalogFees,
   getSelectableInstitutionalFees,
   getTodayISODate,
+  hasManageQuotaExemptionsPermission,
   isFixedQuotaRubric,
   isFiscalPeriodLocked,
   MemberQuotaSummary,
@@ -72,6 +80,7 @@ import {
   resolveFeeTargetAccountDetail,
   resolveGeneralAccountId,
   resolveQuotaConfig,
+  summarizeQuotaAgreement,
 } from '../../services/quotaService';
 import { MonthlyClosing } from '../../types';
 import {
@@ -125,6 +134,13 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     waiveMemberQuotaDebt,
     waiveAllPendingQuotaDebts,
     reverseQuotaDebtWaiver,
+    createQuotaAgreement,
+    approveQuotaAgreementProposal,
+    rejectQuotaAgreementProposal,
+    payQuotaAgreementInstallment,
+    cancelQuotaAgreement,
+    createQuotaExemption,
+    revokeQuotaExemption,
     updateViceTreasurerPermissions,
   } = useClub();
 
@@ -132,6 +148,10 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
   const isViceTreasurer = currentUser.role === 'vice_tesoureiro';
   const isTreasurer = currentUser.role === 'tesoureiro';
   const viceTreasuryConfig = state.settings.viceTreasurerConfig;
+  const canManageExemptions = hasManageQuotaExemptionsPermission(
+    currentUser.role,
+    state.settings.permissionsMatrix
+  );
   const canAnalyzeProofs = canAnalyzeReportedReceipts(
     currentUser.role,
     viceTreasuryConfig,
@@ -364,9 +384,36 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
 
   // Estados da Regularização e Configuração de Quotas
   const [quotaSearch, setQuotaSearch] = useState('');
-  const [quotaStatusFilter, setQuotaStatusFilter] = useState<'all' | 'in_debt' | 'em_atraso' | 'parcial' | 'regularizado'>('all');
+  const [quotaStatusFilter, setQuotaStatusFilter] = useState<
+    'all' | 'in_debt' | 'em_atraso' | 'parcial' | 'regularizado' | 'aguardando_reconf'
+  >('all');
   const [quotaUnitFilter, setQuotaUnitFilter] = useState<string>('all');
   const [includeInactiveMembersInQuotas, setIncludeInactiveMembersInQuotas] = useState(false);
+
+  // Bolsas, Isenções e Descontos Temporários
+  const [isExemptionModalOpen, setIsExemptionModalOpen] = useState(false);
+  const [exemptionForm, setExemptionForm] = useState<{
+    memberId: string;
+    kind: QuotaExemptionKind;
+    discountPercentStr: string;
+    customUnitAmountStr: string;
+    startDate: string;
+    endDate: string;
+    reason: string;
+    sponsorName: string;
+  }>({
+    memberId: '',
+    kind: 'bolsa',
+    discountPercentStr: '50',
+    customUnitAmountStr: '',
+    startDate: getTodayISODate(),
+    endDate: `${state.settings.currentYear}-12-31`,
+    reason: '',
+    sponsorName: '',
+  });
+  const [exemptionFormError, setExemptionFormError] = useState<string | null>(null);
+  const [revokingExemptionId, setRevokingExemptionId] = useState<string | null>(null);
+  const [revokeExemptionReason, setRevokeExemptionReason] = useState('');
 
   const [isQuotaConfigModalOpen, setIsQuotaConfigModalOpen] = useState(false);
   const [quotaConfigError, setQuotaConfigError] = useState<string | null>(null);
@@ -410,6 +457,52 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
   });
   const [regularizeError, setRegularizeError] = useState<string | null>(null);
   const [statementTarget, setStatementTarget] = useState<MemberQuotaSummary | null>(null);
+
+  // Acordos de Pagamento Parcelado
+  const [agreementFilter, setAgreementFilter] = useState<
+    'all' | 'proposto' | 'ativo' | 'concluido' | 'cancelado_rejeitado'
+  >('all');
+  const [agreementTargetMember, setAgreementTargetMember] = useState<MemberQuotaSummary | null>(null);
+  const [agreementForm, setAgreementForm] = useState<{
+    installmentsCount: number;
+    frequency: QuotaAgreementFrequency;
+    firstDueDate: string;
+    agreedTotalStr: string;
+    notes: string;
+  }>({
+    installmentsCount: 3,
+    frequency: 'mensal',
+    firstDueDate: '',
+    agreedTotalStr: '',
+    notes: '',
+  });
+  const [agreementFormError, setAgreementFormError] = useState<string | null>(null);
+  const [installmentPayTarget, setInstallmentPayTarget] = useState<{
+    agreement: QuotaPaymentAgreement;
+    installmentId: string;
+    installmentNumber: number;
+    amountInCents: number;
+  } | null>(null);
+  const [installmentPayForm, setInstallmentPayForm] = useState<{
+    amountStr: string;
+    paymentMethod: PaymentMethod;
+    accountId: string;
+    referenceOrProof: string;
+    notes: string;
+  }>({
+    amountStr: '',
+    paymentMethod: 'numerario',
+    accountId: '',
+    referenceOrProof: '',
+    notes: '',
+  });
+  const [installmentPayError, setInstallmentPayError] = useState<string | null>(null);
+  const [agreementDecisionTarget, setAgreementDecisionTarget] = useState<{
+    agreement: QuotaPaymentAgreement;
+    action: 'reject' | 'cancel';
+  } | null>(null);
+  const [agreementDecisionReason, setAgreementDecisionReason] = useState('');
+  const [agreementDecisionError, setAgreementDecisionError] = useState<string | null>(null);
 
   // Estados para Zerar Dívida de Quotas
   const [waiveTarget, setWaiveTarget] = useState<MemberQuotaSummary | null>(null);
@@ -650,10 +743,19 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
           state.fees,
           state.receipts,
           todayISO,
-          state.quotaWaivers || []
+          state.quotaWaivers || [],
+          state.quotaExemptions || []
         )
       ),
-    [quotaEligibleMembers, activeQuotaConfig, state.fees, state.receipts, todayISO, state.quotaWaivers]
+    [
+      quotaEligibleMembers,
+      activeQuotaConfig,
+      state.fees,
+      state.receipts,
+      todayISO,
+      state.quotaWaivers,
+      state.quotaExemptions,
+    ]
   );
 
   const clubQuotaTotals = useMemo(
@@ -684,6 +786,12 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
           quotaStatusFilter === 'regularizado' &&
           s.status !== 'regularizado' &&
           s.status !== 'antecipado'
+        ) {
+          return false;
+        }
+        if (
+          quotaStatusFilter === 'aguardando_reconf' &&
+          s.member.reconfirmationTreasuryConditionStatus !== 'aguardando_tesouraria'
         ) {
           return false;
         }
@@ -788,6 +896,73 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
     setWaiveCustomAmountStr(String(Math.round(summary.balanceDueInCents / 100)));
     setWaiveReason('Isenção autorizada pela Direção');
     setWaiveError(null);
+  };
+
+  const allQuotaAgreements = state.quotaAgreements || [];
+  const proposedAgreementsCount = useMemo(
+    () => allQuotaAgreements.filter((ag) => ag.status === 'proposto').length,
+    [allQuotaAgreements]
+  );
+  const overdueAgreementsCount = useMemo(
+    () =>
+      allQuotaAgreements.filter(
+        (ag) => ag.status === 'ativo' && summarizeQuotaAgreement(ag, todayISO).isOverdue
+      ).length,
+    [allQuotaAgreements, todayISO]
+  );
+  const filteredQuotaAgreements = useMemo(() => {
+    const sorted = allQuotaAgreements
+      .slice()
+      .sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
+    return sorted.filter((ag) => {
+      if (agreementFilter === 'all') return true;
+      if (agreementFilter === 'cancelado_rejeitado') {
+        return ag.status === 'cancelado' || ag.status === 'rejeitado';
+      }
+      return ag.status === agreementFilter;
+    });
+  }, [allQuotaAgreements, agreementFilter]);
+
+  const openCreateAgreementModal = (summary: MemberQuotaSummary) => {
+    setAgreementTargetMember(summary);
+    setAgreementForm({
+      installmentsCount: 3,
+      frequency: 'mensal',
+      firstDueDate: todayISO,
+      agreedTotalStr: String(Math.max(1, Math.round(summary.balanceDueInCents / 100))),
+      notes: '',
+    });
+    setAgreementFormError(null);
+  };
+
+  const openPayInstallmentModal = (
+    agreement: QuotaPaymentAgreement,
+    inst: QuotaPaymentAgreement['installments'][number]
+  ) => {
+    const defaultQuotaAcc =
+      (activeQuotaConfig.defaultAccountId &&
+        state.accounts.some((a) => a.id === activeQuotaConfig.defaultAccountId && a.active)
+        ? activeQuotaConfig.defaultAccountId
+        : undefined) ||
+      resolvedDefaultInflowAccount?.id ||
+      state.accounts.find((a) => a.type === 'caixa' && a.active)?.id ||
+      state.accounts.find((a) => a.active)?.id ||
+      state.accounts[0]?.id ||
+      '';
+    setInstallmentPayTarget({
+      agreement,
+      installmentId: inst.id,
+      installmentNumber: inst.installmentNumber,
+      amountInCents: inst.amountInCents,
+    });
+    setInstallmentPayForm({
+      amountStr: String(Math.max(1, Math.round(inst.amountInCents / 100))),
+      paymentMethod: 'numerario',
+      accountId: defaultQuotaAcc,
+      referenceOrProof: '',
+      notes: '',
+    });
+    setInstallmentPayError(null);
   };
 
   const filteredInDebtSummaries = useMemo(
@@ -1812,10 +1987,34 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                     setBulkWaiveError(null);
                     setIsBulkWaiveModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg shadow-2xs transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg shadow-2xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Eraser className="w-3.5 h-3.5" />
                   <span>Zerar Dívidas ({filteredInDebtSummaries.length})</span>
+                </button>
+              )}
+
+              {canManageExemptions && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExemptionForm({
+                      memberId: quotaEligibleMembers[0]?.id || '',
+                      kind: 'bolsa',
+                      discountPercentStr: '50',
+                      customUnitAmountStr: '',
+                      startDate: todayISO,
+                      endDate: `${state.settings.currentYear}-12-31`,
+                      reason: '',
+                      sponsorName: '',
+                    });
+                    setExemptionFormError(null);
+                    setIsExemptionModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Bolsas & Isenções ({(state.quotaExemptions || []).filter((e) => e.status === 'ativa').length})</span>
                 </button>
               )}
 
@@ -1946,6 +2145,197 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
             </div>
           </div>
 
+          {/* Acordos de Pagamento Parcelado */}
+          {(allQuotaAgreements.length > 0 || proposedAgreementsCount > 0) && (
+            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                    Acordos de Pagamento Parcelado ({allQuotaAgreements.length})
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                    {proposedAgreementsCount > 0
+                      ? `${proposedAgreementsCount} proposta(s) aguardando aprovação`
+                      : 'Sem propostas pendentes'}
+                    {overdueAgreementsCount > 0 && ` · ${overdueAgreementsCount} acordo(s) com parcela em atraso`}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg text-[11px]">
+                  {[
+                    { id: 'all', label: `Todos (${allQuotaAgreements.length})` },
+                    { id: 'proposto', label: `Propostas (${proposedAgreementsCount})` },
+                    {
+                      id: 'ativo',
+                      label: `Ativos (${allQuotaAgreements.filter((a) => a.status === 'ativo').length})`,
+                    },
+                    {
+                      id: 'concluido',
+                      label: `Concluídos (${allQuotaAgreements.filter((a) => a.status === 'concluido').length})`,
+                    },
+                    { id: 'cancelado_rejeitado', label: 'Recusados / Cancelados' },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setAgreementFilter(tab.id as any)}
+                      className={`px-2.5 py-1 rounded-md font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        agreementFilter === tab.id
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredQuotaAgreements.length === 0 ? (
+                <p className="text-xs text-slate-500 py-2">
+                  Nenhum acordo de parcelamento nesta categoria.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                  {filteredQuotaAgreements.map((ag) => {
+                    const agSum = summarizeQuotaAgreement(ag, todayISO);
+                    const nextInst = agSum.nextPendingInstallment;
+                    return (
+                      <div
+                        key={ag.id}
+                        className="p-3.5 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="font-bold text-slate-900">{ag.memberName}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-slate-600">{ag.id}</span>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={`font-semibold ${
+                                ag.status === 'proposto'
+                                  ? 'text-amber-800'
+                                  : ag.status === 'concluido'
+                                  ? 'text-emerald-700'
+                                  : agSum.isOverdue
+                                  ? 'text-rose-700'
+                                  : ag.status === 'ativo'
+                                  ? 'text-blue-900'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {ag.status === 'proposto'
+                                ? 'Proposta Pendente'
+                                : ag.status === 'concluido'
+                                ? 'Concluído'
+                                : ag.status === 'ativo'
+                                ? agSum.isOverdue
+                                  ? `Ativo · ${agSum.overdueCount} em atraso`
+                                  : 'Ativo'
+                                : ag.status === 'rejeitado'
+                                ? 'Recusado'
+                                : 'Cancelado'}
+                            </span>
+                          </div>
+
+                          <div className="text-[11px] text-slate-600 tabular-nums flex flex-wrap items-center gap-x-2">
+                            <span>
+                              Plano: <strong>{ag.installmentsCount}x</strong> ({QUOTA_AGREEMENT_FREQUENCY_LABELS[ag.frequency]})
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              Total Acordado: <strong>{formatKz(ag.agreedTotalInCents)}</strong>
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              Pagas: <strong>{agSum.paidCount}/{agSum.totalCount}</strong> ({agSum.progressPercent}%)
+                            </span>
+                            {nextInst && ag.status === 'ativo' && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  Próx.: Parcela #{nextInst.installmentNumber} ({formatKz(nextInst.amountInCents)} · venc. {formatDateAO(nextInst.dueDate)})
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          {ag.notes && (
+                            <p className="text-[11px] text-slate-500">Nota: {ag.notes}</p>
+                          )}
+                          {(ag.rejectionReason || ag.cancellationReason) && (
+                            <p className="text-[11px] text-rose-700">
+                              Motivo: {ag.rejectionReason || ag.cancellationReason}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {ag.status === 'proposto' && canRegularize && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const res = approveQuotaAgreementProposal(ag.id);
+                                  if (res.success) {
+                                    showFeedback(
+                                      'success',
+                                      `Acordo ${ag.id} de ${ag.memberName} aprovado e ativado.`
+                                    );
+                                  } else {
+                                    showFeedback('error', res.error || 'Erro ao aprovar acordo.');
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-md whitespace-nowrap cursor-pointer"
+                              >
+                                Aprovar Proposta
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAgreementDecisionTarget({ agreement: ag, action: 'reject' });
+                                  setAgreementDecisionReason('');
+                                  setAgreementDecisionError(null);
+                                }}
+                                className="px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-md whitespace-nowrap cursor-pointer"
+                              >
+                                Recusar
+                              </button>
+                            </>
+                          )}
+
+                          {ag.status === 'ativo' && nextInst && canRegularize && (
+                            <button
+                              type="button"
+                              onClick={() => openPayInstallmentModal(ag, nextInst)}
+                              className="px-2.5 py-1.5 text-[11px] font-bold bg-blue-900 hover:bg-blue-800 text-white rounded-md whitespace-nowrap cursor-pointer"
+                            >
+                              Receber Parcela #{nextInst.installmentNumber}
+                            </button>
+                          )}
+
+                          {(ag.status === 'proposto' || ag.status === 'ativo') && canRegularize && ag.status !== 'proposto' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAgreementDecisionTarget({ agreement: ag, action: 'cancel' });
+                                setAgreementDecisionReason('');
+                                setAgreementDecisionError(null);
+                              }}
+                              className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md whitespace-nowrap cursor-pointer"
+                            >
+                              Cancelar Acordo
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Filtros e Pesquisa */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
@@ -1970,6 +2360,9 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 <option value="em_atraso">Em Atraso - Sem Pagamentos ({clubQuotaTotals.overdueCount})</option>
                 <option value="parcial">Pagamento Parcial ({clubQuotaTotals.partialCount})</option>
                 <option value="regularizado">Regularizados / Antecipados ({clubQuotaTotals.regularizedCount})</option>
+                <option value="aguardando_reconf">
+                  Reconfirmação Condicionada ({memberQuotaSummaries.filter((s) => s.member.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria').length})
+                </option>
               </select>
 
               <select
@@ -2061,6 +2454,11 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                             {s.totalWaivedInCents > 0 && (
                               <div className="text-[10px] text-amber-800 mt-0.5 tabular-nums">
                                 Bruto {formatKz(s.grossDueInCents)} · Zerado -{formatKz(s.totalWaivedInCents)}
+                              </div>
+                            )}
+                            {s.totalExemptionDiscountInCents > 0 && s.activeExemption && (
+                              <div className="text-[10px] text-blue-800 mt-0.5 tabular-nums">
+                                {QUOTA_EXEMPTION_KIND_LABELS[s.activeExemption.kind]} -{formatKz(s.totalExemptionDiscountInCents)}
                               </div>
                             )}
                           </td>
@@ -2160,7 +2558,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                 <button
                                   type="button"
                                   onClick={() => openRegularizeModal(s)}
-                                  className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md shadow-2xs transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                                  className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md shadow-2xs transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
                                     s.balanceDueInCents > 0
                                       ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
                                       : 'bg-slate-800 hover:bg-slate-700 text-white'
@@ -2170,11 +2568,24 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                   <span>{s.balanceDueInCents > 0 ? 'Regularizar' : 'Adiantar'}</span>
                                 </button>
                               )}
+                              {canRegularize &&
+                                s.balanceDueInCents > 0 &&
+                                !getActiveOrProposedAgreementForMember(allQuotaAgreements, s.member.id) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openCreateAgreementModal(s)}
+                                    className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                                    title="Criar acordo de pagamento parcelado para esta dívida"
+                                  >
+                                    <Calendar className="w-3.5 h-3.5" />
+                                    <span>Parcelar</span>
+                                  </button>
+                                )}
                               {can('treasury', 'WAIVE_QUOTA_DEBT') && s.balanceDueInCents > 0 && (
                                 <button
                                   type="button"
                                   onClick={() => openWaiveModal(s)}
-                                  className="px-2.5 py-1.5 text-[11px] font-bold rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                  className="px-2.5 py-1.5 text-[11px] font-bold rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                                   title="Zerar dívida de quotas deste membro"
                                 >
                                   <Eraser className="w-3.5 h-3.5" />
@@ -2514,6 +2925,11 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                                 {p.isReconfirmationFee && (
                                   <span className="text-[10px] px-2 py-0.5 rounded font-semibold bg-indigo-50 text-indigo-900 border border-indigo-200">
                                     Taxa de Reconfirmação
+                                  </span>
+                                )}
+                                {p.quotaAgreementId && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded font-semibold bg-blue-50 text-blue-900 border border-blue-200">
+                                    Acordo {p.quotaAgreementId} · Parcela #{p.quotaInstallmentNumber || '?'}
                                   </span>
                                 )}
                                 {p.combinedQuotaSettlement?.includeOverdueQuotas && (
@@ -5432,6 +5848,14 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 <span className="text-slate-600">Total Bruto Calculado:</span>
                 <strong className="text-slate-900 tabular-nums">{formatKz(liveStatementTarget.grossDueInCents)}</strong>
               </div>
+              {liveStatementTarget.totalExemptionDiscountInCents > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-blue-800">Desconto Bolsa / Isenção:</span>
+                  <strong className="text-blue-800 tabular-nums">
+                    -{formatKz(liveStatementTarget.totalExemptionDiscountInCents)}
+                  </strong>
+                </div>
+              )}
               {liveStatementTarget.totalWaivedInCents > 0 && (
                 <div className="flex justify-between">
                   <span className="text-amber-800">Dívidas Zeradas / Isenções:</span>
@@ -5620,6 +6044,22 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                   <span>Zerar Dívida</span>
                 </button>
               )}
+              {canRegularize &&
+                liveStatementTarget.balanceDueInCents > 0 &&
+                !getActiveOrProposedAgreementForMember(allQuotaAgreements, liveStatementTarget.member.id) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = liveStatementTarget;
+                      setStatementTarget(null);
+                      openCreateAgreementModal(target);
+                    }}
+                    className="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Parcelar Dívida</span>
+                  </button>
+                )}
               {can('treasury', 'CREATE') && (
                 <button
                   type="button"
@@ -6713,6 +7153,675 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
           </Modal>
         );
       })()}
+
+      {/* MODAL: Criar Acordo de Pagamento Parcelado */}
+      {agreementTargetMember && (() => {
+        const agreedCents = parseKzToCents(agreementForm.agreedTotalStr);
+        const schedulePreview =
+          agreedCents > 0
+            ? generateQuotaInstallmentSchedule({
+                agreementId: 'PREV',
+                totalAmountInCents: agreedCents,
+                installmentsCount: agreementForm.installmentsCount,
+                frequency: agreementForm.frequency,
+                firstDueDate: agreementForm.firstDueDate || todayISO,
+              })
+            : [];
+
+        return (
+          <Modal
+            isOpen={Boolean(agreementTargetMember)}
+            onClose={() => {
+              setAgreementTargetMember(null);
+              setAgreementFormError(null);
+            }}
+            title={`Criar Acordo Parcelado · ${agreementTargetMember.member.fullName}`}
+            description={`Matrícula ${agreementTargetMember.member.manualNumber} · Dívida atual: ${formatKz(agreementTargetMember.balanceDueInCents)}`}
+            maxWidth="lg"
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setAgreementFormError(null);
+                const res = createQuotaAgreement({
+                  memberId: agreementTargetMember.member.id,
+                  installmentsCount: agreementForm.installmentsCount,
+                  frequency: agreementForm.frequency,
+                  firstDueDate: agreementForm.firstDueDate,
+                  agreedTotalInCents: agreedCents,
+                  notes: agreementForm.notes,
+                });
+                if (res.success) {
+                  const mName = agreementTargetMember.member.fullName;
+                  setAgreementTargetMember(null);
+                  showFeedback('success', `Acordo parcelado ativado para ${mName} (${res.agreement?.id}).`);
+                } else {
+                  setAgreementFormError(res.error || 'Erro ao criar acordo parcelado.');
+                }
+              }}
+              className="space-y-4 text-xs"
+            >
+              {agreementFormError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg font-medium">
+                  {agreementFormError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">
+                    Valor Total do Acordo (Kz)
+                  </label>
+                  <input
+                    type="text"
+                    value={agreementForm.agreedTotalStr}
+                    onChange={(e) =>
+                      setAgreementForm((prev) => ({ ...prev, agreedTotalStr: e.target.value }))
+                    }
+                    className="w-full p-2 border border-slate-200 rounded-lg font-bold tabular-nums"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">N.º de Parcelas</label>
+                  <select
+                    value={agreementForm.installmentsCount}
+                    onChange={(e) =>
+                      setAgreementForm((prev) => ({
+                        ...prev,
+                        installmentsCount: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                  >
+                    {[2, 3, 4, 5, 6, 8, 10, 12, 18, 24].map((n) => (
+                      <option key={n} value={n}>
+                        {n} parcelas
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">Periodicidade</label>
+                  <select
+                    value={agreementForm.frequency}
+                    onChange={(e) =>
+                      setAgreementForm((prev) => ({
+                        ...prev,
+                        frequency: e.target.value as QuotaAgreementFrequency,
+                      }))
+                    }
+                    className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                  >
+                    <option value="semanal">Semanal</option>
+                    <option value="quinzenal">Quinzenal</option>
+                    <option value="mensal">Mensal</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">1.º Vencimento</label>
+                  <input
+                    type="date"
+                    value={agreementForm.firstDueDate}
+                    onChange={(e) =>
+                      setAgreementForm((prev) => ({ ...prev, firstDueDate: e.target.value }))
+                    }
+                    className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Observações / Condições (Opcional)
+                </label>
+                <input
+                  type="text"
+                  value={agreementForm.notes}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, notes: e.target.value }))}
+                  placeholder="Ex: Acordo presencial com Tesouraria..."
+                  className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                />
+              </div>
+
+              {schedulePreview.length > 0 && (
+                <div className="border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 font-semibold text-[11px] text-slate-600">
+                    Cronograma Previsto ({schedulePreview.length} parcelas)
+                  </div>
+                  <div className="divide-y divide-slate-100 max-h-40 overflow-y-auto">
+                    {schedulePreview.map((inst) => (
+                      <div
+                        key={inst.id}
+                        className="px-3 py-1.5 flex items-center justify-between tabular-nums"
+                      >
+                        <span>
+                          Parcela {inst.installmentNumber} · {formatDateAO(inst.dueDate)}
+                        </span>
+                        <strong className="text-slate-900">{formatKz(inst.amountInCents)}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgreementTargetMember(null);
+                    setAgreementFormError(null);
+                  }}
+                  className="px-3.5 py-2 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white font-bold rounded-lg shadow-xs cursor-pointer"
+                >
+                  Ativar Acordo Parcelado
+                </button>
+              </div>
+            </form>
+          </Modal>
+        );
+      })()}
+
+      {/* MODAL: Receber Parcela do Acordo */}
+      {installmentPayTarget && (
+        <Modal
+          isOpen={Boolean(installmentPayTarget)}
+          onClose={() => {
+            setInstallmentPayTarget(null);
+            setInstallmentPayError(null);
+          }}
+          title={`Receber Parcela #${installmentPayTarget.installmentNumber} · ${installmentPayTarget.agreement.memberName}`}
+          description={`Acordo ${installmentPayTarget.agreement.id} · Emissão automática de recibo e atualização do saldo de quotas.`}
+          maxWidth="md"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setInstallmentPayError(null);
+              const amountCents = parseKzToCents(installmentPayForm.amountStr);
+              const res = payQuotaAgreementInstallment({
+                agreementId: installmentPayTarget.agreement.id,
+                installmentId: installmentPayTarget.installmentId,
+                installmentNumber: installmentPayTarget.installmentNumber,
+                amountPaidInCents: amountCents,
+                paymentMethod: installmentPayForm.paymentMethod,
+                accountId: installmentPayForm.accountId,
+                referenceOrProof: installmentPayForm.referenceOrProof.trim() || undefined,
+                notes: installmentPayForm.notes.trim() || undefined,
+              });
+              if (res.success) {
+                const instNum = installmentPayTarget.installmentNumber;
+                const mName = installmentPayTarget.agreement.memberName;
+                setInstallmentPayTarget(null);
+                showFeedback(
+                  'success',
+                  `Parcela #${instNum} de ${mName} liquidada (Recibo ${res.receipt?.receiptNumber}).`
+                );
+              } else {
+                setInstallmentPayError(res.error || 'Erro ao receber parcela.');
+              }
+            }}
+            className="space-y-4 text-xs"
+          >
+            {installmentPayError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg font-medium">
+                {installmentPayError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">Valor Recebido (Kz)</label>
+                <input
+                  type="text"
+                  value={installmentPayForm.amountStr}
+                  onChange={(e) =>
+                    setInstallmentPayForm((prev) => ({ ...prev, amountStr: e.target.value }))
+                  }
+                  className="w-full p-2 border border-slate-200 rounded-lg font-bold tabular-nums"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">Método</label>
+                <select
+                  value={installmentPayForm.paymentMethod}
+                  onChange={(e) =>
+                    setInstallmentPayForm((prev) => ({
+                      ...prev,
+                      paymentMethod: e.target.value as PaymentMethod,
+                    }))
+                  }
+                  className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="numerario">Numerário</option>
+                  <option value="multicaixa_express">Multicaixa Express</option>
+                  <option value="transferencia_bancaria">Transferência Bancária</option>
+                  <option value="deposito_bancario">Depósito Bancário</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-slate-700 font-semibold mb-1">Conta de Destino</label>
+              <select
+                value={installmentPayForm.accountId}
+                onChange={(e) =>
+                  setInstallmentPayForm((prev) => ({ ...prev, accountId: e.target.value }))
+                }
+                className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                required
+              >
+                {activeTreasuryAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({formatKz(acc.currentBalanceInCents)})
+                  </option>
+                ))}
+              </select>
+              {renderSplitNoticeForAccount(installmentPayForm.accountId)}
+            </div>
+
+            <div>
+              <label className="block text-slate-700 font-semibold mb-1">
+                Referência / Comprovativo (Opcional)
+              </label>
+              <input
+                type="text"
+                value={installmentPayForm.referenceOrProof}
+                onChange={(e) =>
+                  setInstallmentPayForm((prev) => ({ ...prev, referenceOrProof: e.target.value }))
+                }
+                placeholder="Ex: Numerário / MCX-1234"
+                className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setInstallmentPayTarget(null);
+                  setInstallmentPayError(null);
+                }}
+                className="px-3.5 py-2 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg shadow-xs cursor-pointer"
+              >
+                Confirmar Recebimento e Emitir Recibo
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* MODAL: Recusar Proposta ou Cancelar Acordo Parcelado */}
+      {agreementDecisionTarget && (
+        <Modal
+          isOpen={Boolean(agreementDecisionTarget)}
+          onClose={() => {
+            setAgreementDecisionTarget(null);
+            setAgreementDecisionError(null);
+          }}
+          title={
+            agreementDecisionTarget.action === 'reject'
+              ? `Recusar Proposta de Acordo · ${agreementDecisionTarget.agreement.memberName}`
+              : `Cancelar Acordo Parcelado · ${agreementDecisionTarget.agreement.memberName}`
+          }
+          description={`Acordo ${agreementDecisionTarget.agreement.id} · Registo auditado pela Tesouraria.`}
+          maxWidth="md"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setAgreementDecisionError(null);
+              const res =
+                agreementDecisionTarget.action === 'reject'
+                  ? rejectQuotaAgreementProposal(
+                      agreementDecisionTarget.agreement.id,
+                      agreementDecisionReason
+                    )
+                  : cancelQuotaAgreement(
+                      agreementDecisionTarget.agreement.id,
+                      agreementDecisionReason
+                    );
+              if (res.success) {
+                const label =
+                  agreementDecisionTarget.action === 'reject'
+                    ? `Proposta ${agreementDecisionTarget.agreement.id} recusada.`
+                    : `Acordo ${agreementDecisionTarget.agreement.id} cancelado.`;
+                setAgreementDecisionTarget(null);
+                showFeedback('success', label);
+              } else {
+                setAgreementDecisionError(res.error || 'Erro ao atualizar acordo.');
+              }
+            }}
+            className="space-y-4 text-xs"
+          >
+            {agreementDecisionError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg font-medium">
+                {agreementDecisionError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-slate-700 font-semibold mb-1">
+                Motivo Obrigatório <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                value={agreementDecisionReason}
+                onChange={(e) => setAgreementDecisionReason(e.target.value)}
+                placeholder="Descreva o motivo da recusa ou cancelamento..."
+                className="w-full p-2.5 border border-slate-200 rounded-lg"
+                required
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setAgreementDecisionTarget(null);
+                  setAgreementDecisionError(null);
+                }}
+                className="px-3.5 py-2 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+              >
+                Voltar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-rose-700 hover:bg-rose-800 text-white font-bold rounded-lg shadow-xs cursor-pointer"
+              >
+                {agreementDecisionTarget.action === 'reject'
+                  ? 'Confirmar Recusa'
+                  : 'Confirmar Cancelamento'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* MODAL: Bolsas, Isenções e Descontos Temporários */}
+      {isExemptionModalOpen && (
+        <Modal
+          isOpen={isExemptionModalOpen}
+          onClose={() => {
+            setIsExemptionModalOpen(false);
+            setExemptionFormError(null);
+            setRevokingExemptionId(null);
+          }}
+          title="Bolsas, Isenções e Descontos Temporários"
+          description="Atribua benefícios temporários ou bolsas sobre quotas de membros com vigência definida e recálculo imediato."
+          maxWidth="2xl"
+        >
+          <div className="space-y-4 text-xs">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setExemptionFormError(null);
+                const res = createQuotaExemption({
+                  memberId: exemptionForm.memberId,
+                  kind: exemptionForm.kind,
+                  discountPercent:
+                    exemptionForm.kind === 'desconto_percentual'
+                      ? Number(exemptionForm.discountPercentStr)
+                      : undefined,
+                  customUnitAmountInCents:
+                    exemptionForm.kind === 'valor_fixo'
+                      ? parseKzToCents(exemptionForm.customUnitAmountStr)
+                      : undefined,
+                  startDate: exemptionForm.startDate,
+                  endDate: exemptionForm.endDate,
+                  reason: exemptionForm.reason,
+                  sponsorName: exemptionForm.sponsorName.trim() || undefined,
+                });
+                if (res.success) {
+                  setExemptionForm((prev) => ({ ...prev, reason: '', sponsorName: '' }));
+                  showFeedback('success', `Benefício ${res.exemption?.id || ''} registado com sucesso.`);
+                } else {
+                  setExemptionFormError(res.error || 'Erro ao atribuir benefício.');
+                }
+              }}
+              className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3"
+            >
+              {exemptionFormError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg font-medium">
+                  {exemptionFormError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Membro Beneficiário *</span>
+                  <select
+                    value={exemptionForm.memberId}
+                    onChange={(e) => setExemptionForm({ ...exemptionForm, memberId: e.target.value })}
+                    className="w-full mt-1 p-2 border border-slate-200 rounded-lg bg-white"
+                    required
+                  >
+                    <option value="">Selecionar membro...</option>
+                    {quotaEligibleMembers.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.fullName} ({m.manualNumber})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Modalidade *</span>
+                  <select
+                    value={exemptionForm.kind}
+                    onChange={(e) => setExemptionForm({ ...exemptionForm, kind: e.target.value as QuotaExemptionKind })}
+                    className="w-full mt-1 p-2 border border-slate-200 rounded-lg bg-white"
+                  >
+                    {(['bolsa', 'isencao_total', 'desconto_percentual', 'valor_fixo'] as QuotaExemptionKind[]).map((k) => (
+                      <option key={k} value={k}>
+                        {QUOTA_EXEMPTION_KIND_LABELS[k]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Data de Início *</span>
+                  <input
+                    type="date"
+                    value={exemptionForm.startDate}
+                    onChange={(e) => setExemptionForm({ ...exemptionForm, startDate: e.target.value })}
+                    className="w-full mt-1 p-2 border border-slate-200 rounded-lg bg-white"
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Data de Término *</span>
+                  <input
+                    type="date"
+                    value={exemptionForm.endDate}
+                    onChange={(e) => setExemptionForm({ ...exemptionForm, endDate: e.target.value })}
+                    className="w-full mt-1 p-2 border border-slate-200 rounded-lg bg-white"
+                    required
+                  />
+                </label>
+                {exemptionForm.kind === 'desconto_percentual' ? (
+                  <label className="block">
+                    <span className="font-semibold text-slate-700">Desconto (%) *</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={exemptionForm.discountPercentStr}
+                      onChange={(e) => setExemptionForm({ ...exemptionForm, discountPercentStr: e.target.value })}
+                      className="w-full mt-1 p-2 border border-slate-200 rounded-lg bg-white tabular-nums"
+                      required
+                    />
+                  </label>
+                ) : exemptionForm.kind === 'valor_fixo' ? (
+                  <label className="block">
+                    <span className="font-semibold text-slate-700">Valor Unitário Fixo (Kz) *</span>
+                    <input
+                      type="text"
+                      value={exemptionForm.customUnitAmountStr}
+                      onChange={(e) => setExemptionForm({ ...exemptionForm, customUnitAmountStr: e.target.value })}
+                      placeholder="Ex: 500"
+                      className="w-full mt-1 p-2 border border-slate-200 rounded-lg bg-white tabular-nums"
+                      required
+                    />
+                  </label>
+                ) : (
+                  <label className="block">
+                    <span className="font-semibold text-slate-700">Origem / Patrocinador</span>
+                    <input
+                      type="text"
+                      value={exemptionForm.sponsorName}
+                      onChange={(e) => setExemptionForm({ ...exemptionForm, sponsorName: e.target.value })}
+                      placeholder="Ex: Fundo Social"
+                      className="w-full mt-1 p-2 border border-slate-200 rounded-lg bg-white"
+                    />
+                  </label>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Motivo / Fundamentação Oficial *
+                </label>
+                <input
+                  type="text"
+                  value={exemptionForm.reason}
+                  onChange={(e) => setExemptionForm({ ...exemptionForm, reason: e.target.value })}
+                  placeholder="Ex: Bolsa parcial aprovada para o semestre"
+                  className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                  required
+                />
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg whitespace-nowrap cursor-pointer"
+                >
+                  Atribuir Bolsa / Isenção
+                </button>
+              </div>
+            </form>
+
+            <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 font-semibold text-[11px] text-slate-700">
+                Benefícios Registados ({(state.quotaExemptions || []).length})
+              </div>
+              {(state.quotaExemptions || []).length === 0 ? (
+                <div className="p-4 text-center text-slate-500">
+                  Nenhuma bolsa ou isenção temporária registada até ao momento.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                  {(state.quotaExemptions || []).map((ex) => (
+                    <div key={ex.id} className="p-3 bg-white space-y-1.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900">
+                            {ex.memberName}{' '}
+                            <span className="font-mono text-[11px] text-slate-500">
+                              ({ex.memberManualNumber} · {ex.id})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-600 tabular-nums">
+                            {QUOTA_EXEMPTION_KIND_LABELS[ex.kind]}
+                            {ex.kind === 'desconto_percentual' && ex.discountPercent !== undefined
+                              ? ` (-${ex.discountPercent}%)`
+                              : ex.kind === 'valor_fixo' && ex.customUnitAmountInCents !== undefined
+                              ? ` (${formatKz(ex.customUnitAmountInCents)})`
+                              : ''}
+                            <span aria-hidden="true"> · </span>
+                            {formatDateAO(ex.startDate)} até {formatDateAO(ex.endDate)}
+                            <span aria-hidden="true"> · </span>
+                            {ex.reason}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              ex.status === 'ativa' ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {ex.status === 'ativa' ? 'Ativa' : 'Revogada'}
+                          </span>
+                          {ex.status === 'ativa' && revokingExemptionId !== ex.id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRevokingExemptionId(ex.id);
+                                setRevokeExemptionReason('');
+                              }}
+                              className="text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+                            >
+                              Revogar
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {revokingExemptionId === ex.id && (
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={revokeExemptionReason}
+                            onChange={(e) => setRevokeExemptionReason(e.target.value)}
+                            placeholder="Motivo da revogação..."
+                            className="flex-1 p-1.5 border border-slate-200 rounded text-[11px]"
+                          />
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setRevokingExemptionId(null)}
+                              className="px-2 py-1 text-[11px] text-slate-600 cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = revokeQuotaExemption(ex.id, revokeExemptionReason);
+                                if (res.success) {
+                                  setRevokingExemptionId(null);
+                                  setRevokeExemptionReason('');
+                                  showFeedback('success', `Benefício ${ex.id} revogado.`);
+                                } else {
+                                  showFeedback('error', res.error || 'Erro ao revogar.');
+                                }
+                              }}
+                              className="px-2.5 py-1 text-[11px] font-bold bg-rose-700 text-white rounded cursor-pointer"
+                            >
+                              Confirmar Revogação
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 };

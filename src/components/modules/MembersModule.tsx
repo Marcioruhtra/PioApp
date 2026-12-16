@@ -63,6 +63,8 @@ import {
   ViceSecretaryAuthorizationRequest,
   PaymentProofReport,
   EnrollmentCompletionCertificate,
+  QuotaAgreementFrequency,
+  ReentryFinancialMode,
 } from '../../types';
 import {
   evaluateIdentityCardValidity,
@@ -115,9 +117,12 @@ import {
   formatRequestedDocumentsSummary,
   detectEnrollmentDuplicatesAndReentry,
   EnrollmentDuplicateInspectionResult,
+  evaluateMemberTripartiteSemaphore,
   resolveMemberCommitmentType,
 } from '../../services/enrollmentService';
 import {
+  QUOTA_AGREEMENT_FREQUENCY_LABELS,
+  hasWaiveQuotaDebtPermission,
   resolveDefaultInflowAccount,
   resolveFeeTargetAccountDetail,
 } from '../../services/quotaService';
@@ -193,6 +198,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     reactivateMemberFromEnrollment,
     directorDecideEnrollmentWithRejectedFee,
     directorDecideReconfirmationRejectedFee,
+    dispenseReconfirmationTreasuryCondition,
     batchMarkEnrollmentsUnderReview,
     batchApproveEnrollments,
     batchRequestEnrollmentDocuments,
@@ -402,6 +408,12 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     decision: 'solicitar_reenvio' | 'atenuar_isento';
   } | null>(null);
   const [reconfFeeDecisionNote, setReconfFeeDecisionNote] = useState('');
+  const [dispenseTreasuryCondMember, setDispenseTreasuryCondMember] = useState<Member | null>(null);
+  const [dispenseTreasuryCondNote, setDispenseTreasuryCondNote] = useState('');
+  const [reentryApproveMode, setReentryApproveMode] = useState<ReentryFinancialMode>('preservar_saldo');
+  const [reentryApproveInstallments, setReentryApproveInstallments] = useState<number>(3);
+  const [reentryApproveFrequency, setReentryApproveFrequency] = useState<QuotaAgreementFrequency>('mensal');
+  const [reentryApproveReason, setReentryApproveReason] = useState('');
   const [selectedEnrollmentIds, setSelectedEnrollmentIds] = useState<string[]>([]);
   const [batchApproveModalOpen, setBatchApproveModalOpen] = useState(false);
   const [batchApproveUnit, setBatchApproveUnit] = useState<string>('');
@@ -432,6 +444,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     enrollmentFeeAccountNumber: '',
     enrollmentFeeInstructions: '',
     allowRejectedResubmissionAfterClose: true,
+    requireQuotaRegularizationOnReconfirmation: false,
   });
   const [enrollmentScheduleError, setEnrollmentScheduleError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
@@ -579,6 +592,9 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       enrollmentFeeAccountNumber: existing?.enrollmentFeeAccountNumber || resolvedInitialAccount?.accountNumber || '',
       enrollmentFeeInstructions: existing?.enrollmentFeeInstructions || '',
       allowRejectedResubmissionAfterClose: existing?.allowRejectedResubmissionAfterClose !== false,
+      requireQuotaRegularizationOnReconfirmation: Boolean(
+        existing?.requireQuotaRegularizationOnReconfirmation
+      ),
     });
     setEnrollmentScheduleError(null);
     setIsEnrollmentScheduleModalOpen(true);
@@ -607,6 +623,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       enrollmentFeeAccountNumber: enrollmentScheduleForm.enrollmentFeeAccountNumber.trim() || undefined,
       enrollmentFeeInstructions: enrollmentScheduleForm.enrollmentFeeInstructions.trim() || undefined,
       allowRejectedResubmissionAfterClose: enrollmentScheduleForm.allowRejectedResubmissionAfterClose,
+      requireQuotaRegularizationOnReconfirmation:
+        enrollmentScheduleForm.requireQuotaRegularizationOnReconfirmation,
     });
     if (!res.success) {
       setEnrollmentScheduleError(res.error || 'Não foi possível abrir o período selecionado.');
@@ -795,8 +813,6 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       address: editFormData.address.trim(),
       category: editFormData.category,
       unitOrTeam: editFormData.unitOrTeam.trim() || undefined,
-      guardianName: editFormData.guardianName.trim() || undefined,
-      guardianPhone: editFormData.guardianPhone.trim() || undefined,
       bloodType: editFormData.bloodType || undefined,
       allergiesOrMedicalNotes: editFormData.allergiesOrMedicalNotes.trim() || undefined,
       professionalCourse: editFormData.professionalCourse.trim() || undefined,
@@ -811,8 +827,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
         ? { photoUrl: editFormData.photoDocumentBase64 }
         : {}),
       emergencyContact: {
-        name: editFormData.emergencyName.trim() || editingMember.emergencyContact?.name || 'Não especificado',
-        relationship: editFormData.emergencyRelationship.trim() || editingMember.emergencyContact?.relationship || 'Familiar',
+        name: editFormData.emergencyName.trim() || editingMember.emergencyContact?.name || editFormData.fullName.trim(),
+        relationship: editFormData.emergencyRelationship.trim() || editingMember.emergencyContact?.relationship || 'Contacto Próprio',
         phone: editFormData.emergencyPhone.trim() || editingMember.emergencyContact?.phone || editFormData.phone.trim(),
       },
     };
@@ -1007,11 +1023,32 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
   const enrollmentDuplicateMap = useMemo(() => {
     const map = new Map<string, EnrollmentDuplicateInspectionResult>();
     const allReqs = state.enrollmentRequests || [];
+    const financialContext = {
+      settings: state.settings,
+      fees: state.fees || [],
+      receipts: state.receipts || [],
+      quotaWaivers: state.quotaWaivers || [],
+      quotaExemptions: state.quotaExemptions || [],
+      quotaAgreements: state.quotaAgreements || [],
+    };
     activeEnrollmentQueue.forEach((req) => {
-      map.set(req.id, detectEnrollmentDuplicatesAndReentry(req, state.members, allReqs));
+      map.set(
+        req.id,
+        detectEnrollmentDuplicatesAndReentry(req, state.members, allReqs, financialContext)
+      );
     });
     return map;
-  }, [activeEnrollmentQueue, state.members, state.enrollmentRequests]);
+  }, [
+    activeEnrollmentQueue,
+    state.members,
+    state.enrollmentRequests,
+    state.settings,
+    state.fees,
+    state.receipts,
+    state.quotaWaivers,
+    state.quotaExemptions,
+    state.quotaAgreements,
+  ]);
 
   const validSelectedEnrollmentIds = useMemo(() => {
     const existingIds = new Set(activeEnrollmentQueue.map((r) => r.id));
@@ -1112,13 +1149,10 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       address: formData.address.trim(),
       category: formData.category,
       unitOrTeam: formData.unitOrTeam.trim(),
-      guardianName: formData.guardianName.trim(),
-      guardianPhone: formData.guardianPhone.trim(),
-      guardianValidated: Boolean(formData.guardianName.trim()),
       emergencyContact: {
-        name: formData.emergencyName?.trim() || formData.guardianName.trim() || formData.fullName.trim(),
-        relationship: formData.emergencyRelationship?.trim() || (formData.guardianName.trim() ? 'Encarregado de Educação' : 'Familiar'),
-        phone: formData.emergencyPhone?.trim() || formData.guardianPhone.trim() || formData.phone.trim(),
+        name: formData.emergencyName?.trim() || formData.fullName.trim(),
+        relationship: formData.emergencyRelationship?.trim() || 'Contacto Próprio',
+        phone: formData.emergencyPhone?.trim() || formData.phone.trim(),
         phoneVerified: false,
       },
       bloodType: formData.bloodType.trim() || undefined,
@@ -3392,6 +3426,70 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
             );
           })()}
 
+          {/* Reconfirmações Condicionadas à Tesouraria (Semáforo Tripartido) */}
+          {(() => {
+            const conditionedMembers = state.members.filter(
+              (m) => m.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria'
+            );
+            if (conditionedMembers.length === 0) return null;
+
+            return (
+              <div className="bg-white rounded-xl border border-amber-200 shadow-xs overflow-hidden w-full max-w-full min-w-0">
+                <div className="p-4 border-b border-amber-100 bg-amber-50/70 flex flex-col md:flex-row md:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-amber-950 flex items-center gap-2">
+                      <Banknote className="w-4 h-4 text-amber-800 shrink-0" />
+                      <span>Reconfirmações Condicionadas à Tesouraria ({conditionedMembers.length})</span>
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Membros que submeteram reconfirmação dentro do prazo, mas aguardam regularização/aprovação financeira na Tesouraria para ativação definitiva.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-slate-100">
+                  {conditionedMembers.map((m) => (
+                    <div
+                      key={m.id}
+                      className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors text-xs"
+                    >
+                      <div className="space-y-1 flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-slate-900">{m.fullName}</span>
+                          <span className="font-mono text-[11px] text-slate-500">{m.manualNumber}</span>
+                          <span className="text-[11px] font-semibold text-amber-800">
+                            Aguardando Tesouraria
+                          </span>
+                        </div>
+                        {m.reconfirmationTreasuryConditionReason && (
+                          <div className="text-[11px] text-slate-600">
+                            {m.reconfirmationTreasuryConditionReason}
+                          </div>
+                        )}
+                      </div>
+
+                      {(isDirector || isAdmin) && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDispenseTreasuryCondMember(m);
+                              setDispenseTreasuryCondNote('');
+                            }}
+                            className="px-3 py-1.5 text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>Dispensar Condicionante</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Reconfirmações com Alteração de Dados (Análise da Secretaria) */}
           {sortedReconfReviewRequests.length > 0 && (
             <div className="bg-white rounded-xl border border-indigo-200 shadow-xs overflow-hidden w-full max-w-full min-w-0">
@@ -3841,8 +3939,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
           email: 'Email',
           identityCardNumber: 'Nº do B.I.',
           identityCardExpiryDate: 'Validade do B.I.',
-          guardianName: 'Encarregado',
-          guardianPhone: 'Tel. Encarregado',
+          guardianName: 'Contacto Adicional (Legado)',
+          guardianPhone: 'Tel. Adicional (Legado)',
           emergencyContactName: 'Contacto Emergência',
           emergencyContactPhone: 'Tel. Emergência',
         };
@@ -4826,66 +4924,201 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                             : 'Atenção: Possível duplicado detetado no cadastro'}
                         </span>
                       </div>
-                      {dupInfo.memberMatches.map((match) => (
-                        <div
-                          key={match.member.id}
-                          className="p-2 bg-white/90 rounded border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                        >
-                          <div className="text-[11px]">
-                            <strong>{match.member.fullName}</strong> ({match.member.manualNumber} · {match.member.status}) —{' '}
-                            {match.matchReasons.join(', ')}
+                      {dupInfo.memberMatches.map((match) => {
+                        const mem = match.financialMemory;
+                        const canGrantAmnesty = hasWaiveQuotaDebtPermission(
+                          currentUser.role,
+                          state.settings.permissionsMatrix
+                        );
+                        return (
+                          <div
+                            key={match.member.id}
+                            className="p-2.5 bg-white/95 rounded border border-slate-200 space-y-2"
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div className="text-[11px]">
+                                <strong>{match.member.fullName}</strong> ({match.member.manualNumber} · {match.member.status}) —{' '}
+                                {match.matchReasons.join(', ')}
+                              </div>
+                              {match.isReentryCandidate && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const res = reactivateMemberFromEnrollment(
+                                      approvingEnrollment.id,
+                                      match.member.id,
+                                      {
+                                        category: approveEnrollmentForm.category,
+                                        unitOrTeam: approveEnrollmentForm.unitOrTeam,
+                                        documentationStatus: approveEnrollmentForm.documentationStatus,
+                                        missingDocumentsNote: approveEnrollmentForm.missingDocumentsNote,
+                                        reason:
+                                          approveEnrollmentForm.reason ||
+                                          `Reingresso concluído na ficha existente ${match.member.manualNumber}`,
+                                        financialResolution:
+                                          mem && mem.balanceDueInCents > 0
+                                            ? {
+                                                mode: reentryApproveMode,
+                                                installmentsCount:
+                                                  reentryApproveMode === 'criar_acordo'
+                                                    ? reentryApproveInstallments
+                                                    : undefined,
+                                                frequency:
+                                                  reentryApproveMode === 'criar_acordo'
+                                                    ? reentryApproveFrequency
+                                                    : undefined,
+                                                reason: reentryApproveReason.trim() || undefined,
+                                              }
+                                            : undefined,
+                                      }
+                                    );
+                                    if (res.success && res.pendingTreasury) {
+                                      setApprovingEnrollment(null);
+                                      setViewingEnrollment(null);
+                                      showFeedback(
+                                        'success',
+                                        `Reingresso aprovado pela Secretaria! Aguarda agora a validação do comprovativo da taxa pela Tesouraria.`
+                                      );
+                                    } else if (res.success && res.pendingDirector) {
+                                      setApprovingEnrollment(null);
+                                      setViewingEnrollment(null);
+                                      showFeedback(
+                                        'success',
+                                        `Reingresso aprovado pela Secretaria, mas com comprovativo recusado pela Tesouraria. Encaminhado para decisão definitiva do Diretor.`
+                                      );
+                                    } else if (res.success && res.member) {
+                                      setApprovingEnrollment(null);
+                                      setViewingEnrollment(null);
+                                      showFeedback(
+                                        'success',
+                                        `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada.`,
+                                        res.certificate
+                                      );
+                                    } else {
+                                      showFeedback('error', res.error || 'Erro ao concluir reingresso.');
+                                    }
+                                  }}
+                                  className="px-2.5 py-1 text-[10px] font-bold bg-indigo-800 hover:bg-indigo-900 text-white rounded inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Concluir como Reingresso</span>
+                                </button>
+                              )}
+                            </div>
+
+                            {mem && (
+                              <div className="pt-2 border-t border-slate-100 space-y-2 text-[11px]">
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700 tabular-nums">
+                                  <span>
+                                    Saldo anterior:{' '}
+                                    <strong className={mem.balanceDueInCents > 0 ? 'text-rose-700' : 'text-emerald-700'}>
+                                      {formatKz(mem.balanceDueInCents)}
+                                    </strong>
+                                  </span>
+                                  {mem.creditInCents > 0 && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>
+                                        Crédito anterior: <strong className="text-blue-800">+{formatKz(mem.creditInCents)}</strong>
+                                      </span>
+                                    </>
+                                  )}
+                                  <span aria-hidden="true">·</span>
+                                  <span>Pago no histórico: <strong>{formatKz(mem.totalPaidHistoricalInCents)}</strong></span>
+                                </div>
+
+                                {match.isReentryCandidate && mem.balanceDueInCents > 0 && (
+                                  <div className="p-2 rounded bg-slate-50 border border-slate-200 space-y-2">
+                                    <div className="font-semibold text-slate-800">
+                                      Resolução Financeira do Reingresso:
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setReentryApproveMode('preservar_saldo')}
+                                        className={`p-1.5 rounded border text-left cursor-pointer ${
+                                          reentryApproveMode === 'preservar_saldo'
+                                            ? 'bg-blue-900 text-white border-blue-900 font-semibold'
+                                            : 'bg-white text-slate-700 border-slate-200'
+                                        }`}
+                                      >
+                                        Preservar Saldo
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setReentryApproveMode('criar_acordo')}
+                                        className={`p-1.5 rounded border text-left cursor-pointer ${
+                                          reentryApproveMode === 'criar_acordo'
+                                            ? 'bg-blue-900 text-white border-blue-900 font-semibold'
+                                            : 'bg-white text-slate-700 border-slate-200'
+                                        }`}
+                                      >
+                                        Acordo Parcelado
+                                      </button>
+                                      {canGrantAmnesty && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setReentryApproveMode('anistia_perdao')}
+                                          className={`p-1.5 rounded border text-left cursor-pointer ${
+                                            reentryApproveMode === 'anistia_perdao'
+                                              ? 'bg-amber-800 text-white border-amber-800 font-semibold'
+                                              : 'bg-white text-slate-700 border-slate-200'
+                                          }`}
+                                        >
+                                          Anistia / Perdoar Dívida
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {reentryApproveMode === 'criar_acordo' && (
+                                      <div className="grid grid-cols-2 gap-2">
+                                        <label className="block">
+                                          <span className="text-[10px] text-slate-500">Parcelas</span>
+                                          <select
+                                            value={reentryApproveInstallments}
+                                            onChange={(e) => setReentryApproveInstallments(Number(e.target.value))}
+                                            className="w-full mt-0.5 p-1 border border-slate-200 rounded bg-white text-[11px]"
+                                          >
+                                            {[2, 3, 4, 6, 8, 12].map((n) => (
+                                              <option key={n} value={n}>
+                                                {n}x ({formatKz(Math.ceil(mem.balanceDueInCents / n))})
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </label>
+                                        <label className="block">
+                                          <span className="text-[10px] text-slate-500">Frequência</span>
+                                          <select
+                                            value={reentryApproveFrequency}
+                                            onChange={(e) => setReentryApproveFrequency(e.target.value as QuotaAgreementFrequency)}
+                                            className="w-full mt-0.5 p-1 border border-slate-200 rounded bg-white text-[11px]"
+                                          >
+                                            {(['mensal', 'quinzenal', 'semanal'] as QuotaAgreementFrequency[]).map((f) => (
+                                              <option key={f} value={f}>
+                                                {QUOTA_AGREEMENT_FREQUENCY_LABELS[f]}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </label>
+                                      </div>
+                                    )}
+
+                                    {reentryApproveMode === 'anistia_perdao' && (
+                                      <input
+                                        type="text"
+                                        value={reentryApproveReason}
+                                        onChange={(e) => setReentryApproveReason(e.target.value)}
+                                        placeholder="Motivo da anistia no reingresso..."
+                                        className="w-full p-1.5 border border-slate-200 rounded bg-white text-[11px]"
+                                      />
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
-                          {match.isReentryCandidate && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const res = reactivateMemberFromEnrollment(
-                                  approvingEnrollment.id,
-                                  match.member.id,
-                                  {
-                                    category: approveEnrollmentForm.category,
-                                    unitOrTeam: approveEnrollmentForm.unitOrTeam,
-                                    documentationStatus: approveEnrollmentForm.documentationStatus,
-                                    missingDocumentsNote: approveEnrollmentForm.missingDocumentsNote,
-                                    reason:
-                                      approveEnrollmentForm.reason ||
-                                      `Reingresso concluído na ficha existente ${match.member.manualNumber}`,
-                                  }
-                                );
-                                if (res.success && res.pendingTreasury) {
-                                  setApprovingEnrollment(null);
-                                  setViewingEnrollment(null);
-                                  showFeedback(
-                                    'success',
-                                    `Reingresso aprovado pela Secretaria! Aguarda agora a validação do comprovativo da taxa pela Tesouraria.`
-                                  );
-                                } else if (res.success && res.pendingDirector) {
-                                  setApprovingEnrollment(null);
-                                  setViewingEnrollment(null);
-                                  showFeedback(
-                                    'success',
-                                    `Reingresso aprovado pela Secretaria, mas com comprovativo recusado pela Tesouraria. Encaminhado para decisão definitiva do Diretor.`
-                                  );
-                                } else if (res.success && res.member) {
-                                  setApprovingEnrollment(null);
-                                  setViewingEnrollment(null);
-                                  showFeedback(
-                                    'success',
-                                    `Reingresso concluído! Ficha existente de "${res.member.fullName}" (${res.member.manualNumber}) reativada.`,
-                                    res.certificate
-                                  );
-                                } else {
-                                  showFeedback('error', res.error || 'Erro ao concluir reingresso.');
-                                }
-                              }}
-                              className="px-2.5 py-1 text-[10px] font-bold bg-indigo-800 hover:bg-indigo-900 text-white rounded inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                              <span>Concluir como Reingresso</span>
-                            </button>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </>
@@ -5213,6 +5446,48 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                   : 'Rejeitado'}
               </span>
             </div>
+
+            {(() => {
+              const targetMember = state.members.find((m) => m.id === inspectingReconfReview.memberId);
+              if (!targetMember) return null;
+              const sem = evaluateMemberTripartiteSemaphore({
+                member: targetMember,
+                settings: state.settings,
+                fees: state.fees || [],
+                receipts: state.receipts || [],
+                quotaWaivers: state.quotaWaivers || [],
+                quotaExemptions: state.quotaExemptions || [],
+                quotaAgreements: state.quotaAgreements || [],
+                paymentProofs: state.paymentProofs || [],
+                reconfirmationRequests: state.reconfirmationRequests || [],
+                todayISO: getTodayISODate(),
+              });
+              return (
+                <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-slate-800">Semáforo Tripartido</span>
+                    <span
+                      className={`font-bold ${
+                        sem.overallColor === 'green'
+                          ? 'text-emerald-700'
+                          : sem.overallColor === 'amber'
+                          ? 'text-amber-700'
+                          : 'text-rose-700'
+                      }`}
+                    >
+                      {sem.overallLabel}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-3 gap-y-1">
+                    <span>Secretaria: <strong>{sem.secretaria.label}</strong></span>
+                    <span aria-hidden="true">·</span>
+                    <span>Tesouraria: <strong>{sem.tesouraria.label}</strong></span>
+                    <span aria-hidden="true">·</span>
+                    <span>Membro: <strong>{sem.membro.label}</strong></span>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="border border-slate-200 rounded-xl overflow-hidden">
               <table className="w-full text-left text-xs border-collapse">
@@ -6370,24 +6645,41 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
             {/* Secção 4 */}
             <div className="space-y-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 border-b border-slate-100 pb-1">
-                4. Encarregado e Dados Médicos
+                4. Contacto de Emergência e Dados Médicos
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Nome do Encarregado</label>
+                  <label className="block text-slate-700 font-semibold mb-1">
+                    Contacto de Emergência <span className="text-slate-400 font-normal">(Opcional)</span>
+                  </label>
                   <input
                     type="text"
-                    value={editFormData.guardianName}
-                    onChange={(e) => setEditFormData({ ...editFormData, guardianName: e.target.value })}
+                    placeholder="Nome de familiar ou contacto alternativo"
+                    value={editFormData.emergencyName}
+                    onChange={(e) => setEditFormData({ ...editFormData, emergencyName: e.target.value })}
                     className="w-full p-2 border border-slate-200 rounded"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Telefone do Encarregado</label>
+                  <label className="block text-slate-700 font-semibold mb-1">
+                    Relação / Parentesco <span className="text-slate-400 font-normal">(Opcional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ex: Familiar, Contacto Próprio"
+                    value={editFormData.emergencyRelationship}
+                    onChange={(e) => setEditFormData({ ...editFormData, emergencyRelationship: e.target.value })}
+                    className="w-full p-2 border border-slate-200 rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">
+                    Telefone de Emergência <span className="text-slate-400 font-normal">(Opcional)</span>
+                  </label>
                   <input
                     type="tel"
-                    value={editFormData.guardianPhone}
-                    onChange={(e) => setEditFormData({ ...editFormData, guardianPhone: e.target.value })}
+                    value={editFormData.emergencyPhone}
+                    onChange={(e) => setEditFormData({ ...editFormData, emergencyPhone: e.target.value })}
                     className="w-full p-2 border border-slate-200 rounded"
                   />
                 </div>
@@ -6411,7 +6703,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                     <option value="AB-">AB-</option>
                   </select>
                 </div>
-                <div className="sm:col-span-3">
+                <div className="sm:col-span-2">
                   <label className="block text-slate-700 font-semibold mb-1">Alergias ou Cuidados Médicos</label>
                   <input
                     type="text"
@@ -6683,7 +6975,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                   {[
                     'Bilhete de Identidade (B.I.)',
                     'Fotografia tipo passe',
-                    'Autorização do Encarregado',
+                    'Declaração / Certificado',
                     'Comprovativo de Residência',
                   ].map((docLabel) => (
                     <button
@@ -6916,6 +7208,31 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                   </p>
                 </div>
               </label>
+
+              {enrollmentScheduleForm.enableReconfirmation && (
+                <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enrollmentScheduleForm.requireQuotaRegularizationOnReconfirmation}
+                    onChange={(e) =>
+                      setEnrollmentScheduleForm((prev) => ({
+                        ...prev,
+                        requireQuotaRegularizationOnReconfirmation: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-900 focus:ring-blue-900 shrink-0"
+                  />
+                  <div className="space-y-1">
+                    <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Banknote className="w-3.5 h-3.5 text-blue-900 dark:text-blue-400" />
+                      <span>Exigir Quotas em Dia ou Acordo na Reconfirmação (Semáforo Tripartido)</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Quando ativo, membros com quotas em atraso só concluem a reconfirmação mediante liquidação conjunta, bolsa/isenção válida ou acordo de parcelamento ativo/aprovado pela Tesouraria.
+                    </p>
+                  </div>
+                </label>
+              )}
 
               {enrollmentScheduleForm.enableEnrollments && canManageEnrollmentPeriod && (
                 <div className="p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-3">
@@ -7187,6 +7504,73 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               </div>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {/* MODAL: Dispensa de Condicionante da Tesouraria na Reconfirmação (Diretor/Admin) */}
+      {dispenseTreasuryCondMember && (
+        <Modal
+          isOpen={Boolean(dispenseTreasuryCondMember)}
+          onClose={() => {
+            setDispenseTreasuryCondMember(null);
+            setDispenseTreasuryCondNote('');
+          }}
+          title={`Dispensar Condicionante da Tesouraria: ${dispenseTreasuryCondMember.fullName}`}
+          description={`Matrícula ${dispenseTreasuryCondMember.manualNumber} — A liberação ativa o membro e emite o certificado de reconfirmação mesmo com pendência financeira.`}
+          maxWidth="md"
+        >
+          <div className="space-y-4 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Justificação do Diretor <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                value={dispenseTreasuryCondNote}
+                onChange={(e) => setDispenseTreasuryCondNote(e.target.value)}
+                placeholder="Indique o motivo da dispensa (mínimo 3 caracteres)..."
+                className="w-full p-2.5 border border-slate-300 rounded-lg"
+                required
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setDispenseTreasuryCondMember(null);
+                  setDispenseTreasuryCondNote('');
+                }}
+                className="px-3 py-1.5 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={dispenseTreasuryCondNote.trim().length < 3}
+                onClick={() => {
+                  const res = dispenseReconfirmationTreasuryCondition(
+                    dispenseTreasuryCondMember.id,
+                    dispenseTreasuryCondNote
+                  );
+                  if (res.success) {
+                    setDispenseTreasuryCondMember(null);
+                    setDispenseTreasuryCondNote('');
+                    showFeedback(
+                      'success',
+                      `Condicionante financeira dispensada! Reconfirmação de ${res.member?.fullName || 'membro'} concluída.`,
+                      res.certificate
+                    );
+                  } else {
+                    showFeedback('error', res.error || 'Erro ao dispensar condicionante.');
+                  }
+                }}
+                className="px-4 py-1.5 font-bold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 rounded-lg cursor-pointer"
+              >
+                Confirmar e Liberar Reconfirmação
+              </button>
+            </div>
+          </div>
         </Modal>
       )}
 
