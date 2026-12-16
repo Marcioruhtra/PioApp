@@ -1536,17 +1536,23 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                   </div>
                   <div className="max-h-[220px] overflow-y-auto space-y-2 pr-1">
                     {(() => {
-                      const myCerts = (state.enrollmentCertificates || []).filter(
-                        (c) => c.memberId === member.id || c.memberManualNumber === member.manualNumber
+                      const allMyCerts = (state.enrollmentCertificates || []).filter(
+                        (c) => c && (c.memberId === member.id || c.memberManualNumber === member.manualNumber)
                       );
-                      if (myCerts.length === 0) {
+                      const hasValidReconfCert = allMyCerts.some((c) => c.type === 'reconfirmacao');
+                      const filteredCerts = allMyCerts.filter((c) => {
+                        if (hasValidReconfCert) return c.type === 'reconfirmacao';
+                        return c.type === 'inscricao';
+                      });
+
+                      if (filteredCerts.length === 0) {
                         return (
                           <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-center text-[11px] text-slate-500">
-                            Nenhum certificado emitido neste período.
+                            Nenhum comprovativo oficial disponível no momento.
                           </div>
                         );
                       }
-                      return myCerts.map((cert) => (
+                      return filteredCerts.map((cert) => (
                         <div
                           key={cert.id}
                           className="p-3 bg-emerald-50/50 dark:bg-slate-800/70 border border-emerald-200 dark:border-emerald-800/60 rounded-lg flex items-center justify-between gap-3 text-xs"
@@ -1556,7 +1562,9 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                               <span className="font-mono text-[10px] text-emerald-800 dark:text-emerald-300">
                                 {cert.certificateNumber}
                               </span>
-                              <span className="truncate">{cert.title}</span>
+                              <span className="truncate">
+                                {cert.type === 'inscricao' ? 'Comprovativo de Inscrição' : 'Comprovativo de Reconfirmação'}
+                              </span>
                             </div>
                             <div className="text-[11px] text-slate-600 dark:text-slate-300">
                               {cert.reconfirmationPeriodLabel || cert.reconfirmationPeriodId || 'Inscrição Oficial'} · Emitido em {formatDateAO(cert.issuedAt)}
@@ -1564,18 +1572,12 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                           </div>
                           <button
                             type="button"
-                            onClick={() =>
-                              downloadEnrollmentCompletionCertificatePdf({
-                                certificate: cert,
-                                settings: state.settings,
-                                member,
-                              })
-                            }
-                            className="px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold rounded-lg inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                            title="Baixar Certificado em PDF"
+                            onClick={() => setPrintingCertificate(cert)}
+                            className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold rounded-lg inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+                            title="Ver e Imprimir Comprovativo Oficial"
                           >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>PDF</span>
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Ver Comprovativo</span>
                           </button>
                         </div>
                       ));
