@@ -16022,7 +16022,11 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (currentUser.role !== 'admin_tecnico' && !can('audit', 'ADMIN')) {
       return { success: false, error: 'Apenas o Administrador Técnico possui permissão para reiniciar o sistema do zero.' };
     }
-    const clean = resetToCleanAdminOnlyState(currentUser);
+    const currentPermissionsMatrix = stateRef.current?.settings?.permissionsMatrix;
+    const clean = resetToCleanAdminOnlyState({
+      ...currentUser,
+      settings: currentPermissionsMatrix ? { permissionsMatrix: currentPermissionsMatrix } : undefined,
+    } as any);
     cloudConfirmedEmptyRef.current = true;
     hasLoadedFromCloudRef.current = true;
     setState(clean);

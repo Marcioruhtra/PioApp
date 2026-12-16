@@ -373,6 +373,9 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
       },
       classes: [],
       documentTemplates: INITIAL_SETTINGS.documentTemplates,
+      ...(customAdmin && (customAdmin as any).settings?.permissionsMatrix
+        ? { permissionsMatrix: (customAdmin as any).settings.permissionsMatrix }
+        : {}),
     },
     currentUser: admin,
     notifications: [],
