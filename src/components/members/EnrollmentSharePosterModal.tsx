@@ -135,31 +135,74 @@ export const EnrollmentSharePosterModal: React.FC<EnrollmentSharePosterModalProp
 
   const modeMeta = TARGET_MODE_META[targetMode];
 
-  const defaultCustomTemplate = `*${clubName}*
-${modeMeta.posterTitle}
+  const defaultTemplates: Record<EnrollmentShareTargetMode, string> = {
+    nova: `*${clubName}*
+Inscrições Abertas
 
-${modeMeta.posterSubtitle}
+Submeta a sua ficha oficial de admissão online diretamente no portal do Clube.
 {periodo}
 {taxa}
 
 Aceda diretamente pelo link:
-{link}`;
+{link}`,
+    reconfirmacao: `*${clubName}*
+Reconfirmação de Dados
 
-  const [customTemplate, setCustomTemplate] = useState(() => {
-    return localStorage.getItem("CLUBE_SHARE_CUSTOM_TEMPLATE") || defaultCustomTemplate;
+Atualize os seus dados e confirme a permanência ativa para o novo ciclo.
+{periodo}
+{taxa}
+
+Aceda diretamente pelo link:
+{link}`,
+    estado: `*${clubName}*
+Consulta de Inscrições
+
+Verifique em tempo real o andamento da sua inscrição, documentos e recibo.
+
+Aceda diretamente pelo link:
+{link}`,
+    portal: `*${clubName}*
+Portal de Inscrições e Reconfirmação
+
+Aceda ao formulário de inscrição, reconfirmação anual ou consulta de estado.
+{periodo}
+{taxa}
+
+Aceda diretamente pelo link:
+{link}`
+  };
+
+  const [templates, setTemplates] = useState<Record<EnrollmentShareTargetMode, string>>(() => {
+    try {
+      const saved = localStorage.getItem("CLUBE_SHARE_TEMPLATES_V2");
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return defaultTemplates;
   });
 
   const [isEditingTemplate, setIsEditingTemplate] = useState(false);
 
   useEffect(() => {
-    localStorage.setItem("CLUBE_SHARE_CUSTOM_TEMPLATE", customTemplate);
-  }, [customTemplate]);
+    try {
+      localStorage.setItem("CLUBE_SHARE_TEMPLATES_V2", JSON.stringify(templates));
+    } catch {}
+  }, [templates]);
+
+  const currentTemplate = templates[targetMode] || defaultTemplates[targetMode];
+
+  const setCurrentTemplate = (val: string | ((prev: string) => string)) => {
+    setTemplates(prev => {
+      const current = prev[targetMode] || defaultTemplates[targetMode];
+      const nextVal = typeof val === "function" ? val(current) : val;
+      return { ...prev, [targetMode]: nextVal };
+    });
+  };
 
   const shareMessage = useMemo(() => {
     const periodStr = (openLabel || closeLabel) ? [openLabel ? `Abertura: ${openLabel}` : "", closeLabel ? `Encerramento: ${closeLabel}` : ""].filter(Boolean).join(" | ") : "";
     const taxaStr = (feeEnabled && feeAmountInCents && feeAmountInCents > 0) ? `${feeTitle || "Taxa de Inscrição"}: ${formatKz(feeAmountInCents)}${feeRequired ? " (Obrigatória)" : " (Opcional)"}` : "";
 
-    return customTemplate
+    return currentTemplate
       .replace(/{clube}/g, clubName)
       .replace(/{titulo}/g, modeMeta.posterTitle)
       .replace(/{subtitulo}/g, modeMeta.posterSubtitle)
@@ -170,7 +213,7 @@ Aceda diretamente pelo link:
       .replace(/{endereco}/g, address || "")
       .replace(/{email}/g, email || "")
       .replace(/{telefone}/g, phone || "");
-  }, [customTemplate, clubName, modeMeta, openLabel, closeLabel, feeEnabled, feeRequired, feeTitle, feeAmountInCents, targetUrl, address, email, phone]);
+  }, [currentTemplate, clubName, modeMeta, openLabel, closeLabel, feeEnabled, feeRequired, feeTitle, feeAmountInCents, targetUrl, address, email, phone]);
   const whatsappHref = useMemo(
     () => `https://wa.me/?text=${encodeURIComponent(shareMessage)}`,
     [shareMessage]
@@ -284,12 +327,12 @@ Aceda diretamente pelo link:
           </div>
 
           
-          {/* Editor de Texto de Convite Personalizado com Variáveis */}
+                    {/* Editor de Texto de Convite Personalizado com Variáveis */}
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                 <MessageSquare className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Mensagem de Convite & WhatsApp</span>
+                <span>Mensagem de Convite para ({modeMeta.label})</span>
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -297,12 +340,12 @@ Aceda diretamente pelo link:
                   onClick={() => setIsEditingTemplate(!isEditingTemplate)}
                   className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                 >
-                  {isEditingTemplate ? "Ocultar Editor" : "Personalizar Texto"}
+                  {isEditingTemplate ? "Ocultar Editor" : "Personalizar Texto deste Modo"}
                 </button>
-                {customTemplate !== defaultCustomTemplate && (
+                {currentTemplate !== defaultTemplates[targetMode] && (
                   <button
                     type="button"
-                    onClick={() => setCustomTemplate(defaultCustomTemplate)}
+                    onClick={() => setCurrentTemplate(defaultTemplates[targetMode])}
                     className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 underline cursor-pointer"
                   >
                     Restaurar Padrão
@@ -315,19 +358,19 @@ Aceda diretamente pelo link:
               <div className="space-y-2 bg-slate-100 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
                   <span className="font-semibold text-slate-800 dark:text-slate-200">Variáveis disponíveis:</span>
-                  <button type="button" onClick={() => setCustomTemplate(t => t + " {clube} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{clube}")}</button>
-                  <button type="button" onClick={() => setCustomTemplate(t => t + " {titulo} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{titulo}")}</button>
-                  <button type="button" onClick={() => setCustomTemplate(t => t + " {subtitulo} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{subtitulo}")}</button>
-                  <button type="button" onClick={() => setCustomTemplate(t => t + " {modo} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{modo}")}</button>
-                  <button type="button" onClick={() => setCustomTemplate(t => t + " {periodo} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{periodo}")}</button>
-                  <button type="button" onClick={() => setCustomTemplate(t => t + " {taxa} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{taxa}")}</button>
-                  <button type="button" onClick={() => setCustomTemplate(t => t + " {link} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{link}")}</button>
-                  <button type="button" onClick={() => setCustomTemplate(t => t + " {telefone} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{telefone}")}</button>
+                  <button type="button" onClick={() => setCurrentTemplate(t => t + " {clube} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{clube}")}</button>
+                  <button type="button" onClick={() => setCurrentTemplate(t => t + " {titulo} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{titulo}")}</button>
+                  <button type="button" onClick={() => setCurrentTemplate(t => t + " {subtitulo} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{subtitulo}")}</button>
+                  <button type="button" onClick={() => setCurrentTemplate(t => t + " {modo} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{modo}")}</button>
+                  <button type="button" onClick={() => setCurrentTemplate(t => t + " {periodo} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{periodo}")}</button>
+                  <button type="button" onClick={() => setCurrentTemplate(t => t + " {taxa} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{taxa}")}</button>
+                  <button type="button" onClick={() => setCurrentTemplate(t => t + " {link} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{link}")}</button>
+                  <button type="button" onClick={() => setCurrentTemplate(t => t + " {telefone} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{telefone}")}</button>
                 </div>
                 <textarea
                   rows={5}
-                  value={customTemplate}
-                  onChange={(e) => setCustomTemplate(e.target.value)}
+                  value={currentTemplate}
+                  onChange={(e) => setCurrentTemplate(e.target.value)}
                   className="w-full p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-xs focus:ring-2 focus:ring-indigo-500 outline-none"
                 />
               </div>
