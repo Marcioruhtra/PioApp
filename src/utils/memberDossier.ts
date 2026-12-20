@@ -4,6 +4,7 @@ import {
   EnrollmentCompletionCertificate,
   Member,
   MemberQuotaExemption,
+  MemberTemporaryLeave,
   MemberTrainingProgress,
   OfficialDocument,
   PaymentReceipt,
@@ -21,6 +22,11 @@ import {
 import { calculateAgeYears, getTodayISODate } from './date';
 import { formatKz } from './currency';
 import { getMemberTeamLabel, isDirectionMember } from '../services/accountSyncService';
+import {
+  doesLeaveBelongToMember,
+  getActiveLeaveForMember,
+  TEMPORARY_LEAVE_CATEGORY_LABELS,
+} from '../services/temporaryLeaveService';
 
 export interface MemberAttendanceEntry {
   activityId: string;
@@ -70,6 +76,8 @@ export interface MemberDossierData {
     exemptions: MemberQuotaExemption[];
     certificates: EnrollmentCompletionCertificate[];
   };
+  temporaryLeaves: MemberTemporaryLeave[];
+  activeLeave: MemberTemporaryLeave | null;
   timeline: MemberTimelineEvent[];
 }
 
@@ -98,7 +106,7 @@ export function buildMemberDossierData(
     Partial<
       Pick<
         ClubDatabaseState,
-        'quotaAgreements' | 'quotaExemptions' | 'enrollmentRequests' | 'reconfirmationRequests' | 'enrollmentCertificates'
+        'quotaAgreements' | 'quotaExemptions' | 'temporaryLeaves' | 'enrollmentRequests' | 'reconfirmationRequests' | 'enrollmentCertificates'
       >
     >,
   referenceDateStr: string = getTodayISODate()
@@ -205,6 +213,12 @@ export function buildMemberDossierData(
   const memberExemptions = (state.quotaExemptions || [])
     .filter((ex) => ex && doesExemptionBelongToMember(ex, member))
     .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  const memberLeaves = (state.temporaryLeaves || [])
+    .filter((lv) => lv && doesLeaveBelongToMember(lv, member))
+    .sort((a, b) => (b.requestedAt || '').localeCompare(a.requestedAt || ''));
+
+  const activeLeave = getActiveLeaveForMember(memberLeaves, member, referenceDateStr);
 
   const memberDocuments = (state.documents || [])
     .filter(
@@ -485,6 +499,35 @@ export function buildMemberDossierData(
     }
   });
 
+  // Licenças Temporárias (Secretaria <-> Tesouraria)
+  memberLeaves.forEach((lv) => {
+    coveredEntityIds.add(lv.id);
+    const catLabel = TEMPORARY_LEAVE_CATEGORY_LABELS[lv.category] || lv.category;
+    pushTimeline({
+      id: `ML-LIC-${lv.id}`,
+      date: lv.requestedAt,
+      title: `Licença Temporária · ${catLabel} (${lv.id})`,
+      description: `Período: ${lv.startDate} a ${lv.endDate} · Estado: ${lv.status}${
+        lv.linkedExemptionId ? ` · Pausa de quotas: ${lv.linkedExemptionId}` : ''
+      } · ${lv.reason}`,
+      actorName: lv.requestedByName,
+      category: 'cadastro',
+    });
+    if (lv.endedEarlyAt && (lv.status === 'encerrada' || lv.status === 'cancelada')) {
+      pushTimeline({
+        id: `ML-LIC-END-${lv.id}`,
+        date: lv.endedEarlyAt,
+        title:
+          lv.status === 'encerrada'
+            ? `Regresso de Licença Temporária (${lv.id})`
+            : `Licença Temporária Cancelada (${lv.id})`,
+        description: lv.endedEarlyReason || `Período ajustado até ${lv.endDate}.`,
+        actorName: lv.endedEarlyByName,
+        category: 'cadastro',
+      });
+    }
+  });
+
   // Documentos Oficiais Emitidos
   memberDocuments
     .filter((d) => !d.isCancelled)
@@ -558,6 +601,8 @@ export function buildMemberDossierData(
       exemptions: memberExemptions,
       certificates: memberCertificates,
     },
+    temporaryLeaves: memberLeaves,
+    activeLeave,
     timeline,
   };
 }

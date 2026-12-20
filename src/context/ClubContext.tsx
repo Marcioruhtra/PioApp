@@ -64,6 +64,8 @@ import {
   QuotaPaymentAgreement,
   MemberQuotaExemption,
   QuotaExemptionKind,
+  MemberTemporaryLeave,
+  TemporaryLeaveCategory,
   ReentryFinancialMode,
 } from '../types';
 import { offloadLargeBlobsFromCloudState } from '../services/cloudBlobService';
@@ -260,6 +262,13 @@ import {
   doesExemptionBelongToMember,
   QUOTA_EXEMPTION_KIND_LABELS,
 } from '../services/quotaService';
+import {
+  buildExemptionFromApprovedLeave,
+  hasApproveTemporaryLeavePermission,
+  hasOverlappingTemporaryLeave,
+  hasRequestTemporaryLeavePermission,
+  TEMPORARY_LEAVE_CATEGORY_LABELS,
+} from '../services/temporaryLeaveService';
 import {
   getNextMonotonicSyncTimestamp,
   hasCloudPayloadChanged,
@@ -667,6 +676,40 @@ interface ClubContextValue {
     exemptionId: string,
     reason: string
   ) => { success: boolean; error?: string };
+  requestTemporaryLeave: (data: {
+    memberId: string;
+    category: TemporaryLeaveCategory;
+    startDate: string;
+    endDate: string;
+    reason: string;
+    notes?: string;
+    pauseQuotasRequested?: boolean;
+    autoApproveIfAllowed?: boolean;
+  }) => {
+    success: boolean;
+    leave?: MemberTemporaryLeave;
+    exemption?: MemberQuotaExemption;
+    error?: string;
+  };
+  approveTemporaryLeave: (
+    leaveId: string,
+    reviewNote?: string
+  ) => {
+    success: boolean;
+    leave?: MemberTemporaryLeave;
+    exemption?: MemberQuotaExemption;
+    error?: string;
+  };
+  rejectTemporaryLeave: (
+    leaveId: string,
+    reason: string
+  ) => { success: boolean; error?: string };
+  endOrCancelTemporaryLeave: (
+    leaveId: string,
+    mode: 'encerrar' | 'cancelar',
+    reason: string,
+    effectiveEndDate?: string
+  ) => { success: boolean; leave?: MemberTemporaryLeave; error?: string };
   createExpense: (data: {
     title: string;
     description: string;
@@ -713,8 +756,8 @@ interface ClubContextValue {
     participantMemberIds: string[]
   ) => { success: boolean; error?: string };
   deleteActivity: (id: string) => { success: boolean; error?: string };
-  toggleAttendance: (activityId: string, memberId: string, present: boolean, notes?: string) => void;
-  batchToggleAttendance: (activityId: string, memberIds: string[], present: boolean, notes?: string) => void;
+  toggleAttendance: (activityId: string, memberId: string, present: boolean, notes?: string, justified?: boolean) => void;
+  batchToggleAttendance: (activityId: string, memberIds: string[], present: boolean, notes?: string, justified?: boolean) => void;
   addTaskToActivity: (activityId: string, task: Omit<ClubActivity['tasks'][0], 'id'>) => { success: boolean; error?: string };
   updateTaskStatus: (activityId: string, taskId: string, status: ClubActivity['tasks'][0]['status']) => { success: boolean; error?: string };
   updateTaskInActivity: (
@@ -885,6 +928,9 @@ interface ClubContextValue {
   toggleUserActive: (userId: string) => { success: boolean; error?: string };
   deleteUserAccount: (userId: string) => { success: boolean; error?: string };
   updateSettings: (newSettings: Partial<ClubSettings>) => void;
+  updateShareMessageTemplates: (
+    templates: Partial<Record<'nova' | 'reconfirmacao' | 'estado' | 'portal', string>>
+  ) => { success: boolean; error?: string };
   openNewFiscalYear: (year: number) => { success: boolean; error?: string };
   manualPasswordReset: (userId: string, newPassword: string) => { success: boolean; error?: string };
   requestPasswordReset: (identifier: string) => { success: boolean; error?: string };
@@ -1294,6 +1340,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       quotaWaivers: Array.isArray(remoteData.quotaWaivers) ? remoteData.quotaWaivers : [],
       quotaAgreements: Array.isArray(remoteData.quotaAgreements) ? remoteData.quotaAgreements : [],
       quotaExemptions: Array.isArray(remoteData.quotaExemptions) ? remoteData.quotaExemptions : [],
+      temporaryLeaves: Array.isArray(remoteData.temporaryLeaves) ? remoteData.temporaryLeaves : [],
       musicItems: Array.isArray(remoteData.musicItems) ? remoteData.musicItems : (prev.musicItems || []),
       enrollmentRequests: reconciledEnrollments.enrollmentRequests,
       reconfirmationRequests: Array.isArray(remoteData.reconfirmationRequests) ? remoteData.reconfirmationRequests : [],
@@ -9821,6 +9868,619 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
+  const requestTemporaryLeave = (data: {
+    memberId: string;
+    category: TemporaryLeaveCategory;
+    startDate: string;
+    endDate: string;
+    reason: string;
+    notes?: string;
+    pauseQuotasRequested?: boolean;
+    autoApproveIfAllowed?: boolean;
+  }): {
+    success: boolean;
+    leave?: MemberTemporaryLeave;
+    exemption?: MemberQuotaExemption;
+    error?: string;
+  } => {
+    const curState = stateRef.current;
+    if (
+      !hasRequestTemporaryLeavePermission(
+        currentUser.role,
+        curState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error: 'Sem permissão na Secretaria/Direção para registar licenças temporárias.',
+      };
+    }
+
+    const member = curState.members.find(
+      (m) => m.id === data.memberId || m.manualNumber === data.memberId
+    );
+    if (!member) {
+      return { success: false, error: 'Membro não encontrado para registar licença temporária.' };
+    }
+
+    const startDate = String(data.startDate || '').slice(0, 10);
+    const endDate = String(data.endDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      return { success: false, error: 'Indique datas válidas de início e término para a licença.' };
+    }
+    if (endDate < startDate) {
+      return { success: false, error: 'A data de término não pode ser anterior à data de início.' };
+    }
+
+    const cleanReason = (data.reason || '').trim();
+    if (cleanReason.length < 3) {
+      return { success: false, error: 'Indique o motivo/justificação da licença (mínimo 3 caracteres).' };
+    }
+
+    const overlapping = hasOverlappingTemporaryLeave(
+      curState.temporaryLeaves,
+      member,
+      startDate,
+      endDate
+    );
+    if (overlapping) {
+      return {
+        success: false,
+        error: `Já existe uma licença (${overlapping.id}) ativa ou pendente para ${member.fullName} entre ${formatDateAO(overlapping.startDate)} e ${formatDateAO(overlapping.endDate)}.`,
+      };
+    }
+
+    const pauseQuotasRequested = data.pauseQuotasRequested !== false;
+    const canApproveDirectly =
+      hasApproveTemporaryLeavePermission(currentUser.role, curState.settings.permissionsMatrix) &&
+      Boolean(data.autoApproveIfAllowed);
+
+    const now = getNowISOString();
+    const currentYear = curState.settings.currentYear || getAngolaCurrentYear();
+    const leaveId = generateNextDocumentNumber(
+      'LIC',
+      currentYear,
+      (curState.temporaryLeaves || []).map((lv) => lv.id)
+    );
+
+    const initialStatus = !pauseQuotasRequested
+      ? 'aprovada'
+      : canApproveDirectly
+      ? 'aprovada'
+      : 'pendente_tesouraria';
+
+    let newLeave: MemberTemporaryLeave = {
+      id: leaveId,
+      memberId: member.id,
+      memberName: member.fullName,
+      memberManualNumber: member.manualNumber,
+      category: data.category,
+      startDate,
+      endDate,
+      reason: cleanReason,
+      ...(data.notes?.trim() ? { notes: data.notes.trim() } : {}),
+      pauseQuotasRequested,
+      status: initialStatus,
+      requestedByUserId: currentUser.id,
+      requestedByName: currentUser.name,
+      requestedByRole: currentUser.role,
+      requestedAt: now,
+      ...(initialStatus === 'aprovada'
+        ? {
+            reviewedByUserId: currentUser.id,
+            reviewedByName: currentUser.name,
+            reviewedByRole: currentUser.role,
+            reviewedAt: now,
+            reviewNote: pauseQuotasRequested
+              ? 'Aprovada automaticamente na criação com pausa de quotas.'
+              : 'Licença administrativa registada sem pausa de quotas.',
+          }
+        : {}),
+      updatedAt: now,
+    };
+
+    let createdExemption: MemberQuotaExemption | undefined;
+    if (pauseQuotasRequested && canApproveDirectly) {
+      const exemptionId = generateNextDocumentNumber(
+        'BLQ',
+        currentYear,
+        (curState.quotaExemptions || []).map((ex) => ex.id)
+      );
+      createdExemption = buildExemptionFromApprovedLeave({
+        leave: newLeave,
+        exemptionId,
+        reviewer: currentUser,
+        nowISO: now,
+      });
+      newLeave = {
+        ...newLeave,
+        linkedExemptionId: exemptionId,
+      };
+    }
+
+    commitState(
+      (prev) => {
+        const nextExemptions = createdExemption
+          ? [createdExemption, ...(prev.quotaExemptions || [])]
+          : prev.quotaExemptions || [];
+        const intermediateState: ClubDatabaseState = {
+          ...prev,
+          updatedAt: now,
+          temporaryLeaves: [newLeave, ...(prev.temporaryLeaves || [])],
+          quotaExemptions: nextExemptions,
+        };
+        if (createdExemption) {
+          const unlocked = unlockConditionedReconfirmationsInState(
+            intermediateState,
+            [member.id],
+            currentUser,
+            now
+          );
+          return {
+            ...intermediateState,
+            members: unlocked.members,
+            users: unlocked.users,
+            enrollmentCertificates: unlocked.enrollmentCertificates,
+            notifications: unlocked.notifications,
+            auditLogs: unlocked.auditLogs,
+          };
+        }
+        return intermediateState;
+      },
+      { saveLocal: true, pushCloud: true }
+    );
+
+    const catLabel = TEMPORARY_LEAVE_CATEGORY_LABELS[data.category] || data.category;
+    const linkedUser = curState.users.find(
+      (u) =>
+        u.linkedMemberId === member.id ||
+        (member.manualNumber && u.manualNumber === member.manualNumber)
+    );
+
+    if (initialStatus === 'pendente_tesouraria') {
+      addNotification({
+        title: 'Pedido de Pausa de Quotas (Licença Temporária)',
+        message: `${currentUser.name} registou uma licença de ${catLabel} (${leaveId}) para ${member.fullName} (${formatDateAO(startDate)} a ${formatDateAO(endDate)}) e aguarda aprovação da Tesouraria para congelar as quotas.`,
+        category: 'financial',
+        targetModule: 'treasury',
+        targetId: leaveId,
+        recipientRoles: ['tesoureiro', 'diretor', 'admin_tecnico'],
+        isConfidential: true,
+        priority: 'alta',
+      });
+      if (linkedUser) {
+        addNotification({
+          title: 'Licença Temporária Registada',
+          message: `O seu pedido de licença (${leaveId}, ${formatDateAO(startDate)} a ${formatDateAO(endDate)}) foi registado pela Secretaria e aguarda confirmação da Tesouraria para pausa de quotas.`,
+          category: 'member',
+          targetModule: 'member_portal',
+          recipientUserId: linkedUser.id,
+          targetMemberId: member.id,
+          isConfidential: true,
+          priority: 'normal',
+        });
+      }
+    } else if (linkedUser) {
+      addNotification({
+        title: pauseQuotasRequested
+          ? 'Licença Temporária Aprovada (Quotas Pausadas)'
+          : 'Licença Temporária Registada',
+        message: pauseQuotasRequested
+          ? `A sua licença (${leaveId}, ${formatDateAO(startDate)} a ${formatDateAO(endDate)}) foi aprovada com pausa automática de quotas (${createdExemption?.id || ''}).`
+          : `A sua licença administrativa (${leaveId}, ${formatDateAO(startDate)} a ${formatDateAO(endDate)}) foi registada.`,
+        category: pauseQuotasRequested ? 'financial' : 'member',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser.id,
+        targetMemberId: member.id,
+        isConfidential: true,
+        priority: 'normal',
+      });
+    }
+
+    logAction(
+      'members',
+      'REGISTO_LICENCA_TEMPORARIA',
+      `Licença temporária (${leaveId}) · ${catLabel} registada para ${member.fullName} (${formatDateAO(startDate)} a ${formatDateAO(endDate)}). Estado: ${initialStatus}${createdExemption ? ` · Pausa automática ${createdExemption.id}` : ''}. Motivo: ${cleanReason}`,
+      leaveId,
+      member.fullName,
+      cleanReason
+    );
+
+    return { success: true, leave: newLeave, exemption: createdExemption };
+  };
+
+  const approveTemporaryLeave = (
+    leaveId: string,
+    reviewNote?: string
+  ): {
+    success: boolean;
+    leave?: MemberTemporaryLeave;
+    exemption?: MemberQuotaExemption;
+    error?: string;
+  } => {
+    const curState = stateRef.current;
+    if (
+      !hasApproveTemporaryLeavePermission(
+        currentUser.role,
+        curState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error: 'Apenas a Tesouraria, Direção ou Administrador Técnico pode aprovar a pausa de quotas da licença.',
+      };
+    }
+
+    const existing = (curState.temporaryLeaves || []).find((lv) => lv.id === leaveId);
+    if (!existing) {
+      return { success: false, error: 'Pedido de licença temporária não encontrado.' };
+    }
+    if (existing.status !== 'pendente_tesouraria') {
+      return { success: false, error: 'Apenas licenças pendentes da Tesouraria podem ser aprovadas.' };
+    }
+
+    const now = getNowISOString();
+    const currentYear = curState.settings.currentYear || getAngolaCurrentYear();
+    const cleanNote = (reviewNote || '').trim();
+
+    let createdExemption: MemberQuotaExemption | undefined;
+    let updatedLeave: MemberTemporaryLeave = {
+      ...existing,
+      status: 'aprovada',
+      reviewedByUserId: currentUser.id,
+      reviewedByName: currentUser.name,
+      reviewedByRole: currentUser.role,
+      reviewedAt: now,
+      ...(cleanNote ? { reviewNote: cleanNote } : {}),
+      updatedAt: now,
+    };
+
+    if (existing.pauseQuotasRequested) {
+      const exemptionId = generateNextDocumentNumber(
+        'BLQ',
+        currentYear,
+        (curState.quotaExemptions || []).map((ex) => ex.id)
+      );
+      createdExemption = buildExemptionFromApprovedLeave({
+        leave: existing,
+        exemptionId,
+        reviewer: currentUser,
+        nowISO: now,
+      });
+      updatedLeave = {
+        ...updatedLeave,
+        linkedExemptionId: exemptionId,
+      };
+    }
+
+    commitState(
+      (prev) => {
+        const intermediateState: ClubDatabaseState = {
+          ...prev,
+          updatedAt: now,
+          temporaryLeaves: (prev.temporaryLeaves || []).map((lv) =>
+            lv.id === leaveId ? updatedLeave : lv
+          ),
+          quotaExemptions: createdExemption
+            ? [createdExemption, ...(prev.quotaExemptions || [])]
+            : prev.quotaExemptions || [],
+        };
+        if (createdExemption) {
+          const unlocked = unlockConditionedReconfirmationsInState(
+            intermediateState,
+            [existing.memberId],
+            currentUser,
+            now
+          );
+          return {
+            ...intermediateState,
+            members: unlocked.members,
+            users: unlocked.users,
+            enrollmentCertificates: unlocked.enrollmentCertificates,
+            notifications: unlocked.notifications,
+            auditLogs: unlocked.auditLogs,
+          };
+        }
+        return intermediateState;
+      },
+      { saveLocal: true, pushCloud: true }
+    );
+
+    const linkedUser = curState.users.find(
+      (u) =>
+        u.linkedMemberId === existing.memberId ||
+        (existing.memberManualNumber && u.manualNumber === existing.memberManualNumber)
+    );
+    if (linkedUser) {
+      addNotification({
+        title: 'Licença Aprovada · Quotas Pausadas',
+        message: `A Tesouraria aprovou a sua licença (${existing.id}) de ${formatDateAO(existing.startDate)} a ${formatDateAO(existing.endDate)}. A cobrança de quotas foi pausada automaticamente neste período${createdExemption ? ` (${createdExemption.id})` : ''}.`,
+        category: 'financial',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser.id,
+        targetMemberId: existing.memberId,
+        isConfidential: true,
+        priority: 'normal',
+      });
+    }
+
+    if (existing.requestedByUserId && existing.requestedByUserId !== currentUser.id) {
+      addNotification({
+        title: 'Pausa de Quotas Aprovada pela Tesouraria',
+        message: `A licença temporária ${existing.id} (${existing.memberName}) foi aprovada por ${currentUser.name}${createdExemption ? ` com isenção automática ${createdExemption.id}` : ''}.`,
+        category: 'member',
+        targetModule: 'members',
+        recipientUserId: existing.requestedByUserId,
+        targetId: existing.id,
+        priority: 'normal',
+      });
+    }
+
+    logAction(
+      'treasury',
+      'APROVACAO_LICENCA_PAUSA_QUOTAS',
+      `Licença ${existing.id} (${existing.memberName}) aprovada por ${currentUser.name} (${formatDateAO(existing.startDate)} a ${formatDateAO(existing.endDate)})${createdExemption ? ` · Isenção automática ${createdExemption.id}` : ''}.`,
+      existing.id,
+      existing.memberName,
+      cleanNote || undefined
+    );
+
+    return { success: true, leave: updatedLeave, exemption: createdExemption };
+  };
+
+  const rejectTemporaryLeave = (
+    leaveId: string,
+    reason: string
+  ): { success: boolean; error?: string } => {
+    const curState = stateRef.current;
+    if (
+      !hasApproveTemporaryLeavePermission(
+        currentUser.role,
+        curState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error: 'Apenas a Tesouraria, Direção ou Administrador Técnico pode rejeitar pedidos de pausa de quotas.',
+      };
+    }
+
+    const existing = (curState.temporaryLeaves || []).find((lv) => lv.id === leaveId);
+    if (!existing) {
+      return { success: false, error: 'Pedido de licença temporária não encontrado.' };
+    }
+    if (existing.status !== 'pendente_tesouraria') {
+      return { success: false, error: 'Apenas licenças pendentes da Tesouraria podem ser rejeitadas.' };
+    }
+
+    const cleanReason = (reason || '').trim();
+    if (cleanReason.length < 3) {
+      return { success: false, error: 'Indique o motivo da rejeição (mínimo 3 caracteres).' };
+    }
+
+    const now = getNowISOString();
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        temporaryLeaves: (prev.temporaryLeaves || []).map((lv) =>
+          lv.id === leaveId
+            ? {
+                ...lv,
+                status: 'rejeitada' as const,
+                reviewedByUserId: currentUser.id,
+                reviewedByName: currentUser.name,
+                reviewedByRole: currentUser.role,
+                reviewedAt: now,
+                reviewNote: cleanReason,
+                updatedAt: now,
+              }
+            : lv
+        ),
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    if (existing.requestedByUserId && existing.requestedByUserId !== currentUser.id) {
+      addNotification({
+        title: 'Licença / Pausa de Quotas Rejeitada',
+        message: `A Tesouraria recusou a pausa de quotas da licença ${existing.id} (${existing.memberName}). Motivo: ${cleanReason}`,
+        category: 'financial',
+        targetModule: 'members',
+        recipientUserId: existing.requestedByUserId,
+        targetId: existing.id,
+        priority: 'alta',
+      });
+    }
+
+    const linkedUser = curState.users.find(
+      (u) =>
+        u.linkedMemberId === existing.memberId ||
+        (existing.memberManualNumber && u.manualNumber === existing.memberManualNumber)
+    );
+    if (linkedUser) {
+      addNotification({
+        title: 'Pedido de Licença Não Aprovado',
+        message: `O pedido de licença com pausa de quotas (${existing.id}) foi rejeitado pela Tesouraria. Motivo: ${cleanReason}`,
+        category: 'financial',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser.id,
+        targetMemberId: existing.memberId,
+        isConfidential: true,
+        priority: 'normal',
+      });
+    }
+
+    logAction(
+      'treasury',
+      'REJEICAO_LICENCA_TEMPORARIA',
+      `Licença ${existing.id} (${existing.memberName}) rejeitada por ${currentUser.name}. Motivo: ${cleanReason}`,
+      existing.id,
+      existing.memberName,
+      cleanReason
+    );
+
+    return { success: true };
+  };
+
+  const endOrCancelTemporaryLeave = (
+    leaveId: string,
+    mode: 'encerrar' | 'cancelar',
+    reason: string,
+    effectiveEndDate?: string
+  ): { success: boolean; leave?: MemberTemporaryLeave; error?: string } => {
+    const curState = stateRef.current;
+    const canReq = hasRequestTemporaryLeavePermission(
+      currentUser.role,
+      curState.settings.permissionsMatrix
+    );
+    const canApp = hasApproveTemporaryLeavePermission(
+      currentUser.role,
+      curState.settings.permissionsMatrix
+    );
+    if (!canReq && !canApp) {
+      return {
+        success: false,
+        error: 'Sem permissão para encerrar ou cancelar licenças temporárias.',
+      };
+    }
+
+    const existing = (curState.temporaryLeaves || []).find((lv) => lv.id === leaveId);
+    if (!existing) {
+      return { success: false, error: 'Registo de licença temporária não encontrado.' };
+    }
+    if (mode === 'encerrar' && existing.status !== 'aprovada') {
+      return { success: false, error: 'Apenas licenças aprovadas podem ser encerradas por regresso.' };
+    }
+    if (
+      mode === 'cancelar' &&
+      existing.status !== 'pendente_tesouraria' &&
+      existing.status !== 'aprovada'
+    ) {
+      return { success: false, error: 'Esta licença já não se encontra ativa ou pendente.' };
+    }
+
+    const cleanReason = (reason || '').trim();
+    if (cleanReason.length < 3) {
+      return { success: false, error: 'Indique o motivo (mínimo 3 caracteres).' };
+    }
+
+    const now = getNowISOString();
+    const today = getTodayISODate();
+    let finalEndDate = existing.endDate;
+    let shouldRevokeExemption = mode === 'cancelar';
+
+    if (mode === 'encerrar') {
+      const requestedDate = (effectiveEndDate || today).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)) {
+        return { success: false, error: 'Indique uma data válida de encerramento.' };
+      }
+      if (requestedDate < existing.startDate) {
+        shouldRevokeExemption = true;
+        finalEndDate = existing.startDate;
+      } else {
+        finalEndDate = requestedDate < existing.endDate ? requestedDate : existing.endDate;
+      }
+    }
+
+    const updatedLeave: MemberTemporaryLeave = {
+      ...existing,
+      status: mode === 'encerrar' ? 'encerrada' : 'cancelada',
+      endDate: finalEndDate,
+      endedEarlyAt: now,
+      endedEarlyByUserId: currentUser.id,
+      endedEarlyByName: currentUser.name,
+      endedEarlyReason: cleanReason,
+      updatedAt: now,
+    };
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        temporaryLeaves: (prev.temporaryLeaves || []).map((lv) =>
+          lv.id === leaveId ? updatedLeave : lv
+        ),
+        quotaExemptions: existing.linkedExemptionId
+          ? (prev.quotaExemptions || []).map((ex) => {
+              if (ex.id !== existing.linkedExemptionId || ex.status !== 'ativa') return ex;
+              if (shouldRevokeExemption) {
+                return {
+                  ...ex,
+                  status: 'revogada' as const,
+                  revokedByUserId: currentUser.id,
+                  revokedByName: currentUser.name,
+                  revokedAt: now,
+                  revocationReason:
+                    mode === 'cancelar'
+                      ? `Licença ${existing.id} cancelada: ${cleanReason}`
+                      : `Licença ${existing.id} encerrada antes do início: ${cleanReason}`,
+                  updatedAt: now,
+                };
+              }
+              return {
+                ...ex,
+                endDate: finalEndDate,
+                notes: `${ex.notes ? `${ex.notes} ` : ''}Vigência ajustada pelo regresso antecipado (${formatDateAO(finalEndDate)}): ${cleanReason}`,
+                updatedAt: now,
+              };
+            })
+          : prev.quotaExemptions || [],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    const linkedUser = curState.users.find(
+      (u) =>
+        u.linkedMemberId === existing.memberId ||
+        (existing.memberManualNumber && u.manualNumber === existing.memberManualNumber)
+    );
+    if (linkedUser) {
+      addNotification({
+        title:
+          mode === 'encerrar'
+            ? 'Licença Encerrada (Regresso)'
+            : 'Licença Temporária Cancelada',
+        message:
+          mode === 'encerrar'
+            ? `A sua licença (${existing.id}) foi encerrada em ${formatDateAO(finalEndDate)}. A cobrança normal de quotas retoma após esta data.`
+            : `A sua licença (${existing.id}) foi cancelada. Motivo: ${cleanReason}`,
+        category: 'financial',
+        targetModule: 'member_portal',
+        recipientUserId: linkedUser.id,
+        targetMemberId: existing.memberId,
+        isConfidential: true,
+        priority: 'normal',
+      });
+    }
+
+    if (existing.linkedExemptionId) {
+      addNotification({
+        title:
+          mode === 'encerrar'
+            ? 'Regresso de Licença · Pausa de Quotas Ajustada'
+            : 'Licença Cancelada · Pausa de Quotas Revogada',
+        message: `${currentUser.name} ${mode === 'encerrar' ? `encerrou a licença ${existing.id} em ${formatDateAO(finalEndDate)}` : `cancelou a licença ${existing.id}`} (${existing.memberName}). Isenção ${existing.linkedExemptionId} ${shouldRevokeExemption ? 'revogada' : `encerrada em ${formatDateAO(finalEndDate)}`}.`,
+        category: 'financial',
+        targetModule: 'treasury',
+        targetId: existing.linkedExemptionId,
+        recipientRoles: ['tesoureiro', 'diretor', 'admin_tecnico'],
+        priority: 'normal',
+      });
+    }
+
+    logAction(
+      canApp ? 'treasury' : 'members',
+      mode === 'encerrar' ? 'ENCERRAMENTO_LICENCA_TEMPORARIA' : 'CANCELAMENTO_LICENCA_TEMPORARIA',
+      `Licença ${existing.id} (${existing.memberName}) ${mode === 'encerrar' ? `encerrada em ${formatDateAO(finalEndDate)}` : 'cancelada'} por ${currentUser.name}. Motivo: ${cleanReason}`,
+      existing.id,
+      existing.memberName,
+      cleanReason
+    );
+
+    return { success: true, leave: updatedLeave };
+  };
+
   const computeActivityExpenseAggregates = (
     activityId: string,
     linkedExpenseId: string | undefined,
@@ -11014,7 +11674,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
-  const toggleAttendance = (activityId: string, memberId: string, present: boolean, notes?: string) => {
+  const toggleAttendance = (activityId: string, memberId: string, present: boolean, notes?: string, justified?: boolean) => {
     if (!can('activities', 'EDIT')) return;
 
     const curState = stateRef.current;
@@ -11036,9 +11696,15 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activities: prev.activities.map((act) => {
           if (act.id === activityId) {
             const existing = act.attendees.filter((att) => att.memberId !== memberId);
+            const nextEntry = {
+              memberId,
+              present,
+              ...(justified && !present ? { justified: true } : {}),
+              notes,
+            };
             return {
               ...act,
-              attendees: [...existing, { memberId, present, notes }],
+              attendees: [...existing, nextEntry],
             };
           }
           return act;
@@ -11048,7 +11714,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
   };
 
-  const batchToggleAttendance = (activityId: string, memberIds: string[], present: boolean) => {
+  const batchToggleAttendance = (
+    activityId: string,
+    memberIds: string[],
+    present: boolean,
+    notes?: string,
+    justified?: boolean
+  ) => {
     if (!can('activities', 'EDIT')) {
       return { success: false, error: 'Sem permissão para registar presenças.' };
     }
@@ -11078,13 +11750,18 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const now = getNowISOString();
+    const actionLabel = present
+      ? 'Presente'
+      : justified
+      ? 'Falta Justificada (Licença)'
+      : 'Ausente';
     const auditEntry = createAuditLog(
       currentUser.id,
       currentUser.name,
       currentUser.role,
       'activities',
       'CHAMADA_EM_LOTE',
-      `Chamada em lote (${present ? 'Presente' : 'Ausente'}) aplicada a ${eligibleMemberIds.length} membro(s) em "${targetAct.title}".`,
+      `Chamada em lote (${actionLabel}) aplicada a ${eligibleMemberIds.length} membro(s) em "${targetAct.title}".`,
       activityId,
       targetAct.title
     );
@@ -11093,7 +11770,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (prev) => ({
         ...prev,
         updatedAt: now,
-        activities: applyBatchAttendanceToActivities(prev.activities, activityId, eligibleMemberIds, present),
+        activities: applyBatchAttendanceToActivities(
+          prev.activities,
+          activityId,
+          eligibleMemberIds,
+          present,
+          notes,
+          justified
+        ),
         auditLogs: [auditEntry, ...prev.auditLogs],
       }),
       { saveLocal: true, pushCloud: true }
@@ -15834,6 +16518,57 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
   };
 
+  const updateShareMessageTemplates = (
+    templates: Partial<Record<'nova' | 'reconfirmacao' | 'estado' | 'portal', string>>
+  ): { success: boolean; error?: string } => {
+    const allowed =
+      currentUser.role === 'admin_tecnico' ||
+      currentUser.role === 'diretor' ||
+      currentUser.role === 'secretario' ||
+      can('settings', 'EDIT') ||
+      can('members', 'EDIT');
+    if (!allowed) {
+      return {
+        success: false,
+        error: 'Sem permissão para atualizar os modelos de convite partilhados.',
+      };
+    }
+
+    const sanitized: Partial<Record<'nova' | 'reconfirmacao' | 'estado' | 'portal', string>> = {};
+    (['nova', 'reconfirmacao', 'estado', 'portal'] as const).forEach((mode) => {
+      const value = templates[mode];
+      if (typeof value === 'string') {
+        sanitized[mode] = value;
+      }
+    });
+
+    const now = getNowISOString();
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'settings',
+      'ATUALIZACAO_MODELOS_CONVITE',
+      'Modelos personalizados de convite de inscrição/reconfirmação atualizados e sincronizados para a equipa.'
+    );
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        settings: {
+          ...prev.settings,
+          shareMessageTemplates: {
+            ...(prev.settings.shareMessageTemplates || {}),
+            ...sanitized,
+          },
+        },
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+    return { success: true };
+  };
+
   const openNewFiscalYear = (year: number) => {
     if (!can('settings', 'ADMIN')) {
       return { success: false, error: 'Apenas o Administrador Técnico tem autorização para abrir um novo ano fiscal.' };
@@ -18091,6 +18826,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cancelQuotaAgreement,
         createQuotaExemption,
         revokeQuotaExemption,
+        requestTemporaryLeave,
+        approveTemporaryLeave,
+        rejectTemporaryLeave,
+        endOrCancelTemporaryLeave,
         createExpense,
         approveExpense,
         rejectExpense,
@@ -18161,6 +18900,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         toggleUserActive,
         deleteUserAccount,
         updateSettings,
+        updateShareMessageTemplates,
         openNewFiscalYear,
         manualPasswordReset,
         requestPasswordReset,

@@ -557,7 +557,8 @@ export function applyBatchAttendanceToActivities(
   activityId: string,
   memberIds: string[],
   present: boolean,
-  notes?: string
+  notes?: string,
+  justified?: boolean
 ): ClubActivity[] {
   const uniqueIds = Array.from(new Set(memberIds.filter(Boolean)));
   if (uniqueIds.length === 0) return activities;
@@ -569,9 +570,15 @@ export function applyBatchAttendanceToActivities(
     const existingById = new Map((act.attendees || []).map((att) => [att.memberId, att]));
     const updatedEntries = uniqueIds.map((memberId) => {
       const prev = existingById.get(memberId);
+      const nextJustified = present
+        ? false
+        : justified !== undefined
+        ? justified
+        : prev?.justified;
       return {
         memberId,
         present,
+        ...(nextJustified ? { justified: true } : {}),
         notes: notes !== undefined ? notes : prev?.notes,
       };
     });

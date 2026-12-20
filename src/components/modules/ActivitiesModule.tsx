@@ -62,6 +62,7 @@ import {
 import { getMemberTeamLabel } from '../../services/accountSyncService';
 import { resolveMinuteOfficers } from '../../utils/documentSigner';
 import { resolveDefaultInflowAccount } from '../../services/quotaService';
+import { getActiveLeaveForMember } from '../../services/temporaryLeaveService';
 import {
   ACTIVITY_TYPE_COLORS,
   canActivityHaveMinute,
@@ -976,6 +977,17 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
   const attendanceAbsentCount = attendanceTotalCount - attendancePresentCount;
   const attendanceRate = attendanceTotalCount > 0 ? Math.round((attendancePresentCount / attendanceTotalCount) * 100) : 0;
 
+  // Data de referência para verificar licenças temporárias ativas na chamada
+  const attendanceReferenceDate = attendanceActivity
+    ? getActivityDateOnly(attendanceActivity.startDate)
+    : getTodayISODate();
+
+  const membersOnLeaveInAttendance = attendanceActivity
+    ? filteredAttendanceMembers.filter((m) =>
+        Boolean(getActiveLeaveForMember(state.temporaryLeaves, m, attendanceReferenceDate))
+      )
+    : [];
+
   // Ações em Lote para Presenças (operação atómica única)
   const handleBatchAttendance = (present: boolean) => {
     if (!attendanceActivity || filteredAttendanceMembers.length === 0) return;
@@ -983,6 +995,24 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
       attendanceActivity.id,
       filteredAttendanceMembers.map((m) => m.id),
       present
+    );
+  };
+
+  const handleJustifyMembersOnLeave = () => {
+    if (!attendanceActivity || membersOnLeaveInAttendance.length === 0) return;
+    const toJustifyIds = membersOnLeaveInAttendance
+      .filter((m) => {
+        const rec = attendanceActivity.attendees?.find((att) => att.memberId === m.id);
+        return !rec?.present;
+      })
+      .map((m) => m.id);
+    if (toJustifyIds.length === 0) return;
+    batchToggleAttendance(
+      attendanceActivity.id,
+      toJustifyIds,
+      false,
+      'Justificada por Licença Temporária ativa',
+      true
     );
   };
 
@@ -995,7 +1025,7 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
     );
     const totalEvents = eligibleActivities.length;
     const attendedEvents = eligibleActivities.filter((act) =>
-      act.attendees?.some((att) => att.memberId === m.id && att.present)
+      act.attendees?.some((att) => att.memberId === m.id && (att.present || att.justified))
     ).length;
     const rate = totalEvents > 0 ? Math.round((attendedEvents / totalEvents) * 100) : 0;
 
@@ -2749,7 +2779,18 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
 
                 {/* Botões de Ações em Lote */}
                 {can('activities', 'EDIT') && (
-                  <div className="flex items-center gap-2 shrink-0 border-t md:border-t-0 pt-3 md:pt-0 border-slate-100">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 border-t md:border-t-0 pt-3 md:pt-0 border-slate-100">
+                    {membersOnLeaveInAttendance.length > 0 && (
+                      <button
+                        onClick={handleJustifyMembersOnLeave}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg shadow-xs transition-colors cursor-pointer"
+                        title="Justificar automaticamente as faltas dos membros com Licença Temporária ativa nesta data"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Justificar Em Licença ({membersOnLeaveInAttendance.length})</span>
+                      </button>
+                    )}
+
                     <button
                       onClick={() => handleBatchAttendance(true)}
                       className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors cursor-pointer"
@@ -2805,40 +2846,67 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
                     {filteredAttendanceMembers.map((m) => {
                       const record = attendanceActivity.attendees?.find((att) => att.memberId === m.id);
                       const isPresent = record?.present || false;
+                      const isJustified = !isPresent && Boolean(record?.justified);
+                      const activeLeave = getActiveLeaveForMember(
+                        state.temporaryLeaves,
+                        m,
+                        attendanceReferenceDate
+                      );
 
                       return (
                         <div
                           key={m.id}
                           className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                            isPresent ? 'bg-emerald-50/30' : 'hover:bg-slate-50'
+                            isPresent
+                              ? 'bg-emerald-50/30'
+                              : isJustified
+                              ? 'bg-amber-50/40'
+                              : activeLeave
+                              ? 'bg-amber-50/20'
+                              : 'hover:bg-slate-50'
                           }`}
                         >
                           <div className="flex items-center gap-3">
                             <div
                               className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-xs shadow-xs ${
-                                isPresent ? 'bg-emerald-100 text-emerald-900 border border-emerald-300' : 'bg-slate-100 text-slate-600'
+                                isPresent
+                                  ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                                  : isJustified || activeLeave
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                  : 'bg-slate-100 text-slate-600'
                               }`}
                             >
                               {m.fullName.split(' ').map((n) => n[0]).slice(0, 2).join('')}
                             </div>
 
                             <div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <h4 className="text-xs font-bold text-slate-900">{m.fullName}</h4>
                                 <span className="text-[10px] font-mono font-semibold px-2 py-0.5 bg-slate-100 text-slate-600 rounded">
                                   {m.manualNumber}
                                 </span>
+                                {activeLeave && (
+                                  <span className="text-[10px] font-semibold text-amber-800">
+                                    Em Licença até {formatDateAO(activeLeave.endDate)}
+                                  </span>
+                                )}
                               </div>
 
-                              <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-2">
+                              <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-2 flex-wrap">
                                 <span className="capitalize text-blue-900 font-semibold">{m.category}</span>
                                 <span>·</span>
                                 <span>Equipa: {getMemberTeamLabel(m, state.users)}</span>
+                                {isJustified && record?.notes && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="text-amber-700 font-medium">{record.notes}</span>
+                                  </>
+                                )}
                               </div>
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <button
                               onClick={() => setSelectedMemberForHistory(m.id)}
                               className="px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-blue-900 hover:bg-blue-50 rounded transition-colors flex items-center gap-1 cursor-pointer"
@@ -2848,12 +2916,32 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
                               <span>Histórico</span>
                             </button>
 
+                            {can('activities', 'EDIT') && activeLeave && !isPresent && !isJustified && (
+                              <button
+                                onClick={() =>
+                                  toggleAttendance(
+                                    attendanceActivity.id,
+                                    m.id,
+                                    false,
+                                    `Justificada por Licença Temporária (${activeLeave.id}) até ${formatDateAO(activeLeave.endDate)}`,
+                                    true
+                                  )
+                                }
+                                className="px-3 py-1.5 text-[11px] font-bold rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 transition-colors cursor-pointer"
+                                title="Justificar ausência devido à Licença Temporária ativa"
+                              >
+                                Justificar
+                              </button>
+                            )}
+
                             {can('activities', 'EDIT') ? (
                               <button
                                 onClick={() => toggleAttendance(attendanceActivity.id, m.id, !isPresent)}
                                 className={`px-4 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-xs ${
                                   isPresent
                                     ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                                    : isJustified
+                                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
                                     : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300'
                                 }`}
                               >
@@ -2861,6 +2949,11 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
                                   <>
                                     <CheckCircle2 className="w-4 h-4 text-white" />
                                     <span>[ ✓ Presente ]</span>
+                                  </>
+                                ) : isJustified ? (
+                                  <>
+                                    <ShieldCheck className="w-4 h-4 text-white" />
+                                    <span>[ Justificada ]</span>
                                   </>
                                 ) : (
                                   <>
@@ -2872,10 +2965,14 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
                             ) : (
                               <span
                                 className={`px-3 py-1 rounded text-xs font-bold ${
-                                  isPresent ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
+                                  isPresent
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : isJustified
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-100 text-slate-600'
                                 }`}
                               >
-                                {isPresent ? 'Presente' : 'Ausente'}
+                                {isPresent ? 'Presente' : isJustified ? 'Justificada' : 'Ausente'}
                               </span>
                             )}
                           </div>

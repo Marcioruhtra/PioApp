@@ -84,6 +84,7 @@ import { isMemberNumberUnique, findPotentialDuplicateMember } from '../../servic
 import { MemberDigitalCardModal } from '../common/MemberDigitalCardModal';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentViewerModal';
+import { PhonePrefixInput } from '../common/PhonePrefixInput';
 import { Base64PdfFrame } from '../common/Base64PdfFrame';
 import { MemberDossierModal } from '../members/MemberDossierModal';
 import { MemberRegistrationForm } from '../members/MemberRegistrationForm';
@@ -91,6 +92,13 @@ import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
 import { BatchMemberPrintModal } from '../members/BatchMemberPrintModal';
 import { EnrollmentCertificatePrintModal } from '../members/EnrollmentCertificatePrintModal';
 import { EnrollmentSharePosterModal } from '../members/EnrollmentSharePosterModal';
+import { TemporaryLeavesModal } from '../members/TemporaryLeavesModal';
+import {
+  getActiveLeaveForMember,
+  getPendingTemporaryLeavesCount,
+  hasApproveTemporaryLeavePermission,
+  hasRequestTemporaryLeavePermission,
+} from '../../services/temporaryLeaveService';
 import { EnrollmentSideBySideModal } from '../members/EnrollmentSideBySideModal';
 import {
   EnrollmentVerificationChecklist,
@@ -216,6 +224,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     decideViceSecretaryAuthorization,
     grantViceSecretaryMinutePermission,
     requestViceSecretaryMinutePermission,
+    updateShareMessageTemplates,
   } = useClub();
 
   const isAdmin = currentUser.role === 'admin_tecnico' || can('audit', 'ADMIN');
@@ -379,6 +388,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
   });
   const [viewingEnrollment, setViewingEnrollment] = useState<MemberEnrollmentRequest | null>(null);
   const [isSharePosterModalOpen, setIsSharePosterModalOpen] = useState(false);
+  const [isTemporaryLeavesModalOpen, setIsTemporaryLeavesModalOpen] = useState(false);
   const [inspectingReconfReview, setInspectingReconfReview] = useState<MemberReconfirmationReviewRequest | null>(null);
   const [rejectingReconfReview, setRejectingReconfReview] = useState<MemberReconfirmationReviewRequest | null>(null);
   const [rejectReconfReviewReason, setRejectReconfReviewReason] = useState('');
@@ -828,7 +838,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
         : {}),
       emergencyContact: {
         name: editFormData.emergencyName.trim() || editingMember.emergencyContact?.name || editFormData.fullName.trim(),
-        relationship: editFormData.emergencyRelationship.trim() || editingMember.emergencyContact?.relationship || 'Contacto Próprio',
+        relationship: editingMember.emergencyContact?.relationship || '',
         phone: editFormData.emergencyPhone.trim() || editingMember.emergencyContact?.phone || editFormData.phone.trim(),
       },
     };
@@ -1151,7 +1161,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       unitOrTeam: formData.unitOrTeam.trim(),
       emergencyContact: {
         name: formData.emergencyName?.trim() || formData.fullName.trim(),
-        relationship: formData.emergencyRelationship?.trim() || 'Contacto Próprio',
+        relationship: formData.emergencyRelationship?.trim() || '',
         phone: formData.emergencyPhone?.trim() || formData.phone.trim(),
         phoneVerified: false,
       },
@@ -1689,6 +1699,24 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
             >
               <Building className="w-3.5 h-3.5" />
               <span>Gerir Equipas e Membros</span>
+            </button>
+          )}
+
+          {(hasRequestTemporaryLeavePermission(currentUser.role, state.settings.permissionsMatrix) ||
+            hasApproveTemporaryLeavePermission(currentUser.role, state.settings.permissionsMatrix)) && (
+            <button
+              type="button"
+              onClick={() => setIsTemporaryLeavesModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Gerir licenças temporárias e pedidos de pausa automática de quotas"
+            >
+              <Clock className="w-3.5 h-3.5 text-blue-900" />
+              <span>Licenças Temporárias</span>
+              {getPendingTemporaryLeavesCount(state.temporaryLeaves) > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-amber-600 text-white tabular-nums">
+                  {getPendingTemporaryLeavesCount(state.temporaryLeaves)}
+                </span>
+              )}
             </button>
           )}
         </div>
@@ -2264,6 +2292,15 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                               ? 'Transferido'
                               : 'Arquivado'}
                           </span>
+                          {(() => {
+                            const activeLeave = getActiveLeaveForMember(state.temporaryLeaves, member);
+                            if (!activeLeave) return null;
+                            return (
+                              <div className="text-[10px] font-semibold text-blue-800 mt-0.5 tabular-nums">
+                                Em Licença até {formatDateAO(activeLeave.endDate)}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="inline-flex items-center gap-1">
@@ -6535,15 +6572,17 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 border-b border-slate-100 pb-1">
                 2. Contactos e Residência
               </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="sm:col-span-2">
                   <label className="block text-slate-700 font-semibold mb-1">Telefone</label>
-                  <input
-                    type="tel"
+                  <PhonePrefixInput
                     value={editFormData.phone}
-                    onChange={(e) => setEditFormData({ ...editFormData, phone: e.target.value })}
-                    className="w-full p-2 border border-slate-200 rounded"
+                    onChange={(phone) => setEditFormData({ ...editFormData, phone })}
                     required
+                    placeholder="9XX XXX XXX"
+                    ariaLabelPrefix="Telefone Principal"
+                    selectClassName="w-28 px-2 py-2 rounded border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-2 focus:ring-blue-500"
+                    inputClassName="px-3 py-2 rounded border border-slate-200 bg-white text-slate-900 text-xs focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
                 <div>
@@ -6647,7 +6686,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 border-b border-slate-100 pb-1">
                 4. Contacto de Emergência e Dados Médicos
               </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="block text-slate-700 font-semibold mb-1">
                     Contacto de Emergência <span className="text-slate-400 font-normal">(Opcional)</span>
@@ -6662,25 +6701,16 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                 </div>
                 <div>
                   <label className="block text-slate-700 font-semibold mb-1">
-                    Relação / Parentesco <span className="text-slate-400 font-normal">(Opcional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Ex: Familiar, Contacto Próprio"
-                    value={editFormData.emergencyRelationship}
-                    onChange={(e) => setEditFormData({ ...editFormData, emergencyRelationship: e.target.value })}
-                    className="w-full p-2 border border-slate-200 rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">
                     Telefone de Emergência <span className="text-slate-400 font-normal">(Opcional)</span>
                   </label>
-                  <input
-                    type="tel"
+                  <PhonePrefixInput
                     value={editFormData.emergencyPhone}
-                    onChange={(e) => setEditFormData({ ...editFormData, emergencyPhone: e.target.value })}
-                    className="w-full p-2 border border-slate-200 rounded"
+                    onChange={(emergencyPhone) => setEditFormData({ ...editFormData, emergencyPhone })}
+                    required={false}
+                    placeholder="9XX XXX XXX"
+                    ariaLabelPrefix="Telefone de Emergência"
+                    selectClassName="w-28 px-2 py-2 rounded border border-slate-200 bg-white text-slate-900 text-xs font-medium focus:ring-2 focus:ring-blue-500"
+                    inputClassName="px-3 py-2 rounded border border-slate-200 bg-white text-slate-900 text-xs focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
                 <div>
@@ -6703,7 +6733,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                     <option value="AB-">AB-</option>
                   </select>
                 </div>
-                <div className="sm:col-span-2">
+                <div>
                   <label className="block text-slate-700 font-semibold mb-1">Alergias ou Cuidados Médicos</label>
                   <input
                     type="text"
@@ -8969,6 +8999,23 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
         feeRequired={state.settings.enrollmentConfig?.enrollmentFeeRequired}
         feeTitle={state.settings.enrollmentConfig?.enrollmentFeeTitle}
         feeAmountInCents={state.settings.enrollmentConfig?.enrollmentFeeAmountInCents}
+        savedTemplates={state.settings.shareMessageTemplates}
+        canSaveSharedTemplates={
+          currentUser.role === 'admin_tecnico' ||
+          currentUser.role === 'diretor' ||
+          currentUser.role === 'secretario' ||
+          can('settings', 'EDIT') ||
+          can('members', 'EDIT')
+        }
+        onSaveSharedTemplates={updateShareMessageTemplates}
+      />
+
+      {/* MODAL: Licenças Temporárias (Secretaria <-> Tesouraria) */}
+      <TemporaryLeavesModal
+        isOpen={isTemporaryLeavesModalOpen}
+        onClose={() => setIsTemporaryLeavesModalOpen(false)}
+        origin="secretaria"
+        onFeedback={showFeedback}
       />
     </div>
   );

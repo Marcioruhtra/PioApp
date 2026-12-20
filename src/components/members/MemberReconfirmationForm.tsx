@@ -771,12 +771,6 @@ export const MemberReconfirmationForm: React.FC<MemberReconfirmationFormProps> =
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">Relação / Parentesco:</span>
-                    <span className="font-semibold text-slate-900 dark:text-white text-right">
-                      {member.emergencyContact?.relationship?.trim() || 'Contacto Próprio'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
                     <span className="text-slate-500 dark:text-slate-400">Tel. Emergência:</span>
                     <span className="font-semibold text-slate-900 dark:text-white text-right">
                       {member.emergencyContact?.phone?.trim() || member.phone || '—'}

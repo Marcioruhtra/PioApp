@@ -56,6 +56,20 @@ import {
   canViewMonthlyClosingTab,
 } from '../src/services/permissionService';
 import {
+  buildExemptionFromApprovedLeave,
+  getActiveLeaveForMember,
+  getExpiringTemporaryLeaves,
+  getPendingTemporaryLeavesCount,
+  hasApproveTemporaryLeavePermission,
+  hasOverlappingTemporaryLeave,
+  hasRequestTemporaryLeavePermission,
+} from '../src/services/temporaryLeaveService';
+import {
+  arePhonesEquivalent,
+  formatPhoneWithPrefix,
+  splitPhonePrefix,
+} from '../src/utils/phone';
+import {
   MemberRegistrationFormData,
   findDuplicateEnrollmentByBI,
   normalizeIdentityCardNumber,
@@ -9547,6 +9561,318 @@ function runTests() {
       postAmnestySummary96.totalWaivedInCents === 400000 &&
       postAmnestySummary96.status === 'regularizado',
     "Modo 'anistia_perdao' no regresso regulariza integralmente o saldo devedor anterior com rastreabilidade na Tesouraria"
+  );
+
+  console.log("\n=== TESTE 97: Licença Temporária (Secretaria) com Pausa Automática de Quotas (Tesouraria) ===");
+  assert(
+    hasRequestTemporaryLeavePermission('secretario') &&
+      hasRequestTemporaryLeavePermission('vice_secretario') &&
+      !hasApproveTemporaryLeavePermission('secretario') &&
+      hasApproveTemporaryLeavePermission('tesoureiro') &&
+      hasApproveTemporaryLeavePermission('diretor') &&
+      !hasApproveTemporaryLeavePermission('vice_tesoureiro') &&
+      !hasApproveTemporaryLeavePermission('membro'),
+    "Permissões separam registo pela Secretaria/Vice-Secretário e aprovação da pausa de quotas pela Tesouraria/Direção"
+  );
+
+  const member97: Member = {
+    ...reactivatedRes96.member!,
+    id: 'MBR-97',
+    manualNumber: 'EBX-9700',
+    fullName: 'Daniela Licença Teste',
+    status: 'ativo',
+    joinedDate: '2026-01-01',
+    quotaCarryOver: undefined,
+  };
+  const pendingLeave97 = {
+    id: 'LIC-2026-0001',
+    memberId: member97.id,
+    memberName: member97.fullName,
+    memberManualNumber: member97.manualNumber,
+    category: 'estudo' as const,
+    startDate: '2026-01-12',
+    endDate: '2026-02-01',
+    reason: 'Curso intensivo fora da província',
+    pauseQuotasRequested: true,
+    status: 'pendente_tesouraria' as const,
+    requestedByUserId: 'USR-SEC',
+    requestedByName: 'Secretária Oficial',
+    requestedByRole: 'secretario' as const,
+    requestedAt: '2026-01-10T10:00:00Z',
+  };
+
+  assert(
+    Boolean(
+      hasOverlappingTemporaryLeave([pendingLeave97], member97, '2026-01-20', '2026-02-10')
+    ) &&
+      !hasOverlappingTemporaryLeave([pendingLeave97], member97, '2026-02-02', '2026-02-20'),
+    "Detetor de sobreposição impede duas licenças simultâneas e permite datas consecutivas"
+  );
+
+  // Antes da aprovação, quotas NÃO são pausadas
+  const summaryBeforeLeave97 = calculateMemberQuotaSummary(
+    member97,
+    quotaCfg94,
+    demoReset91.fees,
+    [],
+    '2026-02-08',
+    [],
+    []
+  );
+  // Domingos entre 2026-01-01 e 2026-02-08: 04/01, 11/01, 18/01, 25/01, 01/02, 08/02 = 6 domingos
+  assert(
+    summaryBeforeLeave97.periodsCharged === 6 &&
+      summaryBeforeLeave97.balanceDueInCents === 6 * quotaCfg94.amountInCents,
+    "Antes da aprovação da Tesouraria as quotas continuam sendo calculadas normalmente"
+  );
+
+  // Aprovação gera isenção automática ligada à licença (congela 18/01, 25/01 e 01/02 = 3 domingos)
+  const autoExemption97 = buildExemptionFromApprovedLeave({
+    leave: pendingLeave97,
+    exemptionId: 'BLQ-2026-0097',
+    reviewer: { id: 'USR-TES', name: 'Tesoureiro Geral', role: 'tesoureiro' },
+    nowISO: '2026-01-11T09:00:00Z',
+  });
+  const approvedLeave97 = {
+    ...pendingLeave97,
+    status: 'aprovada' as const,
+    linkedExemptionId: autoExemption97.id,
+  };
+  const summaryWithLeave97 = calculateMemberQuotaSummary(
+    member97,
+    quotaCfg94,
+    demoReset91.fees,
+    [],
+    '2026-02-08',
+    [],
+    [autoExemption97]
+  );
+  assert(
+    autoExemption97.kind === 'isencao_total' &&
+      autoExemption97.linkedLeaveId === pendingLeave97.id &&
+      summaryWithLeave97.totalExemptionDiscountInCents === 3 * quotaCfg94.amountInCents &&
+      summaryWithLeave97.balanceDueInCents === 3 * quotaCfg94.amountInCents,
+    "Aprovação da licença gera isenção automática e pausa exatamente os domingos dentro do período aprovado"
+  );
+
+  // Regresso antecipado em 2026-01-19 mantém apenas 18/01 pausado (1 domingo) e retoma 25/01, 01/02, 08/02
+  const shortenedExemption97 = { ...autoExemption97, endDate: '2026-01-19' };
+  const summaryAfterEarlyReturn97 = calculateMemberQuotaSummary(
+    member97,
+    quotaCfg94,
+    demoReset91.fees,
+    [],
+    '2026-02-08',
+    [],
+    [shortenedExemption97]
+  );
+  assert(
+    summaryAfterEarlyReturn97.totalExemptionDiscountInCents === 1 * quotaCfg94.amountInCents &&
+      summaryAfterEarlyReturn97.balanceDueInCents === 5 * quotaCfg94.amountInCents,
+    "Regresso antecipado ajusta a pausa de quotas preservando domingos já gozados e retomando cobrança a seguir"
+  );
+
+  // Painel pendente alerta Tesouraria sobre licença pendente e Dossiê agrega a licença na linha do tempo
+  const pendingState97 = {
+    ...demoReset91,
+    members: [member97],
+    temporaryLeaves: [pendingLeave97, approvedLeave97],
+    quotaExemptions: [autoExemption97],
+  };
+  const treasurerActions97 = buildRolePendingActions({
+    state: pendingState97,
+    currentUser: {
+      id: 'USR-TES',
+      name: 'Tesoureiro',
+      email: 'tes@clube.ao',
+      role: 'tesoureiro',
+      active: true,
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+  });
+  const dossier97 = buildMemberDossierData(member97, pendingState97, '2026-01-20');
+  const cleaned97 = cleanSystemStorageSpace(
+    {
+      ...pendingState97,
+      temporaryLeaves: [
+        pendingLeave97,
+        { ...approvedLeave97, id: 'LIC-2026-FUTURE', startDate: '2099-01-01', endDate: '2099-02-01' },
+        { ...approvedLeave97, id: 'LIC-2026-PAST', status: 'rejeitada' as const, startDate: '2020-01-01', endDate: '2020-02-01' },
+      ],
+    },
+    {
+      id: 'USR-ADM',
+      name: 'Admin',
+      email: 'admin@clube.ao',
+      role: 'admin_tecnico',
+      active: true,
+      createdAt: '2026-01-01T00:00:00Z',
+    }
+  );
+  assert(
+    getPendingTemporaryLeavesCount([pendingLeave97]) === 1 &&
+      Boolean(getActiveLeaveForMember([approvedLeave97], member97, '2026-01-20')) &&
+      treasurerActions97.some((a) => a.id === 'pending-treasury-temporary-leaves') &&
+      dossier97.temporaryLeaves.length === 2 &&
+      dossier97.timeline.some((ev) => ev.id === `ML-LIC-${approvedLeave97.id}`) &&
+      (cleaned97.temporaryLeaves || []).some((lv) => lv.id === 'LIC-2026-0001') &&
+      (cleaned97.temporaryLeaves || []).some((lv) => lv.id === 'LIC-2026-FUTURE') &&
+      !(cleaned97.temporaryLeaves || []).some((lv) => lv.id === 'LIC-2026-PAST'),
+    "Alertas da Tesouraria, Dossiê Histórico e Limpeza da Nuvem preservam e refletem corretamente as licenças temporárias"
+  );
+
+  // TESTE 98: Prefixo internacional de telefone, comparação inteligente, alertas de fim de licença e justificação em lote
+  console.log("\nTESTE 98: Telefone internacional, deteção inteligente de duplicados, alertas de regresso e chamada justificada");
+  const splitAO = splitPhonePrefix('+244 923 000 111');
+  const splitPT = splitPhonePrefix('00351 912 345 678');
+  const splitLocal = splitPhonePrefix('923 000 111');
+  assert(
+    splitAO.prefix === '+244' &&
+      splitAO.localNumber === '923 000 111' &&
+      splitPT.prefix === '+351' &&
+      splitPT.localNumber === '912 345 678' &&
+      splitLocal.prefix === '+244' &&
+      splitLocal.localNumber === '923 000 111' &&
+      formatPhoneWithPrefix('+351', '912 345 678') === '+351 912 345 678' &&
+      formatPhoneWithPrefix('+244', '   ') === '',
+    "splitPhonePrefix e formatPhoneWithPrefix normalizam prefixos internacionais e preservam campos vazios"
+  );
+
+  assert(
+    arePhonesEquivalent('+244 923 000 111', '923000111') &&
+      arePhonesEquivalent('00244 923-000-111', '923 000 111') &&
+      arePhonesEquivalent('+351 912 345 678', '00351912345678') &&
+      !arePhonesEquivalent('+244 923 000 111', '+351 923 000 111') &&
+      !arePhonesEquivalent('1234', '1234') &&
+      !arePhonesEquivalent('', '+244 923 000 111'),
+    "arePhonesEquivalent reconhece equivalências com/sem prefixo sem falsos positivos entre países distintos"
+  );
+
+  const dupByPhone98 = findPotentialDuplicateMember(
+    '999999999LA999',
+    'Pessoa Diferente',
+    '1990-01-01',
+    [{ ...member97, id: 'MEM-TEL-98', phone: '+244 923 000 111', email: 'a@clube.ao', identityCardNumber: '000000001LA001' }],
+    'outro@clube.ao',
+    '923000111'
+  );
+  const req98: MemberEnrollmentRequest = {
+    id: 'INS-98',
+    protocolNumber: 'PROTO-98',
+    manualNumber: 'EMB-98-TEST',
+    fullName: 'Candidato Sem Prefixo',
+    birthDate: '1999-05-05',
+    gender: 'M',
+    identityCardNumber: '888888888LA888',
+    phone: '923 000 111',
+    email: 'cand98@clube.ao',
+    address: 'Luanda',
+    category: 'embaixador',
+    emergencyContact: { name: 'Familiar 98', relationship: '', phone: '+244 924 000 222' },
+    status: 'pendente',
+    submittedAt: '2026-01-10T10:00:00Z',
+  };
+  const reentry98 = detectEnrollmentDuplicatesAndReentry(
+    req98,
+    [{ ...member97, id: 'MEM-TEL-98', phone: '+244 923 000 111', email: 'a@clube.ao', identityCardNumber: '000000001LA001' }],
+    []
+  );
+  assert(
+    dupByPhone98?.id === 'MEM-TEL-98' &&
+      reentry98.memberMatches.some((m) => m.member.id === 'MEM-TEL-98' && m.matchReasons.includes('Mesmo Telefone')),
+    "findPotentialDuplicateMember e detectEnrollmentDuplicatesAndReentry detetam telefones equivalentes com ou sem prefixo"
+  );
+
+  const expiringLeaves98 = getExpiringTemporaryLeaves(
+    [
+      { ...approvedLeave97, id: 'LIC-98-SOON', endDate: '2026-01-25' },
+      { ...approvedLeave97, id: 'LIC-98-TODAY', endDate: '2026-01-20' },
+      { ...approvedLeave97, id: 'LIC-98-LATER', endDate: '2026-01-28' },
+      { ...approvedLeave97, id: 'LIC-98-PAST', endDate: '2026-01-19' },
+      { ...approvedLeave97, id: 'LIC-98-REJ', status: 'rejeitada' as const, endDate: '2026-01-22' },
+    ],
+    '2026-01-20',
+    7
+  );
+  assert(
+    expiringLeaves98.length === 2 &&
+      expiringLeaves98[0].id === 'LIC-98-TODAY' &&
+      expiringLeaves98[1].id === 'LIC-98-SOON',
+    "getExpiringTemporaryLeaves filtra apenas licenças aprovadas a terminar nos próximos 7 dias"
+  );
+
+  const today98 = getTodayISODate();
+  const soonLeaveState98: ClubDatabaseState = {
+    ...pendingState97,
+    temporaryLeaves: [{ ...approvedLeave97, id: 'LIC-98-DASH', startDate: today98, endDate: today98 }],
+  };
+  const secActions98 = buildRolePendingActions({
+    state: soonLeaveState98,
+    currentUser: {
+      id: 'USR-SEC',
+      name: 'Secretário',
+      email: 'sec@clube.ao',
+      role: 'secretario',
+      active: true,
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+  });
+  const tesActions98 = buildRolePendingActions({
+    state: soonLeaveState98,
+    currentUser: {
+      id: 'USR-TES',
+      name: 'Tesoureiro',
+      email: 'tes@clube.ao',
+      role: 'tesoureiro',
+      active: true,
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+  });
+  assert(
+    secActions98.some((a) => a.id === 'expiring-secretary-temporary-leaves') &&
+      tesActions98.some((a) => a.id === 'expiring-treasury-temporary-leaves'),
+    "Dashboard exibe alertas preventivos de licenças a terminar nos próximos 7 dias para Secretaria e Tesouraria"
+  );
+
+  const baseActivity98 = {
+    id: 'ACT-98',
+    title: 'Reunião de Teste',
+    type: 'actividade_regular' as const,
+    department: 'Direção',
+    stage: 'preparacao' as const,
+    startDate: '2026-01-20',
+    location: 'Sede',
+    requiresDirectorApproval: false,
+    costEstimatedInCents: 0,
+    costApprovedInCents: 0,
+    costPaidInCents: 0,
+    attendees: [{ memberId: 'M-1', present: false }],
+    tasks: [],
+    createdAt: '2026-01-10T10:00:00Z',
+  };
+  const justifiedBatch98 = applyBatchAttendanceToActivities(
+    [baseActivity98],
+    'ACT-98',
+    ['M-1'],
+    false,
+    'Justificada por Licença Temporária ativa',
+    true
+  );
+  const justifiedEntry98 = justifiedBatch98[0].attendees.find((a) => a.memberId === 'M-1');
+  const clearedByPresent98 = applyBatchAttendanceToActivities(
+    justifiedBatch98,
+    'ACT-98',
+    ['M-1'],
+    true
+  );
+  const presentEntry98 = clearedByPresent98[0].attendees.find((a) => a.memberId === 'M-1');
+  assert(
+    justifiedEntry98?.present === false &&
+      justifiedEntry98?.justified === true &&
+      justifiedEntry98?.notes === 'Justificada por Licença Temporária ativa' &&
+      presentEntry98?.present === true &&
+      !presentEntry98?.justified,
+    "applyBatchAttendanceToActivities justifica faltas em lote por licença e limpa justificação ao marcar presença"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

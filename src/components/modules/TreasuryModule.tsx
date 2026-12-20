@@ -88,6 +88,12 @@ import {
   getDocumentPreviewKind,
   processProofFile,
 } from '../../utils/fileUpload';
+import { TemporaryLeavesModal } from '../members/TemporaryLeavesModal';
+import {
+  getPendingTemporaryLeavesCount,
+  hasApproveTemporaryLeavePermission,
+  hasRequestTemporaryLeavePermission,
+} from '../../services/temporaryLeaveService';
 import { downloadEnrollmentCompletionCertificatePdf } from '../../utils/officialPdfDownload';
 import { Modal } from '../common/Modal';
 import { EmptyState } from '../common/EmptyState';
@@ -392,6 +398,7 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
 
   // Bolsas, Isenções e Descontos Temporários
   const [isExemptionModalOpen, setIsExemptionModalOpen] = useState(false);
+  const [isTemporaryLeavesModalOpen, setIsTemporaryLeavesModalOpen] = useState(false);
   const [exemptionForm, setExemptionForm] = useState<{
     memberId: string;
     kind: QuotaExemptionKind;
@@ -2015,6 +2022,23 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Bolsas & Isenções ({(state.quotaExemptions || []).filter((e) => e.status === 'ativa').length})</span>
+                </button>
+              )}
+
+              {(hasApproveTemporaryLeavePermission(currentUser.role, state.settings.permissionsMatrix) ||
+                hasRequestTemporaryLeavePermission(currentUser.role, state.settings.permissionsMatrix)) && (
+                <button
+                  type="button"
+                  onClick={() => setIsTemporaryLeavesModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Clock className="w-3.5 h-3.5 text-blue-900" />
+                  <span>Licenças Temporárias</span>
+                  {getPendingTemporaryLeavesCount(state.temporaryLeaves) > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-amber-600 text-white tabular-nums">
+                      {getPendingTemporaryLeavesCount(state.temporaryLeaves)}
+                    </span>
+                  )}
                 </button>
               )}
 
@@ -7753,6 +7777,9 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
                             {formatDateAO(ex.startDate)} até {formatDateAO(ex.endDate)}
                             <span aria-hidden="true"> · </span>
                             {ex.reason}
+                            {ex.linkedLeaveId && (
+                              <span className="font-mono text-blue-800"> · Licença {ex.linkedLeaveId}</span>
+                            )}
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -7822,6 +7849,14 @@ export const TreasuryModule: React.FC<TreasuryModuleProps> = ({ requestedTab }) 
           </div>
         </Modal>
       )}
+
+      {/* MODAL: Licenças Temporárias & Pausa Automática de Quotas */}
+      <TemporaryLeavesModal
+        isOpen={isTemporaryLeavesModalOpen}
+        onClose={() => setIsTemporaryLeavesModalOpen(false)}
+        origin="tesouraria"
+        onFeedback={showFeedback}
+      />
     </div>
   );
 };

@@ -33,6 +33,7 @@ export const CLOUD_STATE_KEYS: (keyof ClubDatabaseState)[] = [
   'quotaWaivers',
   'quotaExemptions',
   'quotaAgreements',
+  'temporaryLeaves',
   'musicItems',
   'enrollmentRequests',
   'reconfirmationRequests',

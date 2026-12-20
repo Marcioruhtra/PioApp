@@ -32,6 +32,11 @@ interface EnrollmentSharePosterModalProps {
   feeRequired?: boolean;
   feeTitle?: string;
   feeAmountInCents?: number;
+  savedTemplates?: Partial<Record<EnrollmentShareTargetMode, string>>;
+  canSaveSharedTemplates?: boolean;
+  onSaveSharedTemplates?: (
+    templates: Record<EnrollmentShareTargetMode, string>
+  ) => { success: boolean; error?: string };
 }
 
 const TARGET_MODE_META: Record<
@@ -85,6 +90,9 @@ export const EnrollmentSharePosterModal: React.FC<EnrollmentSharePosterModalProp
   feeRequired,
   feeTitle,
   feeAmountInCents,
+  savedTemplates,
+  canSaveSharedTemplates = false,
+  onSaveSharedTemplates,
 }) => {
   const defaultMode: EnrollmentShareTargetMode = isEnrollmentsOpen
     ? isReconfirmationOpen
@@ -135,8 +143,9 @@ export const EnrollmentSharePosterModal: React.FC<EnrollmentSharePosterModalProp
 
   const modeMeta = TARGET_MODE_META[targetMode];
 
-  const defaultTemplates: Record<EnrollmentShareTargetMode, string> = {
-    nova: `*${clubName}*
+  const defaultTemplates = useMemo<Record<EnrollmentShareTargetMode, string>>(
+    () => ({
+      nova: `*${clubName}*
 Inscrições Abertas
 
 Submeta a sua ficha oficial de admissão online diretamente no portal do Clube.
@@ -145,7 +154,7 @@ Submeta a sua ficha oficial de admissão online diretamente no portal do Clube.
 
 Aceda diretamente pelo link:
 {link}`,
-    reconfirmacao: `*${clubName}*
+      reconfirmacao: `*${clubName}*
 Reconfirmação de Dados
 
 Atualize os seus dados e confirme a permanência ativa para o novo ciclo.
@@ -154,14 +163,14 @@ Atualize os seus dados e confirme a permanência ativa para o novo ciclo.
 
 Aceda diretamente pelo link:
 {link}`,
-    estado: `*${clubName}*
+      estado: `*${clubName}*
 Consulta de Inscrições
 
 Verifique em tempo real o andamento da sua inscrição, documentos e recibo.
 
 Aceda diretamente pelo link:
 {link}`,
-    portal: `*${clubName}*
+      portal: `*${clubName}*
 Portal de Inscrições e Reconfirmação
 
 Aceda ao formulário de inscrição, reconfirmação anual ou consulta de estado.
@@ -169,33 +178,125 @@ Aceda ao formulário de inscrição, reconfirmação anual ou consulta de estado
 {taxa}
 
 Aceda diretamente pelo link:
-{link}`
+{link}`,
+    }),
+    [clubName]
+  );
+
+  const resolveInitialTemplates = (): Record<EnrollmentShareTargetMode, string> => {
+    let localFallback: Partial<Record<EnrollmentShareTargetMode, string>> = {};
+    try {
+      const saved = localStorage.getItem('CLUBE_SHARE_TEMPLATES_V2');
+      if (saved) localFallback = JSON.parse(saved) || {};
+    } catch {
+      localFallback = {};
+    }
+    return {
+      nova: savedTemplates?.nova ?? localFallback.nova ?? defaultTemplates.nova,
+      reconfirmacao:
+        savedTemplates?.reconfirmacao ??
+        localFallback.reconfirmacao ??
+        defaultTemplates.reconfirmacao,
+      estado: savedTemplates?.estado ?? localFallback.estado ?? defaultTemplates.estado,
+      portal: savedTemplates?.portal ?? localFallback.portal ?? defaultTemplates.portal,
+    };
   };
 
-  const [templates, setTemplates] = useState<Record<EnrollmentShareTargetMode, string>>(() => {
-    try {
-      const saved = localStorage.getItem("CLUBE_SHARE_TEMPLATES_V2");
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return defaultTemplates;
-  });
-
+  const [templates, setTemplates] = useState<Record<EnrollmentShareTargetMode, string>>(
+    resolveInitialTemplates
+  );
+  const [saveFeedback, setSaveFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [isEditingTemplate, setIsEditingTemplate] = useState(false);
+
+  // Sincroniza quando o modal abre ou quando os modelos da nuvem são atualizados por outro utilizador
+  useEffect(() => {
+    if (!isOpen) return;
+    setTemplates({
+      nova: savedTemplates?.nova ?? (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('CLUBE_SHARE_TEMPLATES_V2') || '{}');
+          return parsed?.nova;
+        } catch {
+          return undefined;
+        }
+      })() ?? defaultTemplates.nova,
+      reconfirmacao: savedTemplates?.reconfirmacao ?? (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('CLUBE_SHARE_TEMPLATES_V2') || '{}');
+          return parsed?.reconfirmacao;
+        } catch {
+          return undefined;
+        }
+      })() ?? defaultTemplates.reconfirmacao,
+      estado: savedTemplates?.estado ?? (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('CLUBE_SHARE_TEMPLATES_V2') || '{}');
+          return parsed?.estado;
+        } catch {
+          return undefined;
+        }
+      })() ?? defaultTemplates.estado,
+      portal: savedTemplates?.portal ?? (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('CLUBE_SHARE_TEMPLATES_V2') || '{}');
+          return parsed?.portal;
+        } catch {
+          return undefined;
+        }
+      })() ?? defaultTemplates.portal,
+    });
+    setSaveFeedback(null);
+  }, [
+    isOpen,
+    savedTemplates?.nova,
+    savedTemplates?.reconfirmacao,
+    savedTemplates?.estado,
+    savedTemplates?.portal,
+    defaultTemplates,
+  ]);
 
   useEffect(() => {
     try {
-      localStorage.setItem("CLUBE_SHARE_TEMPLATES_V2", JSON.stringify(templates));
+      localStorage.setItem('CLUBE_SHARE_TEMPLATES_V2', JSON.stringify(templates));
     } catch {}
   }, [templates]);
 
   const currentTemplate = templates[targetMode] || defaultTemplates[targetMode];
+  const syncedTemplateValue = savedTemplates?.[targetMode] ?? defaultTemplates[targetMode];
+  const hasUnsavedTeamChanges = Boolean(
+    onSaveSharedTemplates &&
+      (['nova', 'reconfirmacao', 'estado', 'portal'] as const).some(
+        (mode) => (templates[mode] || defaultTemplates[mode]) !== (savedTemplates?.[mode] ?? defaultTemplates[mode])
+      )
+  );
+  const isCurrentModeCloudSynced = Boolean(savedTemplates?.[targetMode]);
 
   const setCurrentTemplate = (val: string | ((prev: string) => string)) => {
-    setTemplates(prev => {
+    setSaveFeedback(null);
+    setTemplates((prev) => {
       const current = prev[targetMode] || defaultTemplates[targetMode];
-      const nextVal = typeof val === "function" ? val(current) : val;
+      const nextVal = typeof val === 'function' ? val(current) : val;
       return { ...prev, [targetMode]: nextVal };
     });
+  };
+
+  const handleSaveForTeam = () => {
+    if (!onSaveSharedTemplates) return;
+    const res = onSaveSharedTemplates(templates);
+    if (res.success) {
+      setSaveFeedback({
+        type: 'success',
+        text: 'Modelos guardados e sincronizados para toda a equipa.',
+      });
+    } else {
+      setSaveFeedback({
+        type: 'error',
+        text: res.error || 'Não foi possível guardar os modelos.',
+      });
+    }
   };
 
   const shareMessage = useMemo(() => {
@@ -355,7 +456,7 @@ Aceda diretamente pelo link:
             </div>
 
             {isEditingTemplate && (
-              <div className="space-y-2 bg-slate-100 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+              <div className="space-y-2.5 bg-slate-100 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
                   <span className="font-semibold text-slate-800 dark:text-slate-200">Variáveis disponíveis:</span>
                   <button type="button" onClick={() => setCurrentTemplate(t => t + " {clube} ")} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-50 cursor-pointer">{String("{clube}")}</button>
@@ -373,6 +474,36 @@ Aceda diretamente pelo link:
                   onChange={(e) => setCurrentTemplate(e.target.value)}
                   className="w-full p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-xs focus:ring-2 focus:ring-indigo-500 outline-none"
                 />
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                    {saveFeedback ? (
+                      <span className={saveFeedback.type === 'success' ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-rose-600 font-semibold'}>
+                        {saveFeedback.text}
+                      </span>
+                    ) : hasUnsavedTeamChanges ? (
+                      <span className="text-amber-700 dark:text-amber-400 font-medium">
+                        Existem alterações por guardar para toda a equipa.
+                      </span>
+                    ) : isCurrentModeCloudSynced ? (
+                      <span>Sincronizado para Secretaria e Direção em todos os dispositivos.</span>
+                    ) : currentTemplate !== syncedTemplateValue ? (
+                      <span>Personalizado localmente — guarde para partilhar com a equipa.</span>
+                    ) : (
+                      <span>A usar o texto padrão do clube.</span>
+                    )}
+                  </span>
+                  {canSaveSharedTemplates && onSaveSharedTemplates && (
+                    <button
+                      type="button"
+                      onClick={handleSaveForTeam}
+                      disabled={!hasUnsavedTeamChanges}
+                      className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-700 hover:bg-indigo-800 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Guardar para toda a equipa</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

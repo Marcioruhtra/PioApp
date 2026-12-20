@@ -20,10 +20,16 @@ import {
   summarizeQuotaAgreement,
 } from './quotaService';
 import { normalizeActivityType } from '../utils/activityUtils';
-import { evaluateIdentityCardValidity, getTodayISODate } from '../utils/date';
+import { evaluateIdentityCardValidity, formatDateAO, getTodayISODate } from '../utils/date';
 import { formatKz } from '../utils/currency';
 import { hasMemberConfirmedRead, isMemberMessageRecipient } from '../utils/messageUtils';
 import { getUnresolvedRejectedPortalRequests } from './memberRequestService';
+import {
+  getActiveLeaveForMember,
+  getExpiringTemporaryLeaves,
+  getPendingLeavesForMember,
+  getPendingTemporaryLeavesCount,
+} from './temporaryLeaveService';
 
 export interface DashboardPendingActionItem {
   id: string;
@@ -100,6 +106,12 @@ export function buildRolePendingActions(params: {
   const conditionedReconfCount = (state.members || []).filter(
     (m) => m.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria'
   ).length;
+  const pendingTemporaryLeaves = getPendingTemporaryLeavesCount(state.temporaryLeaves);
+  const expiringTemporaryLeaves = getExpiringTemporaryLeaves(
+    state.temporaryLeaves,
+    getTodayISODate(),
+    7
+  );
   const pendingUpdates = (state.requests || []).filter(
     (r) => r.category === 'atualizacao_dados' && (r.status === 'pendente' || r.status === 'em_analise')
   ).length;
@@ -236,6 +248,34 @@ export function buildRolePendingActions(params: {
       });
     }
 
+    if (pendingTemporaryLeaves > 0) {
+      items.push({
+        id: 'pending-director-temporary-leaves',
+        title: 'Licenças Temporárias a Aprovar',
+        description: `${pendingTemporaryLeaves} pedido(s) de licença registado(s) pela Secretaria aguardam aprovação para pausa automática de quotas.`,
+        count: pendingTemporaryLeaves,
+        targetModule: 'treasury',
+        targetTab: 'quotas',
+        actionLabel: 'Analisar Licenças',
+        severity: 'atencao',
+      });
+    }
+
+    if (expiringTemporaryLeaves.length > 0) {
+      items.push({
+        id: 'expiring-director-temporary-leaves',
+        title: 'Licenças Temporárias a Terminar (Próximos 7 dias)',
+        description: `${expiringTemporaryLeaves.length} licença(s) aprovada(s) termina(m) até ${formatDateAO(
+          expiringTemporaryLeaves[expiringTemporaryLeaves.length - 1].endDate
+        )}. A cobrança de quotas será retomada após o regresso.`,
+        count: expiringTemporaryLeaves.length,
+        targetModule: 'members',
+        targetTab: 'list',
+        actionLabel: 'Ver Membros',
+        severity: 'normal',
+      });
+    }
+
     if (pendingEnrollments + pendingReconfs > 0 && canMembersView) {
       items.push({
         id: 'pending-enrollments-director',
@@ -360,6 +400,21 @@ export function buildRolePendingActions(params: {
       });
     }
 
+    if (expiringTemporaryLeaves.length > 0) {
+      items.push({
+        id: 'expiring-secretary-temporary-leaves',
+        title: 'Licenças Temporárias a Terminar (7 dias)',
+        description: `${expiringTemporaryLeaves.length} membro(s) com regresso previsto até ${formatDateAO(
+          expiringTemporaryLeaves[expiringTemporaryLeaves.length - 1].endDate
+        )}. Confirme o retorno ou prolongamento.`,
+        count: expiringTemporaryLeaves.length,
+        targetModule: 'members',
+        targetTab: 'list',
+        actionLabel: 'Gerir Licenças',
+        severity: 'atencao',
+      });
+    }
+
     return items;
   }
 
@@ -387,6 +442,19 @@ export function buildRolePendingActions(params: {
         targetModule: 'members',
         targetTab: 'secretary_vice',
         actionLabel: 'Acompanhar Estado',
+        severity: 'normal',
+      });
+    }
+
+    if (expiringTemporaryLeaves.length > 0) {
+      items.push({
+        id: 'expiring-vice-temporary-leaves',
+        title: 'Licenças Temporárias a Terminar (7 dias)',
+        description: `${expiringTemporaryLeaves.length} membro(s) com regresso previsto nos próximos 7 dias.`,
+        count: expiringTemporaryLeaves.length,
+        targetModule: 'members',
+        targetTab: 'list',
+        actionLabel: 'Ver Licenças',
         severity: 'normal',
       });
     }
@@ -461,6 +529,34 @@ export function buildRolePendingActions(params: {
         targetTab: 'quotas',
         actionLabel: 'Ver Condicionantes',
         severity: 'urgente',
+      });
+    }
+
+    if (pendingTemporaryLeaves > 0) {
+      items.push({
+        id: 'pending-treasury-temporary-leaves',
+        title: 'Licenças Aguardando Pausa de Quotas',
+        description: `${pendingTemporaryLeaves} membro(s) têm pedido de licença temporária da Secretaria aguardando confirmação para pausar quotas.`,
+        count: pendingTemporaryLeaves,
+        targetModule: 'treasury',
+        targetTab: 'quotas',
+        actionLabel: 'Analisar Licenças',
+        severity: 'urgente',
+      });
+    }
+
+    if (expiringTemporaryLeaves.length > 0) {
+      items.push({
+        id: 'expiring-treasury-temporary-leaves',
+        title: 'Pausas de Quotas a Terminar (7 dias)',
+        description: `${expiringTemporaryLeaves.length} membro(s) em licença regressam até ${formatDateAO(
+          expiringTemporaryLeaves[expiringTemporaryLeaves.length - 1].endDate
+        )}, retomando a cobrança regular de quotas.`,
+        count: expiringTemporaryLeaves.length,
+        targetModule: 'treasury',
+        targetTab: 'quotas',
+        actionLabel: 'Rever Quotas',
+        severity: 'normal',
       });
     }
 
@@ -771,13 +867,59 @@ export function buildRolePendingActions(params: {
         });
       }
 
+      const memberToday = getTodayISODate();
+      const memberActiveLeave = getActiveLeaveForMember(
+        state.temporaryLeaves,
+        linkedMember,
+        memberToday
+      );
+      const memberPendingLeaves = getPendingLeavesForMember(state.temporaryLeaves, linkedMember);
+      if (memberActiveLeave) {
+        const isEndingSoon = expiringTemporaryLeaves.some((l) => l.id === memberActiveLeave.id);
+        items.push({
+          id: isEndingSoon ? 'member-expiring-temporary-leave' : 'member-active-temporary-leave',
+          title: isEndingSoon
+            ? 'Licença Temporária a Terminar em Breve'
+            : 'Licença Temporária Ativa',
+          description: isEndingSoon
+            ? `A sua licença ${memberActiveLeave.id} termina em ${formatDateAO(
+                memberActiveLeave.endDate
+              )}${
+                memberActiveLeave.linkedExemptionId
+                  ? '. Após essa data, a cobrança regular de quotas será retomada.'
+                  : '.'
+              }`
+            : `Licença ${memberActiveLeave.id} em vigor de ${formatDateAO(
+                memberActiveLeave.startDate
+              )} até ${formatDateAO(memberActiveLeave.endDate)}${
+                memberActiveLeave.linkedExemptionId ? ' com quotas pausadas automaticamente.' : '.'
+              }`,
+          count: 1,
+          targetModule: 'member_portal',
+          targetTab: 'geral',
+          actionLabel: 'Ver Estado',
+          severity: isEndingSoon ? 'atencao' : 'normal',
+        });
+      } else if (memberPendingLeaves.length > 0) {
+        items.push({
+          id: 'member-pending-temporary-leave',
+          title: 'Pedido de Licença em Análise',
+          description: `O pedido ${memberPendingLeaves[0].id} aguarda confirmação da Tesouraria para pausa de quotas.`,
+          count: memberPendingLeaves.length,
+          targetModule: 'member_portal',
+          targetTab: 'geral',
+          actionLabel: 'Acompanhar',
+          severity: 'normal',
+        });
+      }
+
       const quotaConfig = resolveQuotaConfig(state.settings, state.fees || []);
       const summary = calculateMemberQuotaSummary(
         linkedMember,
         quotaConfig,
         state.fees || [],
         state.receipts || [],
-        getTodayISODate(),
+        memberToday,
         state.quotaWaivers || [],
         state.quotaExemptions || []
       );

@@ -62,6 +62,14 @@ import {
   hasDeleteMemberUploadsPermission,
 } from '../../services/permissionService';
 import { getActivityTypeLabel } from '../../utils/activityUtils';
+import { TemporaryLeavesModal } from './TemporaryLeavesModal';
+import {
+  hasApproveTemporaryLeavePermission,
+  hasRequestTemporaryLeavePermission,
+  isLeaveActiveOnDate,
+  TEMPORARY_LEAVE_CATEGORY_LABELS,
+  TEMPORARY_LEAVE_STATUS_LABELS,
+} from '../../services/temporaryLeaveService';
 
 interface MemberDossierModalProps {
   member: Member | null;
@@ -119,11 +127,15 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
   const [exemptionSponsor, setExemptionSponsor] = useState('');
   const [revokingExemptionId, setRevokingExemptionId] = useState<string | null>(null);
   const [revokeExemptionReason, setRevokeExemptionReason] = useState('');
+  const [showLeavesModal, setShowLeavesModal] = useState(false);
 
   const canManageExemptions = hasManageQuotaExemptionsPermission(
     currentUser.role,
     state.settings.permissionsMatrix
   );
+  const canManageLeaves =
+    hasRequestTemporaryLeavePermission(currentUser.role, state.settings.permissionsMatrix) ||
+    hasApproveTemporaryLeavePermission(currentUser.role, state.settings.permissionsMatrix);
 
   const member = useMemo(() => {
     if (!memberProp) return null;
@@ -587,7 +599,6 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">Contacto de Emergência</span>
                     <p className="font-semibold text-slate-900 dark:text-white mt-0.5">
                       {member.emergencyContact?.name || member.fullName || 'Contacto Próprio'}
-                      {member.emergencyContact?.relationship && ` (${member.emergencyContact.relationship})`}
                       {member.emergencyContact?.phone && ` · ${member.emergencyContact.phone}`}
                     </p>
                   </div>
@@ -1653,6 +1664,72 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
                     </div>
                   )}
 
+                  {/* Licenças Temporárias (Secretaria <-> Tesouraria) */}
+                  {(dossier.temporaryLeaves.length > 0 || canManageLeaves) && (
+                    <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                      <div className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[11px] text-slate-700 dark:text-slate-300">
+                          Licenças Temporárias & Pausa de Quotas ({dossier.temporaryLeaves.length})
+                        </span>
+                        {canManageLeaves && (
+                          <button
+                            type="button"
+                            onClick={() => setShowLeavesModal(true)}
+                            className="px-2.5 py-1 text-[11px] font-bold bg-blue-900 hover:bg-blue-800 text-white rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Gerir Licenças
+                          </button>
+                        )}
+                      </div>
+
+                      {dossier.temporaryLeaves.length === 0 ? (
+                        <div className="p-3 text-[11px] text-slate-500">
+                          Nenhuma licença temporária registada para este membro.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {dossier.temporaryLeaves.map((lv) => {
+                            const activeNow = isLeaveActiveOnDate(lv);
+                            return (
+                              <div key={lv.id} className="p-2.5 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-slate-900 dark:text-white flex flex-wrap items-center gap-x-2">
+                                    <span className="font-mono">{lv.id}</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{TEMPORARY_LEAVE_CATEGORY_LABELS[lv.category]}</span>
+                                    {lv.linkedExemptionId && (
+                                      <span className="text-emerald-700 dark:text-emerald-400 font-mono text-[11px]">
+                                        Pausa: {lv.linkedExemptionId}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                                    {formatDateAO(lv.startDate)} até {formatDateAO(lv.endDate)} · {lv.reason}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`text-[11px] font-semibold shrink-0 ${
+                                    activeNow
+                                      ? 'text-blue-800 dark:text-blue-300'
+                                      : lv.status === 'pendente_tesouraria'
+                                      ? 'text-amber-700 dark:text-amber-400'
+                                      : lv.status === 'aprovada'
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : lv.status === 'rejeitada' || lv.status === 'cancelada'
+                                      ? 'text-rose-700 dark:text-rose-400'
+                                      : 'text-slate-600 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {activeNow ? 'Em Licença Agora' : TEMPORARY_LEAVE_STATUS_LABELS[lv.status]}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {dossier.quotas.receipts.length > 0 && (
                     <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                       <table className="w-full text-left text-xs border-collapse">
@@ -1892,6 +1969,16 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
       documentItem={viewingDoc}
       onClose={() => setViewingDoc(null)}
     />
+
+    {showLeavesModal && (
+      <TemporaryLeavesModal
+        isOpen={showLeavesModal}
+        onClose={() => setShowLeavesModal(false)}
+        initialMemberId={member.id}
+        origin={canManageExemptions ? 'tesouraria' : 'secretaria'}
+        onFeedback={onFeedback}
+      />
+    )}
     </>
   );
 };

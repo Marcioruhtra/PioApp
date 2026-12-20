@@ -772,7 +772,52 @@ export interface MemberQuotaExemption {
   revokedByName?: string;
   revokedAt?: string;
   revocationReason?: string;
+  linkedLeaveId?: string;
   notes?: string;
+  updatedAt?: string;
+}
+
+export type TemporaryLeaveCategory =
+  | 'viagem'
+  | 'estudo'
+  | 'saude'
+  | 'trabalho'
+  | 'familiar'
+  | 'outro';
+
+export type TemporaryLeaveStatus =
+  | 'pendente_tesouraria'
+  | 'aprovada'
+  | 'rejeitada'
+  | 'encerrada'
+  | 'cancelada';
+
+export interface MemberTemporaryLeave {
+  id: string; // ex: LIC-2026-0001
+  memberId: string;
+  memberName: string;
+  memberManualNumber: string;
+  category: TemporaryLeaveCategory;
+  startDate: string; // AAAA-MM-DD (inclusivo)
+  endDate: string; // AAAA-MM-DD (inclusivo)
+  reason: string;
+  notes?: string;
+  pauseQuotasRequested: boolean;
+  status: TemporaryLeaveStatus;
+  linkedExemptionId?: string;
+  requestedByUserId: string;
+  requestedByName: string;
+  requestedByRole: RoleType;
+  requestedAt: string;
+  reviewedByUserId?: string;
+  reviewedByName?: string;
+  reviewedByRole?: RoleType;
+  reviewedAt?: string;
+  reviewNote?: string;
+  endedEarlyAt?: string;
+  endedEarlyByUserId?: string;
+  endedEarlyByName?: string;
+  endedEarlyReason?: string;
   updatedAt?: string;
 }
 
@@ -927,6 +972,7 @@ export interface ClubSettings {
   memberCategories?: Partial<Record<MemberCategory, string>>;
   classes?: Array<{ id: string; name: string; requirementsCount: number; active: boolean }>;
   documentTemplates?: Record<string, string>;
+  shareMessageTemplates?: Partial<Record<'nova' | 'reconfirmacao' | 'estado' | 'portal', string>>;
   permissionsMatrix?: Record<RoleType, Record<ModuleName, PermissionAction[]>>;
   quotaConfig?: QuotaConfig;
   enrollmentConfig?: EnrollmentScheduleConfig;

@@ -42,6 +42,7 @@ import {
   StoredQualityPill,
 } from '../common/AttachmentQualityBadge';
 import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentViewerModal';
+import { PhonePrefixInput } from '../common/PhonePrefixInput';
 import {
   ALL_ENROLLMENT_EDIT_SCOPES,
   ENROLLMENT_EDIT_SCOPE_LABELS,
@@ -720,73 +721,16 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
               Telefone Principal <span className="text-rose-500">*</span>
             </label>
-            <div className="flex gap-2">
-              <select
-                aria-label="Prefixo do país"
-                value={
-                  (() => {
-                    const val = formData.phone || '';
-                    if (val.startsWith('+')) {
-                      const spaceIdx = val.indexOf(' ');
-                      if (spaceIdx > 0) return val.substring(0, spaceIdx);
-                      return val.substring(0, 4);
-                    }
-                    return '+244';
-                  })()
-                }
-                onChange={(e) => {
-                  const prefix = e.target.value;
-                  const currentVal = formData.phone || '';
-                  let rawNum = currentVal;
-                  if (currentVal.startsWith('+')) {
-                    const spaceIdx = currentVal.indexOf(' ');
-                    rawNum = spaceIdx > 0 ? currentVal.substring(spaceIdx + 1).trim() : currentVal.replace(/^\+\d+/, '').trim();
-                  }
-                  setFormData({ ...formData, phone: `${prefix} ${rawNum}`.trim() });
-                }}
-                disabled={!canEditContactos}
-                className="w-28 px-2 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-medium focus:ring-2 focus:ring-emerald-500 outline-none transition-all disabled:opacity-60"
-              >
-                <option value="+244">+244 (AO)</option>
-                <option value="+351">+351 (PT)</option>
-                <option value="+55">+55 (BR)</option>
-                <option value="+1">+1 (US/CA)</option>
-                <option value="+27">+27 (ZA)</option>
-                <option value="+33">+33 (FR)</option>
-                <option value="+34">+34 (ES)</option>
-                <option value="+44">+44 (GB)</option>
-                <option value="+239">+239 (ST)</option>
-                <option value="+238">+238 (CV)</option>
-                <option value="+258">+258 (MZ)</option>
-              </select>
-              <input
-                type="tel"
-                placeholder="9XX XXX XXX"
-                value={
-                  (() => {
-                    const val = formData.phone || '';
-                    if (val.startsWith('+')) {
-                      const spaceIdx = val.indexOf(' ');
-                      return spaceIdx > 0 ? val.substring(spaceIdx + 1).trim() : val.replace(/^\+\d+/, '').trim();
-                    }
-                    return val;
-                  })()
-                }
-                onChange={(e) => {
-                  const num = e.target.value;
-                  const currentVal = formData.phone || '';
-                  let prefix = '+244';
-                  if (currentVal.startsWith('+')) {
-                    const spaceIdx = currentVal.indexOf(' ');
-                    prefix = spaceIdx > 0 ? currentVal.substring(0, spaceIdx) : currentVal.substring(0, 4);
-                  }
-                  setFormData({ ...formData, phone: `${prefix} ${num}`.trim() });
-                }}
-                disabled={!canEditContactos}
-                className={inputBaseClass + " flex-1"}
-                required
-              />
-            </div>
+            <PhonePrefixInput
+              value={formData.phone || ''}
+              onChange={(phone) => setFormData({ ...formData, phone })}
+              disabled={!canEditContactos}
+              required
+              placeholder="9XX XXX XXX"
+              ariaLabelPrefix="Telefone Principal"
+              selectClassName="w-28 px-2 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-medium focus:ring-2 focus:ring-emerald-500"
+              inputClassName="rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs focus:ring-2 focus:ring-emerald-500"
+            />
           </div>
 
           <div>
@@ -965,7 +909,7 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
               Nome do Contacto de Emergência{' '}
@@ -983,22 +927,22 @@ export const MemberRegistrationForm: React.FC<MemberRegistrationFormProps> = ({
             />
           </div>
 
-          
-
           <div>
             <label className="block text-slate-700 dark:text-slate-200 font-semibold mb-1">
               Telefone de Emergência{' '}
               <span className="text-slate-400 dark:text-slate-500 font-normal">(Opcional)</span>
             </label>
-            <input
-              type="tel"
-              placeholder="+244 9XX XXX XXX"
+            <PhonePrefixInput
               value={formData.emergencyPhone || ''}
-              onChange={(e) =>
-                setFormData({ ...formData, emergencyPhone: e.target.value })
+              onChange={(emergencyPhone) =>
+                setFormData({ ...formData, emergencyPhone })
               }
               disabled={!canEditEmergencia}
-              className={inputBaseClass}
+              required={false}
+              placeholder="9XX XXX XXX"
+              ariaLabelPrefix="Telefone de Emergência"
+              selectClassName="w-28 px-2 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-medium focus:ring-2 focus:ring-emerald-500"
+              inputClassName="rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs focus:ring-2 focus:ring-emerald-500"
             />
           </div>
         </div>

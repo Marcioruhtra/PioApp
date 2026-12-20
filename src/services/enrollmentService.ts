@@ -41,6 +41,7 @@ import {
   TreasuryAccount,
   UserAccount,
 } from '../types';
+import { arePhonesEquivalent } from '../utils/phone';
 import {
   calculateAgeYears,
   evaluateIdentityCardValidity,
@@ -647,14 +648,12 @@ export function validateEnrollmentSubmission(
     const rName = String(r.fullName || '').trim().toLowerCase();
     const rManual = String(r.manualNumber || '').trim().toLowerCase();
     const rEmail = String(r.email || '').trim().toLowerCase();
-    const rPhone = String(r.phone || '').trim().replace(/\s+/g, '');
-    const cleanPhoneCompact = cleanPhone.replace(/\s+/g, '');
 
     if (rBI && rBI === cleanBI) return true;
     if (rManual && rManual === manualNum.toLowerCase()) return true;
     if (rName === cleanName.toLowerCase() && r.birthDate === cleanBirth) return true;
     if (cleanEmail && rEmail && rEmail === cleanEmail) return true;
-    if (cleanPhoneCompact && rPhone && rPhone === cleanPhoneCompact) return true;
+    if (arePhonesEquivalent(cleanPhone, r.phone)) return true;
     return false;
   });
 
@@ -4997,10 +4996,6 @@ export interface EnrollmentDuplicateInspectionResult {
   requestMatches: EnrollmentDuplicateRequestMatch[];
 }
 
-function normalizePhoneCompact(phone?: string): string {
-  return String(phone || '').replace(/[\s+()-]+/g, '').trim();
-}
-
 function normalizeNameComparable(name?: string): string {
   return String(name || '')
     .normalize('NFD')
@@ -5022,7 +5017,6 @@ export function detectEnrollmentDuplicatesAndReentry(
   financialContext?: ReentryFinancialContext
 ): EnrollmentDuplicateInspectionResult {
   const cleanBI = normalizeIdentityCardNumber(req.identityCardNumber);
-  const cleanPhone = normalizePhoneCompact(req.phone);
   const cleanEmail = String(req.email || '').trim().toLowerCase();
   const cleanName = normalizeNameComparable(req.fullName);
   const cleanBirth = String(req.birthDate || '').trim();
@@ -5033,7 +5027,6 @@ export function detectEnrollmentDuplicatesAndReentry(
     if (!m) continue;
     const reasons: string[] = [];
     const mBI = normalizeIdentityCardNumber(m.identityCardNumber);
-    const mPhone = normalizePhoneCompact(m.phone);
     const mEmail = String(m.email || '').trim().toLowerCase();
     const mName = normalizeNameComparable(m.fullName);
     const mBirth = String(m.birthDate || '').trim();
@@ -5041,7 +5034,7 @@ export function detectEnrollmentDuplicatesAndReentry(
     if (cleanBI && mBI && cleanBI === mBI) {
       reasons.push('Mesmo Nº de B.I.');
     }
-    if (cleanPhone && mPhone && cleanPhone.length >= 6 && cleanPhone === mPhone) {
+    if (arePhonesEquivalent(req.phone, m.phone)) {
       reasons.push('Mesmo Telefone');
     }
     if (cleanEmail && mEmail && cleanEmail === mEmail) {
@@ -5073,7 +5066,6 @@ export function detectEnrollmentDuplicatesAndReentry(
     if (!other || other.id === req.id || other.memberDeletedAt) continue;
     const reasons: string[] = [];
     const oBI = normalizeIdentityCardNumber(other.identityCardNumber);
-    const oPhone = normalizePhoneCompact(other.phone);
     const oEmail = String(other.email || '').trim().toLowerCase();
     const oName = normalizeNameComparable(other.fullName);
     const oBirth = String(other.birthDate || '').trim();
@@ -5081,7 +5073,7 @@ export function detectEnrollmentDuplicatesAndReentry(
     if (cleanBI && oBI && cleanBI === oBI) {
       reasons.push('Mesmo Nº de B.I.');
     }
-    if (cleanPhone && oPhone && cleanPhone.length >= 6 && cleanPhone === oPhone) {
+    if (arePhonesEquivalent(req.phone, other.phone)) {
       reasons.push('Mesmo Telefone');
     }
     if (cleanEmail && oEmail && cleanEmail === oEmail) {

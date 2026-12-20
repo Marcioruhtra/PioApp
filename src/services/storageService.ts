@@ -4,6 +4,7 @@
  * regras de auditoria inalterável e transições de estado.
  */
 
+import { arePhonesEquivalent } from '../utils/phone';
 import {
   AuditLogEntry,
   ClubActivity,
@@ -45,6 +46,7 @@ import {
   EnrollmentCompletionCertificate,
   QuotaPaymentAgreement,
   MemberQuotaExemption,
+  MemberTemporaryLeave,
 } from '../types';
 import {
   INITIAL_ACCOUNTS,
@@ -107,6 +109,7 @@ export interface ClubDatabaseState {
   quotaWaivers?: QuotaDebtWaiver[];
   quotaExemptions?: MemberQuotaExemption[];
   quotaAgreements?: QuotaPaymentAgreement[];
+  temporaryLeaves?: MemberTemporaryLeave[];
   musicItems?: MusicItem[];
   enrollmentRequests?: MemberEnrollmentRequest[];
   reconfirmationRequests?: MemberReconfirmationReviewRequest[];
@@ -168,6 +171,7 @@ export function createCleanCloudShellState(): ClubDatabaseState {
     quotaWaivers: [],
     quotaExemptions: [],
     quotaAgreements: [],
+    temporaryLeaves: [],
     musicItems: [],
     enrollmentRequests: [],
     reconfirmationRequests: [],
@@ -237,6 +241,7 @@ export function loadInitialState(): ClubDatabaseState {
     quotaWaivers: [],
     quotaExemptions: [],
     quotaAgreements: [],
+    temporaryLeaves: [],
     musicItems: INITIAL_MUSIC_ITEMS,
     enrollmentRequests: [],
     reconfirmationRequests: [],
@@ -286,6 +291,7 @@ export function resetToDemoData(): ClubDatabaseState {
     quotaWaivers: [],
     quotaExemptions: [],
     quotaAgreements: [],
+    temporaryLeaves: [],
     musicItems: INITIAL_MUSIC_ITEMS,
     enrollmentRequests: [],
     reconfirmationRequests: [],
@@ -387,6 +393,7 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
     quotaWaivers: [],
     quotaExemptions: [],
     quotaAgreements: [],
+    temporaryLeaves: [],
     musicItems: [],
     enrollmentRequests: [],
     reconfirmationRequests: [],
@@ -529,6 +536,12 @@ export function cleanSystemStorageSpace(
     quotaAgreements: (currentState.quotaAgreements || []).filter(
       (ag) => ag && (ag.status === 'ativo' || ag.status === 'proposto')
     ),
+    temporaryLeaves: (currentState.temporaryLeaves || []).filter(
+      (lv) =>
+        lv &&
+        (lv.status === 'pendente_tesouraria' ||
+          (lv.status === 'aprovada' && (lv.endDate || '').slice(0, 10) >= cleanupDateStr))
+    ),
     musicItems: [],
     teamChatMessages: [],
     teamTasks: [],
@@ -634,7 +647,6 @@ export function findPotentialDuplicateMember(
   const cleanName = String(fullName || '').trim().toLowerCase();
   const cleanBirth = String(birthDate || '').trim();
   const cleanEmail = String(email || '').trim().toLowerCase();
-  const cleanPhone = String(phone || '').trim().replace(/\s+/g, '');
 
   return members.find((m) => {
     if (m.id === ignoreMemberId) return false;
@@ -651,8 +663,8 @@ export function findPotentialDuplicateMember(
     if (cleanEmail && m.email && String(m.email).trim().toLowerCase() === cleanEmail) {
       return true;
     }
-    // Telefone idêntico
-    if (cleanPhone && m.phone && String(m.phone).trim().replace(/\s+/g, '') === cleanPhone) {
+    // Telefone equivalente (compara com ou sem prefixo internacional)
+    if (arePhonesEquivalent(phone, m.phone)) {
       return true;
     }
     return false;

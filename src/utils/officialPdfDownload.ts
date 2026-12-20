@@ -20,6 +20,10 @@ import {
   resolveMemberDocumentationStatus,
 } from '../services/enrollmentService';
 import { summarizeQuotaAgreement, QUOTA_AGREEMENT_FREQUENCY_LABELS } from '../services/quotaService';
+import {
+  TEMPORARY_LEAVE_CATEGORY_LABELS,
+  TEMPORARY_LEAVE_STATUS_LABELS,
+} from '../services/temporaryLeaveService';
 import { resolveReceiptOperatorSigner } from './documentSigner';
 import type { MemberDossierData } from './memberDossier';
 
@@ -949,9 +953,38 @@ export function downloadMemberHistoricalPassportPdf(params: {
     currentY = ((doc as any).lastAutoTable?.finalY || currentY + 12) + 7;
   }
 
-  // Secção 5: Linha do Tempo Cronológica Completa (ordem cronológica ascendente como Passaporte)
+  // Secção 5: Licenças Temporárias e Pausa Automática de Quotas
+  const memberLeaves = dossier.temporaryLeaves || [];
+  drawSectionHeading(`5. Licenças Temporárias e Pausa de Quotas (${memberLeaves.length})`);
+  if (memberLeaves.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Sem licenças temporárias registadas até ao momento.', 14, currentY + 2);
+    currentY += 8;
+  } else {
+    autoTable(doc, {
+      startY: currentY,
+      margin: { left: 14, right: 14 },
+      head: [['Código', 'Categoria', 'Período', 'Estado', 'Pausa de Quotas', 'Motivo']],
+      body: memberLeaves.map((lv) => [
+        toPdfText(lv.id),
+        toPdfText(TEMPORARY_LEAVE_CATEGORY_LABELS[lv.category] || lv.category),
+        toPdfText(`${formatDateAO(lv.startDate)} a ${formatDateAO(lv.endDate)}`),
+        toPdfText(TEMPORARY_LEAVE_STATUS_LABELS[lv.status] || lv.status),
+        toPdfText(lv.linkedExemptionId || 'N/A'),
+        toPdfText(lv.reason || '-'),
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontSize: 7.5 },
+      styles: { font: 'helvetica', fontSize: 7.4, cellPadding: 1.8, textColor: [15, 23, 42] },
+    });
+    currentY = ((doc as any).lastAutoTable?.finalY || currentY + 12) + 7;
+  }
+
+  // Secção 6: Linha do Tempo Cronológica Completa (ordem cronológica ascendente como Passaporte)
   const chronologicalTimeline = [...dossier.timeline].sort((a, b) => a.date.localeCompare(b.date));
-  drawSectionHeading(`5. Linha do Tempo Cronológica do Membro (${chronologicalTimeline.length} registos)`);
+  drawSectionHeading(`6. Linha do Tempo Cronológica do Membro (${chronologicalTimeline.length} registos)`);
   if (chronologicalTimeline.length === 0) {
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(8.2);

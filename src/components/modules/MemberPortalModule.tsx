@@ -99,6 +99,11 @@ import {
   resolveQuotaConfig,
   summarizeQuotaAgreement,
 } from '../../services/quotaService';
+import {
+  getActiveLeaveForMember,
+  getPendingLeavesForMember,
+  TEMPORARY_LEAVE_CATEGORY_LABELS,
+} from '../../services/temporaryLeaveService';
 import { getStrictLinkedMember, getMemberTeamLabel } from '../../services/accountSyncService';
 import {
   ATTACHMENT_TARGET_LABELS,
@@ -1878,6 +1883,41 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                   )}
                 </div>
               </div>
+
+              {(() => {
+                const activeLeave = getActiveLeaveForMember(
+                  state.temporaryLeaves,
+                  member,
+                  getTodayISODate()
+                );
+                const pendingLeaves = getPendingLeavesForMember(state.temporaryLeaves, member);
+                if (activeLeave) {
+                  return (
+                    <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <strong>Licença Temporária Ativa ({activeLeave.id})</strong> —{' '}
+                        {TEMPORARY_LEAVE_CATEGORY_LABELS[activeLeave.category]} de{' '}
+                        <span className="tabular-nums font-semibold">{formatDateAO(activeLeave.startDate)}</span> até{' '}
+                        <span className="tabular-nums font-semibold">{formatDateAO(activeLeave.endDate)}</span>.
+                        {activeLeave.linkedExemptionId
+                          ? ' A cobrança de quotas está pausada automaticamente durante este período.'
+                          : ''}
+                      </div>
+                    </div>
+                  );
+                }
+                if (pendingLeaves.length > 0) {
+                  const first = pendingLeaves[0];
+                  return (
+                    <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
+                      <strong>Licença Temporária em Análise ({first.id})</strong> — Registada pela Secretaria (
+                      <span className="tabular-nums">{formatDateAO(first.startDate)}</span> a{' '}
+                      <span className="tabular-nums">{formatDateAO(first.endDate)}</span>). Aguarda confirmação da Tesouraria para pausa automática de quotas.
+                    </div>
+                  );
+                }
+                return null;
+              })()}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
