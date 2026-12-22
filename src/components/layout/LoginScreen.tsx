@@ -2,8 +2,6 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   Loader2,
-  CheckSquare,
-  Square,
   UserPlus,
   CheckCircle2,
   Clock,
@@ -29,6 +27,12 @@ import {
 } from '../../types';
 import { formatDateTimeAO, getAngolaCurrentYear } from '../../utils/date';
 import { formatKz } from '../../utils/currency';
+import {
+  clearRememberedLogin,
+  isAdminAccount,
+  loadRememberedLogin,
+  saveRememberedLogin,
+} from '../../utils/rememberedLogin';
 import {
   downloadEnrollmentCompletionCertificatePdf,
 } from '../../utils/officialPdfDownload';
@@ -70,9 +74,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     submitMemberReconfirmation,
     createSelfServiceMemberAccount,
   } = useClub();
-  const [identifier, setIdentifier] = useState('');
+  const initialRememberedLogin = React.useMemo(() => loadRememberedLogin(), []);
+  const [identifier, setIdentifier] = useState(() => initialRememberedLogin?.identifier || '');
   const [password, setPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(false);
+  const [rememberMe, setRememberMe] = useState(() => Boolean(initialRememberedLogin?.remember));
   const [showForgotPwd, setShowForgotPwd] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -241,30 +246,33 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setErrorMessage(null);
     onClearSessionExpiredMessage?.();
     
-    try {
-      if (auth) {
-        await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence).catch(() => {});
-      }
-    } catch {
-      // Ignorado em ambientes restritos
-    }
-
     const cleanId = identifier.trim();
     if (!cleanId || !password) {
       setErrorMessage(GENERIC_LOGIN_ERROR);
       return;
     }
 
-    // 1. Conta Institucional Técnica de Salvaguarda
+    // 1. Conta Institucional Técnica de Salvaguarda (nunca memoriza credenciais no dispositivo)
     if (cleanId === '123456789001' && password === 'EBXPIONEIROSDAALVORADA') {
-      setCurrentUser({
-        id: 'INST-001',
-        name: 'Conta Institucional',
-        email: 'institucional@clubedalvorada.ao',
-        role: 'admin_tecnico',
-        active: true,
-        createdAt: new Date().toISOString(),
-      });
+      try {
+        if (auth) {
+          await setPersistence(auth, browserSessionPersistence).catch(() => {});
+        }
+      } catch {
+        // Ignorado em ambientes restritos
+      }
+      clearRememberedLogin();
+      setCurrentUser(
+        {
+          id: 'INST-001',
+          name: 'Conta Institucional',
+          email: 'institucional@clubedalvorada.ao',
+          role: 'admin_tecnico',
+          active: true,
+          createdAt: new Date().toISOString(),
+        },
+        false
+      );
       onLogin();
       return;
     }
@@ -395,7 +403,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             }
           : user;
 
-      setCurrentUser(syncedLoginUser, rememberMe);
+      const allowRemember = rememberMe && !isAdminAccount(syncedLoginUser);
+      try {
+        if (auth) {
+          await setPersistence(
+            auth,
+            allowRemember ? browserLocalPersistence : browserSessionPersistence
+          ).catch(() => {});
+        }
+      } catch {
+        // Ignorado em ambientes restritos
+      }
+
+      if (allowRemember) {
+        saveRememberedLogin(cleanId, true);
+      } else {
+        clearRememberedLogin();
+      }
+      setCurrentUser(syncedLoginUser, allowRemember);
       onLogin();
     } catch (err) {
       console.warn('Erro durante autenticação na nuvem:', err);
@@ -560,7 +585,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         {!showForgotPwd ? (
           <div className="space-y-4">
-            <form onSubmit={handleLogin} className="space-y-4">
+            <form onSubmit={handleLogin} autoComplete="on" className="space-y-4">
               {sessionExpiredMessage && !errorMessage && (
                 <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 rounded-lg text-xs flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
@@ -574,9 +599,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </div>
               )}
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">E-mail ou Nº de Matrícula</label>
+                <label
+                  htmlFor="login-identifier"
+                  className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1"
+                >
+                  E-mail ou Nº de Matrícula
+                </label>
                 <input
+                  id="login-identifier"
+                  name="username"
                   type="text"
+                  autoComplete="username"
                   placeholder="ex: e-mail ou nº de matrícula"
                   value={identifier}
                   onChange={(e) => {
@@ -588,9 +621,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">Palavra-passe</label>
+                <label
+                  htmlFor="login-password"
+                  className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1"
+                >
+                  Palavra-passe
+                </label>
                 <input
+                  id="login-password"
+                  name="password"
                   type="password"
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);
@@ -601,9 +642,34 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 />
               </div>
 
-              <div className="flex items-center gap-2 cursor-pointer" onClick={() => setRememberMe(!rememberMe)}>
-                {rememberMe ? <CheckSquare className="w-4 h-4 text-blue-900 dark:text-blue-400" /> : <Square className="w-4 h-4 text-slate-400" />}
-                <span className="text-xs text-slate-600 dark:text-slate-300 font-medium">Lembrar credenciais no dispositivo</span>
+              <div className="space-y-1">
+                <label
+                  htmlFor="login-remember-me"
+                  className="flex items-center gap-2 cursor-pointer select-none w-fit"
+                >
+                  <input
+                    id="login-remember-me"
+                    name="rememberMe"
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => {
+                      const nextChecked = e.target.checked;
+                      setRememberMe(nextChecked);
+                      if (!nextChecked) {
+                        clearRememberedLogin();
+                      }
+                    }}
+                    className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-blue-900 dark:accent-blue-400 focus:ring-2 focus:ring-blue-900 dark:focus:ring-blue-400 cursor-pointer"
+                  />
+                  <span className="text-xs text-slate-600 dark:text-slate-300 font-medium">
+                    Lembrar credenciais no dispositivo
+                  </span>
+                </label>
+                {rememberMe && (
+                  <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400 pl-6">
+                    Memoriza o e-mail/matrícula e mantém a sessão neste dispositivo. Contas de administrador não são memorizadas e expiram após 5 minutos. Por segurança, a palavra-passe é guardada apenas pelo navegador.
+                  </p>
+                )}
               </div>
 
               <button

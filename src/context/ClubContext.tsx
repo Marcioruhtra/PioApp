@@ -113,6 +113,10 @@ import {
   canApproveOrExecuteExpense,
 } from '../services/permissionService';
 import {
+  clearRememberedLogin,
+  isAdminAccount,
+} from '../utils/rememberedLogin';
+import {
   canUserAuthorizeViceSecretaryOp,
   canUserManageViceMinutePermission,
   canUserManageViceTreasurerDelegation,
@@ -1142,6 +1146,12 @@ const getInitialUserSession = (): UserAccount | null => {
     try {
       const parsed = JSON.parse(local);
       if (parsed && parsed.id && parsed.role) {
+        if (isAdminAccount(parsed)) {
+          localStorage.removeItem('pioapp_current_user');
+          localStorage.removeItem('pioapp_authenticated_session');
+          clearRememberedLogin();
+          return null;
+        }
         const sanitized = sanitizeUserForStorage(parsed);
         return sanitized;
       }
@@ -1156,6 +1166,13 @@ const syncStoredSessionUser = (user: UserAccount) => {
   if (typeof window === 'undefined') return;
   try {
     const serialized = JSON.stringify(sanitizeUserForStorage(user));
+    if (isAdminAccount(user)) {
+      localStorage.removeItem('pioapp_current_user');
+      localStorage.removeItem('pioapp_authenticated_session');
+      sessionStorage.setItem('pioapp_current_user', serialized);
+      sessionStorage.setItem('pioapp_authenticated_session', 'true');
+      return;
+    }
     if (localStorage.getItem('pioapp_authenticated_session') || localStorage.getItem('pioapp_current_user')) {
       localStorage.setItem('pioapp_current_user', serialized);
     } else if (sessionStorage.getItem('pioapp_authenticated_session') || sessionStorage.getItem('pioapp_current_user')) {
@@ -2223,6 +2240,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const nowISO = new Date().toISOString();
     const updatedUser = { ...user, lastLogin: nowISO };
     const safeUser = sanitizeUserForStorage(updatedUser);
+    const effectiveRemember = remember && !isAdminAccount(safeUser);
     setState((prev) => ({
       ...prev,
       currentUser: safeUser,
@@ -2230,7 +2248,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }));
     if (typeof window !== 'undefined') {
       const serialized = JSON.stringify(safeUser);
-      if (remember) {
+      if (effectiveRemember) {
         localStorage.setItem('pioapp_current_user', serialized);
         localStorage.setItem('pioapp_authenticated_session', 'true');
         sessionStorage.removeItem('pioapp_current_user');
@@ -2240,6 +2258,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sessionStorage.setItem('pioapp_authenticated_session', 'true');
         localStorage.removeItem('pioapp_current_user');
         localStorage.removeItem('pioapp_authenticated_session');
+        if (isAdminAccount(safeUser)) {
+          clearRememberedLogin();
+        }
       }
     }
   };
@@ -2247,7 +2268,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const switchRole = (role: RoleType) => {
     const matching = state.users.find((u) => u.role === role);
     if (matching) {
-      setCurrentUser(matching);
+      const keepRemembered =
+        !isAdminAccount(matching) &&
+        typeof window !== 'undefined' &&
+        Boolean(
+          localStorage.getItem('pioapp_authenticated_session') ||
+            localStorage.getItem('pioapp_current_user')
+        );
+      setCurrentUser(matching, keepRemembered);
     }
   };
 

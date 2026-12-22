@@ -132,6 +132,15 @@ import {
 } from '../src/services/enrollmentService';
 import { formatKz, parseKzToCents } from '../src/utils/currency';
 import {
+  INSTITUTIONAL_ADMIN_IDENTIFIER,
+  REMEMBERED_LOGIN_STORAGE_KEY,
+  clearRememberedLogin,
+  isAdminAccount,
+  loadRememberedLogin,
+  saveRememberedLogin,
+  shouldEnforceInactivityTimeout,
+} from '../src/utils/rememberedLogin';
+import {
   ANGOLA_TIMEZONE,
   formatDateAO,
   formatDateTimeAO,
@@ -10168,6 +10177,100 @@ function runTests() {
       !withoutOptional101.includes('Consulte o estado em:') &&
       withoutOptional101.includes('INS-2026-501'),
     "formatProtocolWhatsAppTemplate omite linhas de placeholders opcionais vazios sem deixar texto órfão"
+  );
+
+  // =========================================================================
+  // TESTE 102: Persistência segura de "Lembrar credenciais no dispositivo"
+  // =========================================================================
+  console.log("\n[TESTE 102] Persistência segura de 'Lembrar credenciais no dispositivo'");
+  const memMap102 = new Map<string, string>();
+  const mockStorage102 = {
+    getItem: (k: string) => memMap102.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memMap102.set(k, v);
+    },
+    removeItem: (k: string) => {
+      memMap102.delete(k);
+    },
+  };
+  saveRememberedLogin('  membro@clube.ao  ', true, mockStorage102);
+  const raw102 = mockStorage102.getItem(REMEMBERED_LOGIN_STORAGE_KEY) || '';
+  const loaded102 = loadRememberedLogin(mockStorage102);
+  assert(
+    loaded102?.identifier === 'membro@clube.ao' &&
+      loaded102?.remember === true &&
+      !raw102.toLowerCase().includes('password') &&
+      !raw102.toLowerCase().includes('senha'),
+    "saveRememberedLogin guarda apenas o identificador normalizado e o estado da opção (nunca palavra-passe)"
+  );
+  // Simula remoção de sessão no logout sem apagar identificador memorizado
+  mockStorage102.setItem('pioapp_current_user', '{}');
+  mockStorage102.setItem('pioapp_authenticated_session', 'true');
+  mockStorage102.removeItem('pioapp_current_user');
+  mockStorage102.removeItem('pioapp_authenticated_session');
+  assert(
+    loadRememberedLogin(mockStorage102)?.identifier === 'membro@clube.ao',
+    "Identificador memorizado mantém-se disponível no ecrã de login após encerrar sessão"
+  );
+  // Desmarcar / entrar com remember=false remove o registo
+  saveRememberedLogin('membro@clube.ao', false, mockStorage102);
+  assert(
+    loadRememberedLogin(mockStorage102) === null,
+    "saveRememberedLogin com remember=false limpa o identificador memorizado"
+  );
+  // Regrava e verifica clearRememberedLogin + descarte de campos extras injetados
+  mockStorage102.setItem(
+    REMEMBERED_LOGIN_STORAGE_KEY,
+    JSON.stringify({ identifier: '0012', remember: true, password: 'secret' })
+  );
+  const sanitizedLoaded102 = loadRememberedLogin(mockStorage102) as Record<string, unknown> | null;
+  assert(
+    sanitizedLoaded102 !== null &&
+      sanitizedLoaded102.identifier === '0012' &&
+      !('password' in sanitizedLoaded102),
+    "loadRememberedLogin devolve estritamente identifier e remember mesmo com lixo extra no storage"
+  );
+  clearRememberedLogin(mockStorage102);
+  assert(
+    loadRememberedLogin(mockStorage102) === null,
+    "clearRememberedLogin apaga imediatamente a preferência memorizada"
+  );
+
+  // =========================================================================
+  // TESTE 103: Restrição exclusiva de administradores (sem memorizar + 5 min)
+  // =========================================================================
+  console.log("\n[TESTE 103] Restrição exclusiva de administradores (sem memorizar + 5 min)");
+  assert(
+    isAdminAccount({ id: 'INST-001', role: 'admin_tecnico' }) &&
+      isAdminAccount({ id: 'USR-99', role: 'admin_tecnico' }) &&
+      isAdminAccount({ id: 'INST-001', role: 'membro' }) &&
+      !isAdminAccount({ id: 'USR-01', role: 'diretor' }) &&
+      !isAdminAccount({ id: 'USR-02', role: 'secretario' }) &&
+      !isAdminAccount({ id: 'USR-03', role: 'tesoureiro' }) &&
+      !isAdminAccount({ id: 'USR-04', role: 'membro' }),
+    "isAdminAccount identifica exclusivamente contas de Administrador Técnico e conta institucional"
+  );
+  saveRememberedLogin(INSTITUTIONAL_ADMIN_IDENTIFIER, true, mockStorage102);
+  assert(
+    loadRememberedLogin(mockStorage102) === null,
+    "Identificador institucional administrativo nunca é memorizado no dispositivo"
+  );
+  mockStorage102.setItem(
+    REMEMBERED_LOGIN_STORAGE_KEY,
+    JSON.stringify({ identifier: INSTITUTIONAL_ADMIN_IDENTIFIER, remember: true })
+  );
+  assert(
+    loadRememberedLogin(mockStorage102) === null &&
+      mockStorage102.getItem(REMEMBERED_LOGIN_STORAGE_KEY) === null,
+    "loadRememberedLogin remove imediatamente identificador administrativo encontrado no storage"
+  );
+  assert(
+    shouldEnforceInactivityTimeout({ id: 'USR-ADMIN', role: 'admin_tecnico' }, true) === true &&
+      shouldEnforceInactivityTimeout({ id: 'INST-001', role: 'admin_tecnico' }, true) === true &&
+      shouldEnforceInactivityTimeout({ id: 'USR-DIR', role: 'diretor' }, true) === false &&
+      shouldEnforceInactivityTimeout({ id: 'USR-MEM', role: 'membro' }, true) === false &&
+      shouldEnforceInactivityTimeout({ id: 'USR-MEM', role: 'membro' }, false) === true,
+    "Apenas contas de administrador (e sessões não memorizadas) mantêm o bloqueio de 5 minutos por inatividade"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

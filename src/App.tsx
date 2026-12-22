@@ -19,6 +19,12 @@ import {
   isSessionInactive,
 } from './utils/inactivity';
 import {
+  clearRememberedLogin,
+  isAdminAccount,
+  isRememberedSessionStored,
+  shouldEnforceInactivityTimeout,
+} from './utils/rememberedLogin';
+import {
   hasMemberPortalAccess,
   isInstitutionalAccountRecord,
   resolveLinkedMember,
@@ -53,12 +59,30 @@ const MainAppContent: React.FC = () => {
   const { state, can, currentUser, isQuotaExceeded, isCloudLoading, toasts, dismissToast, addToast } = useClub();
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return Boolean(
+    if (
       sessionStorage.getItem('pioapp_authenticated_session') ||
-      sessionStorage.getItem('pioapp_current_user') ||
-      localStorage.getItem('pioapp_authenticated_session') ||
-      localStorage.getItem('pioapp_current_user')
-    );
+      sessionStorage.getItem('pioapp_current_user')
+    ) {
+      return true;
+    }
+    const localUserRaw = localStorage.getItem('pioapp_current_user');
+    if (localUserRaw) {
+      try {
+        const parsed = JSON.parse(localUserRaw);
+        if (isAdminAccount(parsed)) {
+          localStorage.removeItem('pioapp_authenticated_session');
+          localStorage.removeItem('pioapp_current_user');
+          clearRememberedLogin();
+          return false;
+        }
+        return true;
+      } catch {
+        localStorage.removeItem('pioapp_authenticated_session');
+        localStorage.removeItem('pioapp_current_user');
+        return false;
+      }
+    }
+    return Boolean(localStorage.getItem('pioapp_authenticated_session'));
   });
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
   const [activeModule, setActiveModule] = useState<ModuleName>('dashboard');
@@ -128,8 +152,17 @@ const MainAppContent: React.FC = () => {
   ]);
 
   // Função global de encerramento automático por inatividade (5 minutos)
+  // Contas de administrador permanecem sempre com limite de 5 minutos.
+  // Contas não-administrativas com "Lembrar credenciais" ativo não expiram em 5 minutos.
   React.useEffect(() => {
     if (!isAuthenticated || isCloudLoading || typeof window === 'undefined') {
+      return;
+    }
+
+    const hasRememberedSession = isRememberedSessionStored(window.localStorage);
+    if (!shouldEnforceInactivityTimeout(currentUser, hasRememberedSession)) {
+      sessionStorage.removeItem(LAST_ACTIVITY_STORAGE_KEY);
+      inactivityWarningShownRef.current = false;
       return;
     }
 
@@ -219,7 +252,7 @@ const MainAppContent: React.FC = () => {
       window.removeEventListener('focus', handleVisibilityOrFocus);
       window.clearInterval(intervalId);
     };
-  }, [isAuthenticated, isCloudLoading, performLogout, addToast]);
+  }, [isAuthenticated, isCloudLoading, currentUser?.id, currentUser?.role, performLogout, addToast]);
 
   const canAccessMemberPortal = React.useMemo(
     () => hasMemberPortalAccess(currentUser, state.members) && can('member_portal', 'VIEW'),
