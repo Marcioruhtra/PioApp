@@ -121,3 +121,62 @@ export function arePhonesEquivalent(a?: string, b?: string): boolean {
 
   return normA === normB;
 }
+
+/**
+ * Builds a normalized `tel:` href from any stored phone number.
+ * Returns null if the number does not contain at least 6 digits.
+ */
+export function buildTelHref(phone?: string): string | null {
+  const digits = normalizePhoneForComparison(phone);
+  if (digits.length < 6) return null;
+  return `tel:+${digits}`;
+}
+
+/**
+ * Builds a WhatsApp (`https://wa.me/...`) href from any stored phone number.
+ * Returns null if the number does not contain at least 6 digits.
+ */
+export function buildWhatsAppHref(phone?: string, message?: string): string | null {
+  const digits = normalizePhoneForComparison(phone);
+  if (digits.length < 6) return null;
+  const query = message && message.trim() ? `?text=${encodeURIComponent(message.trim())}` : '';
+  return `https://wa.me/${digits}${query}`;
+}
+
+export interface DuplicateActivePhoneGroup<T extends { id: string; phone?: string; status?: string }> {
+  normalizedPhone: string;
+  displayPhone: string;
+  members: T[];
+}
+
+/**
+ * Groups active members that share an equivalent primary phone number
+ * (comparing with or without international prefix) so staff can fix data collisions.
+ */
+export function findDuplicateActivePhoneGroups<
+  T extends { id: string; phone?: string; status?: string }
+>(members: T[] | undefined): DuplicateActivePhoneGroup<T>[] {
+  if (!Array.isArray(members) || members.length === 0) return [];
+  const buckets = new Map<string, DuplicateActivePhoneGroup<T>>();
+
+  for (const m of members) {
+    if (!m || m.status !== 'ativo') continue;
+    const norm = normalizePhoneForComparison(m.phone);
+    if (norm.length < 6) continue;
+    const existing = buckets.get(norm);
+    if (existing) {
+      if (!existing.members.some((item) => item.id === m.id)) {
+        existing.members.push(m);
+      }
+    } else {
+      buckets.set(norm, {
+        normalizedPhone: norm,
+        displayPhone: String(m.phone || '').trim() || `+${norm}`,
+        members: [m],
+      });
+    }
+  }
+
+  return Array.from(buckets.values()).filter((group) => group.members.length >= 2);
+}
+

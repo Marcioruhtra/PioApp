@@ -539,7 +539,8 @@ export function cleanSystemStorageSpace(
     temporaryLeaves: (currentState.temporaryLeaves || []).filter(
       (lv) =>
         lv &&
-        (lv.status === 'pendente_tesouraria' ||
+        (lv.status === 'pendente_secretaria' ||
+          lv.status === 'pendente_tesouraria' ||
           (lv.status === 'aprovada' && (lv.endDate || '').slice(0, 10) >= cleanupDateStr))
     ),
     musicItems: [],

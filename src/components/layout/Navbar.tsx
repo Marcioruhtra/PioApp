@@ -89,9 +89,15 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, onOpenNotificat
         <div className="flex items-center gap-2 sm:gap-3">
           {/* Botão de Alternância de Tema */}
           <button
+            type="button"
             onClick={toggleTheme}
-            className="p-2 text-slate-300 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
-            title="Alternar entre modo claro e escuro"
+            className={`p-2 rounded-lg transition-colors cursor-pointer ${
+              theme === 'dark'
+                ? 'text-amber-300 hover:text-amber-200 bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/70'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800'
+            }`}
+            title={theme === 'light' ? 'Ativar modo noturno' : 'Ativar modo claro'}
+            aria-label={theme === 'light' ? 'Ativar modo noturno' : 'Ativar modo claro'}
           >
             {theme === 'light' ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />}
           </button>

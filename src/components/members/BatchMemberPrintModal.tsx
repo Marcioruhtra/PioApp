@@ -508,7 +508,7 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                 return (
                   <div
                     key={m.id}
-                    className="print-break-inside-avoid [&:not(:last-child)]:print:break-after-page bg-white text-slate-900 rounded-xl border border-slate-200 shadow-xs p-5 sm:p-7 print:shadow-none print:border-slate-300 print:rounded-none print:p-4 space-y-4 print:space-y-3"
+                    className="print-paper-surface print-break-inside-avoid [&:not(:last-child)]:print:break-after-page bg-white text-slate-900 rounded-xl border border-slate-200 shadow-xs p-5 sm:p-7 print:shadow-none print:border-slate-300 print:rounded-none print:p-4 space-y-4 print:space-y-3"
                   >
                     {/* Cabeçalho Institucional da Ficha */}
                     <div className="flex items-start justify-between gap-4 border-b-2 border-slate-800 pb-3">

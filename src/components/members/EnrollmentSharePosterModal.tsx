@@ -214,39 +214,33 @@ Aceda diretamente pelo link:
   // Sincroniza quando o modal abre ou quando os modelos da nuvem são atualizados por outro utilizador
   useEffect(() => {
     if (!isOpen) return;
+    let localFallback: Partial<Record<EnrollmentShareTargetMode, string>> = {};
+    try {
+      const saved = localStorage.getItem('CLUBE_SHARE_TEMPLATES_V2');
+      if (saved) localFallback = JSON.parse(saved) || {};
+    } catch {
+      localFallback = {};
+    }
+
+    const allCloudPresent =
+      Boolean(savedTemplates?.nova) &&
+      Boolean(savedTemplates?.reconfirmacao) &&
+      Boolean(savedTemplates?.estado) &&
+      Boolean(savedTemplates?.portal);
+    if (allCloudPresent) {
+      try {
+        localStorage.removeItem('CLUBE_SHARE_TEMPLATES_V2');
+      } catch {}
+    }
+
     setTemplates({
-      nova: savedTemplates?.nova ?? (() => {
-        try {
-          const parsed = JSON.parse(localStorage.getItem('CLUBE_SHARE_TEMPLATES_V2') || '{}');
-          return parsed?.nova;
-        } catch {
-          return undefined;
-        }
-      })() ?? defaultTemplates.nova,
-      reconfirmacao: savedTemplates?.reconfirmacao ?? (() => {
-        try {
-          const parsed = JSON.parse(localStorage.getItem('CLUBE_SHARE_TEMPLATES_V2') || '{}');
-          return parsed?.reconfirmacao;
-        } catch {
-          return undefined;
-        }
-      })() ?? defaultTemplates.reconfirmacao,
-      estado: savedTemplates?.estado ?? (() => {
-        try {
-          const parsed = JSON.parse(localStorage.getItem('CLUBE_SHARE_TEMPLATES_V2') || '{}');
-          return parsed?.estado;
-        } catch {
-          return undefined;
-        }
-      })() ?? defaultTemplates.estado,
-      portal: savedTemplates?.portal ?? (() => {
-        try {
-          const parsed = JSON.parse(localStorage.getItem('CLUBE_SHARE_TEMPLATES_V2') || '{}');
-          return parsed?.portal;
-        } catch {
-          return undefined;
-        }
-      })() ?? defaultTemplates.portal,
+      nova: savedTemplates?.nova ?? localFallback.nova ?? defaultTemplates.nova,
+      reconfirmacao:
+        savedTemplates?.reconfirmacao ??
+        localFallback.reconfirmacao ??
+        defaultTemplates.reconfirmacao,
+      estado: savedTemplates?.estado ?? localFallback.estado ?? defaultTemplates.estado,
+      portal: savedTemplates?.portal ?? localFallback.portal ?? defaultTemplates.portal,
     });
     setSaveFeedback(null);
   }, [
@@ -258,21 +252,31 @@ Aceda diretamente pelo link:
     defaultTemplates,
   ]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('CLUBE_SHARE_TEMPLATES_V2', JSON.stringify(templates));
-    } catch {}
-  }, [templates]);
-
   const currentTemplate = templates[targetMode] || defaultTemplates[targetMode];
   const syncedTemplateValue = savedTemplates?.[targetMode] ?? defaultTemplates[targetMode];
-  const hasUnsavedTeamChanges = Boolean(
-    onSaveSharedTemplates &&
-      (['nova', 'reconfirmacao', 'estado', 'portal'] as const).some(
-        (mode) => (templates[mode] || defaultTemplates[mode]) !== (savedTemplates?.[mode] ?? defaultTemplates[mode])
-      )
+  const allModesInCloud = Boolean(
+    savedTemplates?.nova &&
+      savedTemplates?.reconfirmacao &&
+      savedTemplates?.estado &&
+      savedTemplates?.portal
   );
+  const hasLocalDraftDiff = (['nova', 'reconfirmacao', 'estado', 'portal'] as const).some(
+    (mode) =>
+      (templates[mode] || defaultTemplates[mode]) !==
+      (savedTemplates?.[mode] ?? defaultTemplates[mode])
+  );
+  const hasUnsavedTeamChanges = Boolean(onSaveSharedTemplates && hasLocalDraftDiff);
   const isCurrentModeCloudSynced = Boolean(savedTemplates?.[targetMode]);
+
+  useEffect(() => {
+    try {
+      if (hasLocalDraftDiff) {
+        localStorage.setItem('CLUBE_SHARE_TEMPLATES_V2', JSON.stringify(templates));
+      } else if (allModesInCloud) {
+        localStorage.removeItem('CLUBE_SHARE_TEMPLATES_V2');
+      }
+    } catch {}
+  }, [templates, hasLocalDraftDiff, allModesInCloud]);
 
   const setCurrentTemplate = (val: string | ((prev: string) => string)) => {
     setSaveFeedback(null);
@@ -287,6 +291,9 @@ Aceda diretamente pelo link:
     if (!onSaveSharedTemplates) return;
     const res = onSaveSharedTemplates(templates);
     if (res.success) {
+      try {
+        localStorage.removeItem('CLUBE_SHARE_TEMPLATES_V2');
+      } catch {}
       setSaveFeedback({
         type: 'success',
         text: 'Modelos guardados e sincronizados para toda a equipa.',
@@ -554,7 +561,7 @@ Aceda diretamente pelo link:
 
         {/* Pré-visualização do Cartaz Oficial A4 (única zona impressa) */}
         <div className="p-5 sm:p-8 bg-slate-100 dark:bg-slate-950/70 print:p-0 print:bg-white">
-          <div className="mx-auto max-w-[680px] bg-white text-slate-900 border-2 border-slate-900 rounded-xl p-6 sm:p-8 shadow-sm print:shadow-none print:rounded-none print:max-w-none print:p-6 space-y-5 print-break-inside-avoid">
+          <div className="print-paper-surface mx-auto max-w-[680px] bg-white text-slate-900 border-2 border-slate-900 rounded-xl p-6 sm:p-8 shadow-sm print:shadow-none print:rounded-none print:max-w-none print:p-6 space-y-5 print-break-inside-avoid">
             {/* Cabeçalho Institucional do Cartaz */}
             <div className="text-center border-b-2 border-slate-900 pb-4 space-y-2">
               <img

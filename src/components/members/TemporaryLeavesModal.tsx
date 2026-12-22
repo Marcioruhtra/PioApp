@@ -1,9 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarOff, CheckCircle2, Clock, PauseCircle, RotateCcw, XCircle } from 'lucide-react';
+import {
+  CalendarOff,
+  CalendarPlus,
+  CheckCircle2,
+  Clock,
+  Eye,
+  Paperclip,
+  PauseCircle,
+  RotateCcw,
+  XCircle,
+} from 'lucide-react';
 import { MemberTemporaryLeave, TemporaryLeaveCategory } from '../../types';
 import { useClub } from '../../context/ClubContext';
 import { Modal } from '../common/Modal';
+import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentViewerModal';
 import { formatDateAO, getTodayISODate } from '../../utils/date';
+import { processProofFile } from '../../utils/fileUpload';
 import {
   hasApproveTemporaryLeavePermission,
   hasRequestTemporaryLeavePermission,
@@ -42,6 +54,8 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
     state,
     currentUser,
     requestTemporaryLeave,
+    forwardTemporaryLeaveToTreasury,
+    extendTemporaryLeave,
     approveTemporaryLeave,
     rejectTemporaryLeave,
     endOrCancelTemporaryLeave,
@@ -83,6 +97,9 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
   });
   const [reason, setReason] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
+  const [attachmentFileName, setAttachmentFileName] = useState<string>('');
+  const [attachmentBase64, setAttachmentBase64] = useState<string>('');
+  const [isProcessingFile, setIsProcessingFile] = useState<boolean>(false);
   const [pauseQuotasRequested, setPauseQuotasRequested] = useState<boolean>(true);
   const [autoApprove, setAutoApprove] = useState<boolean>(canApprove);
   const [formError, setFormError] = useState<string | null>(null);
@@ -93,6 +110,10 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
   const [closingMode, setClosingMode] = useState<'encerrar' | 'cancelar'>('encerrar');
   const [closingDate, setClosingDate] = useState<string>(todayISO);
   const [closingReason, setClosingReason] = useState<string>('');
+  const [extendingId, setExtendingId] = useState<string | null>(null);
+  const [extendingDate, setExtendingDate] = useState<string>(todayISO);
+  const [extendingNote, setExtendingNote] = useState<string>('');
+  const [viewingAttachment, setViewingAttachment] = useState<ViewingDocumentPayload | null>(null);
 
   const allLeaves = useMemo(
     () =>
@@ -102,10 +123,17 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
     [state.temporaryLeaves]
   );
 
+  const pendingSecretariatCount = useMemo(
+    () => allLeaves.filter((lv) => lv.status === 'pendente_secretaria').length,
+    [allLeaves]
+  );
+
   const pendingCount = useMemo(
     () => allLeaves.filter((lv) => lv.status === 'pendente_tesouraria').length,
     [allLeaves]
   );
+
+  const totalPendingCount = pendingSecretariatCount + pendingCount;
 
   const activeNowCount = useMemo(
     () => allLeaves.filter((lv) => isLeaveActiveOnDate(lv, todayISO)).length,
@@ -114,7 +142,9 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
 
   const filteredLeaves = useMemo(() => {
     if (filter === 'pendentes') {
-      return allLeaves.filter((lv) => lv.status === 'pendente_tesouraria');
+      return allLeaves.filter(
+        (lv) => lv.status === 'pendente_secretaria' || lv.status === 'pendente_tesouraria'
+      );
     }
     if (filter === 'ativas') {
       return allLeaves.filter((lv) => lv.status === 'aprovada');
@@ -130,6 +160,26 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
     return allLeaves;
   }, [allLeaves, filter]);
 
+  const handleAttachmentChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFormError(null);
+    setIsProcessingFile(true);
+    try {
+      const processed = await processProofFile(file);
+      if (processed.base64) {
+        setAttachmentFileName(processed.fileName || file.name);
+        setAttachmentBase64(processed.base64);
+      }
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Não foi possível ler o anexo selecionado.'
+      );
+    } finally {
+      setIsProcessingFile(false);
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -140,12 +190,16 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
       endDate,
       reason,
       notes: notes.trim() || undefined,
+      attachmentFileName: attachmentFileName || undefined,
+      attachmentBase64: attachmentBase64 || undefined,
       pauseQuotasRequested,
       autoApproveIfAllowed: canApprove ? autoApprove : false,
     });
     if (res.success && res.leave) {
       setReason('');
       setNotes('');
+      setAttachmentFileName('');
+      setAttachmentBase64('');
       setShowForm(false);
       onFeedback(
         'success',
@@ -167,6 +221,14 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
         <span className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-800 dark:text-blue-300">
           <PauseCircle className="w-3.5 h-3.5 shrink-0" />
           Em Licença Agora
+        </span>
+      );
+    }
+    if (lv.status === 'pendente_secretaria') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 dark:text-indigo-400">
+          <Clock className="w-3.5 h-3.5 shrink-0" />
+          {TEMPORARY_LEAVE_STATUS_LABELS[lv.status]}
         </span>
       );
     }
@@ -217,7 +279,15 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
     >
       <div className="space-y-4 text-xs">
         {/* Resumo compacto */}
-        <div className="grid grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="p-2.5 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/50">
+            <div className="text-[10px] font-semibold uppercase tracking-wide text-indigo-800 dark:text-indigo-300">
+              Pendentes Secretaria
+            </div>
+            <div className="text-lg font-black text-indigo-900 dark:text-indigo-200 tabular-nums">
+              {pendingSecretariatCount}
+            </div>
+          </div>
           <div className="p-2.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50">
             <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-300">
               Pendentes Tesouraria
@@ -250,7 +320,7 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
             {(
               [
                 { id: 'todas', label: `Todas (${allLeaves.length})` },
-                { id: 'pendentes', label: `Pendentes (${pendingCount})` },
+                { id: 'pendentes', label: `Pendentes (${totalPendingCount})` },
                 { id: 'ativas', label: 'Aprovadas' },
                 { id: 'historico', label: 'Histórico' },
               ] as Array<{ id: LeaveFilter; label: string }>
@@ -381,6 +451,37 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
               />
             </label>
 
+            <div className="space-y-1">
+              <span className="font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1">
+                <Paperclip className="w-3.5 h-3.5 text-slate-500" />
+                <span>Comprovativo / Declaração (Opcional — PDF ou imagem)</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="file"
+                  accept=".pdf,image/*"
+                  onChange={handleAttachmentChange}
+                  className="text-[11px] text-slate-600 dark:text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-[11px] file:font-semibold file:bg-slate-200 dark:file:bg-slate-800 file:text-slate-800 dark:file:text-slate-100 cursor-pointer"
+                />
+                {isProcessingFile && <span className="text-[11px] text-slate-500">A processar...</span>}
+                {attachmentFileName && !isProcessingFile && (
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    <span>{attachmentFileName}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachmentFileName('');
+                        setAttachmentBase64('');
+                      }}
+                      className="text-rose-600 hover:underline cursor-pointer"
+                    >
+                      Remover
+                    </button>
+                  </span>
+                )}
+              </div>
+            </div>
+
             <div className="space-y-1.5 pt-1">
               <label className="flex items-start gap-2 cursor-pointer text-slate-700 dark:text-slate-200">
                 <input
@@ -466,17 +567,72 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
                         {lv.notes ? ` — ${lv.notes}` : ''}
                       </div>
                       <div className="text-[10px] text-slate-500">
-                        Registado por {lv.requestedByName}
+                        {lv.requestedByMemberPortal ? 'Pedido pelo Portal · ' : 'Registado por '}
+                        {lv.requestedByName}
+                        {lv.forwardedByName ? ` · Validado por ${lv.forwardedByName}` : ''}
                         {lv.reviewedByName ? ` · Analisado por ${lv.reviewedByName}` : ''}
+                        {lv.extendedFromDate
+                          ? ` · Prorrogada (antes ${formatDateAO(lv.extendedFromDate)})`
+                          : ''}
                         {lv.reviewNote ? ` ("${lv.reviewNote}")` : ''}
                         {lv.endedEarlyReason ? ` · Encerramento/Cancelamento: ${lv.endedEarlyReason}` : ''}
                       </div>
+                      {lv.attachmentBase64 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setViewingAttachment({
+                              title: `Comprovativo — Licença ${lv.id}`,
+                              fileName: lv.attachmentFileName || `licenca-${lv.id}`,
+                              base64: lv.attachmentBase64!,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-800 dark:text-blue-300 hover:underline cursor-pointer pt-0.5"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>Ver anexo: {lv.attachmentFileName || 'Documento'}</span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="flex flex-col sm:items-end gap-1.5 shrink-0">
                       {renderStatusLabel(lv)}
 
                       <div className="flex flex-wrap items-center gap-2">
+                        {lv.status === 'pendente_secretaria' && canRequest && rejectingId !== lv.id && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = forwardTemporaryLeaveToTreasury(lv.id);
+                                if (res.success) {
+                                  onFeedback(
+                                    'success',
+                                    res.leave?.status === 'pendente_tesouraria'
+                                      ? `Pedido ${lv.id} validado e encaminhado à Tesouraria.`
+                                      : `Licença ${lv.id} aprovada administrativamente.`
+                                  );
+                                } else {
+                                  onFeedback('error', res.error || 'Erro ao validar pedido.');
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-md bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                            >
+                              {lv.pauseQuotasRequested ? 'Validar & Enviar à Tesouraria' : 'Aprovar Licença'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectingId(lv.id);
+                                setRejectReason('');
+                              }}
+                              className="px-2 py-1 text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+                            >
+                              Rejeitar
+                            </button>
+                          </>
+                        )}
+
                         {lv.status === 'pendente_tesouraria' && canApprove && rejectingId !== lv.id && (
                           <>
                             <button
@@ -509,7 +665,29 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
                           </>
                         )}
 
-                        {lv.status === 'aprovada' && (canRequest || canApprove) && closingId !== lv.id && (
+                        {(lv.status === 'aprovada' ||
+                          lv.status === 'pendente_tesouraria' ||
+                          lv.status === 'pendente_secretaria') &&
+                          (canRequest || canApprove) &&
+                          extendingId !== lv.id &&
+                          closingId !== lv.id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExtendingId(lv.id);
+                                const dt = new Date(`${lv.endDate}T12:00:00Z`);
+                                dt.setUTCDate(dt.getUTCDate() + 14);
+                                setExtendingDate(dt.toISOString().slice(0, 10));
+                                setExtendingNote('');
+                              }}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-800 dark:text-indigo-300 hover:underline cursor-pointer"
+                            >
+                              <CalendarPlus className="w-3 h-3" />
+                              <span>Prorrogar</span>
+                            </button>
+                          )}
+
+                        {lv.status === 'aprovada' && (canRequest || canApprove) && closingId !== lv.id && extendingId !== lv.id && (
                           <button
                             type="button"
                             onClick={() => {
@@ -530,9 +708,12 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
                           </button>
                         )}
 
-                        {(lv.status === 'pendente_tesouraria' || lv.status === 'aprovada') &&
+                        {(lv.status === 'pendente_secretaria' ||
+                          lv.status === 'pendente_tesouraria' ||
+                          lv.status === 'aprovada') &&
                           (canRequest || canApprove) &&
-                          closingId !== lv.id && (
+                          closingId !== lv.id &&
+                          extendingId !== lv.id && (
                             <button
                               type="button"
                               onClick={() => {
@@ -646,12 +827,64 @@ export const TemporaryLeavesModal: React.FC<TemporaryLeavesModalProps> = ({
                       </div>
                     </div>
                   )}
+                  {extendingId === lv.id && (
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <input
+                        type="date"
+                        value={extendingDate}
+                        onChange={(e) => setExtendingDate(e.target.value)}
+                        className="p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] tabular-nums"
+                      />
+                      <input
+                        type="text"
+                        value={extendingNote}
+                        onChange={(e) => setExtendingNote(e.target.value)}
+                        placeholder="Motivo da prorrogação (opcional)..."
+                        className="flex-1 p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setExtendingId(null)}
+                          className="px-2 py-1 text-[11px] text-slate-600 cursor-pointer"
+                        >
+                          Voltar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = extendTemporaryLeave(lv.id, extendingDate, extendingNote);
+                            if (res.success) {
+                              setExtendingId(null);
+                              setExtendingNote('');
+                              onFeedback(
+                                'success',
+                                `Licença ${lv.id} prorrogada até ${formatDateAO(extendingDate)}${
+                                  lv.linkedExemptionId ? ' e pausa de quotas atualizada automaticamente.' : '.'
+                                }`
+                              );
+                            } else {
+                              onFeedback('error', res.error || 'Erro ao prorrogar licença.');
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Confirmar Prorrogação
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
           )}
         </div>
       </div>
+
+      <DocumentViewerModal
+        documentItem={viewingAttachment}
+        onClose={() => setViewingAttachment(null)}
+      />
     </Modal>
   );
 };

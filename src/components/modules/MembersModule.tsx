@@ -33,6 +33,7 @@ import {
   ClipboardList,
   FileSearch,
   FileCheck,
+  MessageCircle,
   MessageSquare,
   Download,
   Upload,
@@ -85,6 +86,7 @@ import { MemberDigitalCardModal } from '../common/MemberDigitalCardModal';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentViewerModal';
 import { PhonePrefixInput } from '../common/PhonePrefixInput';
+import { QuickContactLinks } from '../common/QuickContactLinks';
 import { Base64PdfFrame } from '../common/Base64PdfFrame';
 import { MemberDossierModal } from '../members/MemberDossierModal';
 import { MemberRegistrationForm } from '../members/MemberRegistrationForm';
@@ -95,10 +97,12 @@ import { EnrollmentSharePosterModal } from '../members/EnrollmentSharePosterModa
 import { TemporaryLeavesModal } from '../members/TemporaryLeavesModal';
 import {
   getActiveLeaveForMember,
+  getPendingSecretariatLeavesCount,
   getPendingTemporaryLeavesCount,
   hasApproveTemporaryLeavePermission,
   hasRequestTemporaryLeavePermission,
 } from '../../services/temporaryLeaveService';
+import { findDuplicateActivePhoneGroups } from '../../utils/phone';
 import { EnrollmentSideBySideModal } from '../members/EnrollmentSideBySideModal';
 import {
   EnrollmentVerificationChecklist,
@@ -127,6 +131,11 @@ import {
   EnrollmentDuplicateInspectionResult,
   evaluateMemberTripartiteSemaphore,
   resolveMemberCommitmentType,
+  buildEnrollmentProtocolWhatsAppHref,
+  buildEnrollmentCertificateWhatsAppHref,
+  DEFAULT_PROTOCOL_WHATSAPP_TEMPLATE,
+  PROTOCOL_WHATSAPP_PLACEHOLDERS,
+  formatProtocolWhatsAppTemplate,
 } from '../../services/enrollmentService';
 import {
   QUOTA_AGREEMENT_FREQUENCY_LABELS,
@@ -303,6 +312,16 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
   const [certTypeFilter, setCertTypeFilter] = useState<'todos' | 'inscricao' | 'reconfirmacao'>('todos');
   const [certSearchQuery, setCertSearchQuery] = useState('');
   const [viewingCertificate, setViewingCertificate] = useState<EnrollmentCompletionCertificate | null>(null);
+  const canEditProtocolTemplate =
+    currentUser.role === 'secretario' ||
+    currentUser.role === 'diretor' ||
+    currentUser.role === 'admin_tecnico';
+  const [isProtocolTemplateModalOpen, setIsProtocolTemplateModalOpen] = useState(false);
+  const [protocolTemplateDraft, setProtocolTemplateDraft] = useState('');
+  const [protocolTemplateFeedback, setProtocolTemplateFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const [viceAuthFilter, setViceAuthFilter] = useState<'pendente' | 'autorizado' | 'rejeitado' | 'todos'>('pendente');
   const [viceDecisionModal, setViceDecisionModal] = useState<{
@@ -856,6 +875,11 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
       setEditError(res.error || 'Erro ao atualizar membro.');
     }
   };
+
+  const duplicateActivePhoneGroups = useMemo(
+    () => findDuplicateActivePhoneGroups(state.members),
+    [state.members]
+  );
 
   // Filtro de Membros
   const filteredMembers = useMemo(() => {
@@ -1550,6 +1574,36 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
             <span>{actionFeedback.message}</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {actionFeedback.certificate && (() => {
+              const cert = actionFeedback.certificate;
+              const certMember = state.members.find((m) => m.id === cert.memberId);
+              const lookupUrl =
+                typeof window !== 'undefined'
+                  ? `${window.location.origin}${window.location.pathname}`
+                  : '';
+              const waHref = buildEnrollmentCertificateWhatsAppHref({
+                phone: certMember?.phone,
+                clubName: state.settings.clubName,
+                memberName: cert.memberName,
+                certificateNumber: cert.certificateNumber,
+                certificateType: cert.type,
+                memberManualNumber: cert.memberManualNumber,
+                enrollmentProtocol: cert.enrollmentProtocol,
+                lookupUrl,
+              });
+              if (!waHref) return null;
+              return (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
+                </a>
+              );
+            })()}
             {actionFeedback.certificate && actionFeedback.certificate.type !== 'inscricao' && (
               <button
                 type="button"
@@ -1712,9 +1766,12 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
             >
               <Clock className="w-3.5 h-3.5 text-blue-900" />
               <span>Licenças Temporárias</span>
-              {getPendingTemporaryLeavesCount(state.temporaryLeaves) > 0 && (
+              {getPendingSecretariatLeavesCount(state.temporaryLeaves) +
+                getPendingTemporaryLeavesCount(state.temporaryLeaves) >
+                0 && (
                 <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-amber-600 text-white tabular-nums">
-                  {getPendingTemporaryLeavesCount(state.temporaryLeaves)}
+                  {getPendingSecretariatLeavesCount(state.temporaryLeaves) +
+                    getPendingTemporaryLeavesCount(state.temporaryLeaves)}
                 </span>
               )}
             </button>
@@ -2112,6 +2169,35 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
             </div>
           )}
 
+          {duplicateActivePhoneGroups.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-xs text-amber-950 flex items-start gap-3">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-1">
+                <div className="font-bold">
+                  Alerta de Higiene de Dados: {duplicateActivePhoneGroups.length}{' '}
+                  {duplicateActivePhoneGroups.length === 1
+                    ? 'telefone partilhado entre membros ativos'
+                    : 'telefones partilhados entre membros ativos'}
+                </div>
+                <div className="text-[11px] text-amber-900 space-y-0.5">
+                  {duplicateActivePhoneGroups.slice(0, 4).map((group) => (
+                    <div key={group.normalizedPhone}>
+                      <span className="font-mono font-semibold">{group.displayPhone}</span>:{' '}
+                      {group.members
+                        .map((m) => `${m.fullName} (Nº ${m.manualNumber})`)
+                        .join(', ')}
+                    </div>
+                  ))}
+                  {duplicateActivePhoneGroups.length > 4 && (
+                    <div className="font-semibold text-amber-800">
+                      + {duplicateActivePhoneGroups.length - 4} outro(s) grupo(s) com número repetido.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Tabela de Membros */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden w-full max-w-full min-w-0">
             {filteredMembers.length === 0 ? (
@@ -2181,9 +2267,16 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                             </div>
                             <div>
                               <div className="font-semibold text-slate-900">{member.fullName}</div>
-                              <div className="text-[11px] text-slate-500 flex items-center gap-1">
-                                <Phone className="w-3 h-3 text-slate-400" />
-                                <span>{member.phone}</span>
+                              <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                                <span className="inline-flex items-center gap-1">
+                                  <Phone className="w-3 h-3 text-slate-400" />
+                                  <span>{member.phone}</span>
+                                </span>
+                                <QuickContactLinks
+                                  phone={member.phone}
+                                  contactName={member.fullName}
+                                  size="xs"
+                                />
                               </div>
                             </div>
                           </div>
@@ -2602,6 +2695,23 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                 <QrCode className="w-3.5 h-3.5" />
                 <span>Partilhar Link / QR Code</span>
               </button>
+              {canEditProtocolTemplate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProtocolTemplateDraft(
+                      state.settings.shareMessageTemplates?.protocolo ||
+                        DEFAULT_PROTOCOL_WHATSAPP_TEMPLATE
+                    );
+                    setProtocolTemplateFeedback(null);
+                    setIsProtocolTemplateModalOpen(true);
+                  }}
+                  className="px-3.5 py-2 text-xs font-bold text-emerald-950 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg shadow-xs flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Mensagem do Protocolo</span>
+                </button>
+              )}
               {canManageAnyEnrollmentOrReconf ? (
                 <>
                   <button
@@ -2997,9 +3107,41 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                         </td>
                         <td className="py-3 px-4 align-top">
                           <div className="font-semibold text-slate-900">{req.fullName}</div>
-                          <div className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
-                            <Phone className="w-3 h-3 text-slate-400" />
-                            <span>{req.phone}</span>
+                          <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap mt-0.5">
+                            <span className="inline-flex items-center gap-1">
+                              <Phone className="w-3 h-3 text-slate-400" />
+                              <span>{req.phone}</span>
+                            </span>
+                            {(() => {
+                              const lookupUrl =
+                                typeof window !== 'undefined'
+                                  ? `${window.location.origin}${window.location.pathname}`
+                                  : '';
+                              const waHref = buildEnrollmentProtocolWhatsAppHref({
+                                phone: req.phone,
+                                clubName: state.settings.clubName,
+                                fullName: req.fullName,
+                                protocolNumber: req.protocolNumber,
+                                manualNumber: req.manualNumber,
+                                status: req.status,
+                                lookupUrl,
+                                template: state.settings.shareMessageTemplates?.protocolo,
+                              });
+                              if (!waHref) return null;
+                              return (
+                                <a
+                                  href={waHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title={`Enviar protocolo ${req.protocolNumber} por WhatsApp`}
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 hover:text-emerald-900 font-semibold text-[10px] transition-colors"
+                                >
+                                  <MessageCircle className="w-3 h-3" />
+                                  <span>Protocolo</span>
+                                </a>
+                              );
+                            })()}
                           </div>
                           {req.email && (
                             <div className="text-[10px] text-slate-400 truncate max-w-[200px]">{req.email}</div>
@@ -4762,6 +4904,41 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                             </td>
                             <td className="py-2.5 px-3 text-right whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
+                                {(() => {
+                                  const matchedReq = (state.enrollmentRequests || []).find(
+                                    (r) =>
+                                      (cert.enrollmentProtocol &&
+                                        r.protocolNumber === cert.enrollmentProtocol) ||
+                                      (cert.memberId && r.createdMemberId === cert.memberId)
+                                  );
+                                  const lookupUrl =
+                                    typeof window !== 'undefined'
+                                      ? `${window.location.origin}${window.location.pathname}`
+                                      : '';
+                                  const waHref = buildEnrollmentCertificateWhatsAppHref({
+                                    phone: matchedMember?.phone || matchedReq?.phone,
+                                    clubName: state.settings.clubName,
+                                    memberName: cert.memberName,
+                                    certificateNumber: cert.certificateNumber,
+                                    certificateType: cert.type,
+                                    memberManualNumber: cert.memberManualNumber,
+                                    enrollmentProtocol: cert.enrollmentProtocol,
+                                    lookupUrl,
+                                  });
+                                  if (!waHref) return null;
+                                  return (
+                                    <a
+                                      href={waHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      title={`Enviar comprovativo ${cert.certificateNumber} por WhatsApp`}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[11px] transition-colors"
+                                    >
+                                      <MessageCircle className="w-3.5 h-3.5" />
+                                      <span>WhatsApp</span>
+                                    </a>
+                                  );
+                                })()}
                                 <button
                                   type="button"
                                   onClick={() => setViewingCertificate(cert)}
@@ -4811,6 +4988,8 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
         <MemberRegistrationForm
           mode="secretary"
           units={state.settings.units}
+          existingMembers={state.members}
+          existingEnrollmentRequests={state.enrollmentRequests}
           onSubmit={handleSecretaryRegisterSubmit}
           onCancel={() => setIsRegisterOpen(false)}
         />
@@ -9017,6 +9196,131 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
         origin="secretaria"
         onFeedback={showFeedback}
       />
+
+      {/* MODAL: Editor da Mensagem de Protocolo WhatsApp (Sincronizado na Nuvem) */}
+      <Modal
+        isOpen={isProtocolTemplateModalOpen}
+        onClose={() => setIsProtocolTemplateModalOpen(false)}
+        title="Modelo WhatsApp do Protocolo"
+        description="Personalize a mensagem enviada por WhatsApp com o protocolo de inscrição. Ao guardar, o modelo é sincronizado automaticamente na nuvem para toda a equipa e candidatos."
+        maxWidth="2xl"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="space-y-1.5">
+            <span className="font-semibold text-slate-700 block">
+              Inserir campos automáticos:
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {PROTOCOL_WHATSAPP_PLACEHOLDERS.map((item) => (
+                <button
+                  key={item.token}
+                  type="button"
+                  onClick={() => {
+                    setProtocolTemplateFeedback(null);
+                    setProtocolTemplateDraft((prev) =>
+                      prev ? `${prev}${prev.endsWith(' ') || prev.endsWith('\n') ? '' : ' '}${item.token}` : item.token
+                    );
+                  }}
+                  className="px-2 py-1 rounded-md border border-slate-300 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-slate-800 font-semibold text-[11px] transition-colors cursor-pointer"
+                  title={item.label}
+                >
+                  <span className="font-mono text-blue-900">{item.token}</span> · {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="block">
+            <span className="font-semibold text-slate-700">Texto da Mensagem</span>
+            <textarea
+              rows={8}
+              value={protocolTemplateDraft}
+              onChange={(e) => {
+                setProtocolTemplateFeedback(null);
+                setProtocolTemplateDraft(e.target.value);
+              }}
+              className="w-full mt-1 p-3 rounded-xl border border-slate-300 bg-white text-slate-900 font-sans leading-relaxed focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+              placeholder={DEFAULT_PROTOCOL_WHATSAPP_TEMPLATE}
+            />
+          </label>
+
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
+              Pré-visualização no WhatsApp
+            </span>
+            <pre className="whitespace-pre-wrap font-sans text-xs text-slate-900 leading-relaxed">
+              {formatProtocolWhatsAppTemplate(protocolTemplateDraft, {
+                clubName: state.settings.clubName || "Clube de Embaixadores Pioneiros D'Alvorada",
+                fullName: 'Maria Silva',
+                protocolNumber: 'INS-2026-004',
+                manualNumber: '125',
+                status: 'pendente',
+                lookupUrl:
+                  typeof window !== 'undefined'
+                    ? `${window.location.origin}${window.location.pathname}`
+                    : 'https://clube.ao',
+              })}
+            </pre>
+          </div>
+
+          {protocolTemplateFeedback && (
+            <div
+              className={`p-2.5 rounded-lg border text-[11px] font-semibold ${
+                protocolTemplateFeedback.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              {protocolTemplateFeedback.text}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={() => {
+                setProtocolTemplateFeedback(null);
+                setProtocolTemplateDraft(DEFAULT_PROTOCOL_WHATSAPP_TEMPLATE);
+              }}
+              className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg cursor-pointer"
+            >
+              Restaurar Padrão
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsProtocolTemplateModalOpen(false)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg cursor-pointer"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = updateShareMessageTemplates({
+                    protocolo: protocolTemplateDraft.trim() || DEFAULT_PROTOCOL_WHATSAPP_TEMPLATE,
+                  });
+                  if (res.success) {
+                    setProtocolTemplateFeedback({
+                      type: 'success',
+                      text: 'Modelo guardado e sincronizado na nuvem para toda a equipa e candidatos.',
+                    });
+                  } else {
+                    setProtocolTemplateFeedback({
+                      type: 'error',
+                      text: res.error || 'Não foi possível guardar o modelo.',
+                    });
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Guardar e Sincronizar</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

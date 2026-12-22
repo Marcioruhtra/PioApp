@@ -3,83 +3,300 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* =========================================================================
-   DARK MODE DATA ENTRY & FORM CONTROLS CONTRAST (LETRAS BRANCAS NO MODO ESCURO)
-   Garante categoricamente que durante o preenchimento de dados no modo escuro,
-   todas as letras digitadas sejam 100% brancas (#ffffff), com fundo escuro elegante,
-   bordas visíveis, placeholders nítidos e opções de dropdown perfeitamente legíveis.
+   MODO NOTURNO (MIDNIGHT SLATE) — CONTRASTE, SUPERFÍCIES E FORMULÁRIOS
+   Aplica uma paleta escura harmoniosa em toda a aplicação (incluindo módulos
+   legados sem classes dark:* explícitas), preservando intactos:
+   - classes dark:* já definidas manualmente nos componentes;
+   - folhas oficiais de impressão/PDF (.printable-report-sheet,
+     .print-paper-surface e pré-visualizações A4 em papel branco);
+   - toda a impressão (@media print).
    ========================================================================= */
 
 html.dark {
   color-scheme: dark;
-}
-
-/* Campos de texto, inputs numéricos, e-mails, datas, senhas, textareas e selects */
-html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="file"]),
-html.dark textarea,
-html.dark select {
-  color: #ffffff !important;
-  background-color: #1e293b !important; /* slate-800 */
-  border-color: #475569 !important;     /* slate-600 */
-  caret-color: #ffffff !important;
-}
-
-/* Foco nos campos de entrada */
-html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="file"]):focus,
-html.dark textarea:focus,
-html.dark select:focus {
-  color: #ffffff !important;
-  background-color: #1e293b !important;
-  border-color: #3b82f6 !important;     /* blue-500 */
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.4) !important;
-  outline: none !important;
-}
-
-/* Placeholders em modo escuro */
-html.dark input::placeholder,
-html.dark textarea::placeholder {
-  color: #94a3b8 !important;             /* slate-400 */
-  opacity: 1 !important;
-}
-
-/* Opções de menus dropdown (<select>) no modo escuro */
-html.dark select option,
-html.dark select optgroup {
-  background-color: #0f172a !important; /* slate-900 */
-  color: #ffffff !important;
-}
-
-/* Rótulos e textos descritivos de formulário legíveis no modo escuro */
-html.dark label {
+  background-color: #020617;
   color: #f1f5f9;
 }
 
-/* Inputs desabilitados ou apenas leitura */
-html.dark input:disabled,
-html.dark textarea:disabled,
-html.dark select:disabled {
-  background-color: #0f172a !important;
-  color: #94a3b8 !important;
-  border-color: #334155 !important;
-  cursor: not-allowed;
-}
+@media screen {
+  /* Scrollbars discretas e elegantes no modo noturno */
+  html.dark * {
+    scrollbar-width: thin;
+    scrollbar-color: #334155 transparent;
+  }
 
-/* Corrigir preenchimento automático de navegadores (Autofill Webkit / Chrome / Edge) */
-html.dark input:-webkit-autofill,
-html.dark input:-webkit-autofill:hover, 
-html.dark input:-webkit-autofill:focus,
-html.dark textarea:-webkit-autofill,
-html.dark select:-webkit-autofill {
-  -webkit-text-fill-color: #ffffff !important;
-  -webkit-box-shadow: 0 0 0px 1000px #1e293b inset !important;
-  transition: background-color 5000s ease-in-out 0s;
-}
+  html.dark ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
 
-/* Inputs de data e hora com ícone invertido para contraste */
-html.dark input[type="date"]::-webkit-calendar-picker-indicator,
-html.dark input[type="datetime-local"]::-webkit-calendar-picker-indicator,
-html.dark input[type="time"]::-webkit-calendar-picker-indicator {
-  filter: invert(1) brightness(1.2);
-  cursor: pointer;
+  html.dark ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  html.dark ::-webkit-scrollbar-thumb {
+    background-color: #334155;
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  html.dark ::-webkit-scrollbar-thumb:hover {
+    background-color: #475569;
+  }
+
+  /* =====================================================================
+     CONTROLES DE FORMULÁRIO (excluindo folhas de impressão)
+     ===================================================================== */
+  html.dark :is(
+      input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="file"]),
+      textarea,
+      select
+    ):not(:is(.print-paper-surface, .printable-report-sheet) *) {
+    color: #f8fafc !important;
+    background-color: #1e293b !important;
+    border-color: #475569 !important;
+    caret-color: #f8fafc !important;
+  }
+
+  html.dark :is(
+      input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="file"]),
+      textarea,
+      select
+    ):not(:is(.print-paper-surface, .printable-report-sheet) *):focus {
+    color: #ffffff !important;
+    background-color: #1e293b !important;
+    border-color: #60a5fa !important;
+    box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.35) !important;
+    outline: none !important;
+  }
+
+  html.dark :is(input, textarea):not(:is(.print-paper-surface, .printable-report-sheet) *)::placeholder {
+    color: #94a3b8 !important;
+    opacity: 1 !important;
+  }
+
+  html.dark select option,
+  html.dark select optgroup {
+    background-color: #0f172a !important;
+    color: #f8fafc !important;
+  }
+
+  html.dark :is(input[type="checkbox"], input[type="radio"], input[type="range"]) {
+    accent-color: #3b82f6;
+  }
+
+  html.dark label:not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #e2e8f0;
+  }
+
+  html.dark :is(input, textarea, select):not(:is(.print-paper-surface, .printable-report-sheet) *):disabled {
+    background-color: #0f172a !important;
+    color: #64748b !important;
+    border-color: #334155 !important;
+    cursor: not-allowed;
+  }
+
+  html.dark input:-webkit-autofill,
+  html.dark input:-webkit-autofill:hover,
+  html.dark input:-webkit-autofill:focus,
+  html.dark textarea:-webkit-autofill,
+  html.dark select:-webkit-autofill {
+    -webkit-text-fill-color: #f8fafc !important;
+    -webkit-box-shadow: 0 0 0px 1000px #1e293b inset !important;
+    transition: background-color 5000s ease-in-out 0s;
+  }
+
+  html.dark input[type="date"]::-webkit-calendar-picker-indicator,
+  html.dark input[type="datetime-local"]::-webkit-calendar-picker-indicator,
+  html.dark input[type="time"]::-webkit-calendar-picker-indicator {
+    filter: invert(1) brightness(1.15);
+    cursor: pointer;
+  }
+
+  /* Mantém folhas de papel oficiais sempre legíveis (preto no branco) */
+  html.dark :is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) {
+    color-scheme: light;
+    background-color: #ffffff;
+    color: #0f172a;
+    box-shadow: 0 25px 50px -12px rgba(2, 6, 23, 0.75);
+  }
+
+  /* =====================================================================
+     ELEVAÇÃO DE SUPERFÍCIES NEUTRAS (quando o componente não tem dark:bg-*)
+     Preserva overlays translúcidos claros (bg-white/5..30) usados dentro de
+     cabeçalhos e barras escuras.
+     ===================================================================== */
+  html.dark :is(.bg-white, .bg-white\/95, .bg-white\/90, .bg-white\/80, .bg-white\/75, .bg-white\/70, .bg-white\/60, .bg-white\/50):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"]))):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: #0f172a; /* slate-900 */
+  }
+
+  html.dark :is(.bg-white\/50, .bg-white\/60, .bg-white\/70, .bg-white\/75, .bg-white\/80, .bg-white\/90):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: rgba(15, 23, 42, 0.78);
+  }
+
+  html.dark :is(.hover\:bg-white, .hover\:bg-white\/90, .hover\:bg-white\/80, .hover\:bg-white\/70):not([class*="dark:hover:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *):hover {
+    background-color: #1e293b;
+  }
+
+  html.dark :is(.bg-slate-50, [class*="bg-slate-50/"]):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: #0b1220;
+  }
+
+  html.dark :is(.bg-slate-100, [class*="bg-slate-100/"], .bg-gray-50, .bg-gray-100):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: #1e293b; /* slate-800 */
+  }
+
+  html.dark :is(.bg-slate-200, [class*="bg-slate-200/"], .bg-gray-200):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: #334155; /* slate-700 */
+  }
+
+  html.dark :is(.hover\:bg-slate-50, [class*="hover:bg-slate-50/"], .hover\:bg-gray-50):not([class*="dark:hover:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *):hover {
+    background-color: #162032;
+  }
+
+  html.dark :is(.hover\:bg-slate-100, [class*="hover:bg-slate-100/"], .hover\:bg-gray-100):not([class*="dark:hover:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *):hover {
+    background-color: #1e293b;
+  }
+
+  html.dark :is(.hover\:bg-slate-200, .hover\:bg-gray-200):not([class*="dark:hover:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *):hover {
+    background-color: #334155;
+  }
+
+  /* =====================================================================
+     BORDAS E DIVISORES
+     ===================================================================== */
+  html.dark :is(.border-slate-100, .border-gray-100, .border-slate-200, .border-gray-200):not([class*="dark:border-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    border-color: #1e293b;
+  }
+
+  html.dark :is(.border-slate-300, .border-gray-300):not([class*="dark:border-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    border-color: #334155;
+  }
+
+  html.dark :is(.divide-slate-100, .divide-slate-200, .divide-gray-100, .divide-gray-200):not([class*="dark:divide-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) > :not([hidden]) ~ :not([hidden]) {
+    border-color: #1e293b;
+  }
+
+  html.dark hr:not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    border-color: #1e293b;
+  }
+
+  /* =====================================================================
+     HIERARQUIA DE TEXTO NEUTRO (WCAG AA no fundo escuro)
+     ===================================================================== */
+  html.dark :is(.text-slate-950, .text-slate-900, .text-gray-900, .text-black):not([class*="dark:text-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #f8fafc;
+  }
+
+  html.dark :is(.text-slate-800, .text-gray-800):not([class*="dark:text-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #e2e8f0;
+  }
+
+  html.dark :is(.text-slate-700, .text-gray-700):not([class*="dark:text-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #cbd5e1;
+  }
+
+  html.dark :is(.text-slate-600, .text-gray-600, .text-slate-500, .text-gray-500):not([class*="dark:text-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #94a3b8;
+  }
+
+  /* =====================================================================
+     SUPERFÍCIES E TEXTOS SEMÂNTICOS (alertas, badges, cartões coloridos)
+     ===================================================================== */
+  /* Blue */
+  html.dark :is(.bg-blue-50, [class*="bg-blue-50/"], .bg-blue-100):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: rgba(30, 58, 138, 0.32);
+  }
+  html.dark :is(.border-blue-100, .border-blue-200, .border-blue-300):not([class*="dark:border-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    border-color: rgba(59, 130, 246, 0.35);
+  }
+  html.dark :is(.text-blue-950, .text-blue-900, .text-blue-800, .text-blue-700):not([class*="dark:text-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #93c5fd;
+  }
+  html.dark :is(.hover\:bg-blue-50, .hover\:bg-blue-100):not([class*="dark:hover:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *):hover {
+    background-color: rgba(30, 64, 175, 0.45);
+  }
+
+  /* Indigo */
+  html.dark :is(.bg-indigo-50, [class*="bg-indigo-50/"], .bg-indigo-100):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: rgba(49, 46, 129, 0.34);
+  }
+  html.dark :is(.border-indigo-100, .border-indigo-200, .border-indigo-300):not([class*="dark:border-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    border-color: rgba(99, 102, 241, 0.38);
+  }
+  html.dark :is(.text-indigo-950, .text-indigo-900, .text-indigo-800, .text-indigo-700):not([class*="dark:text-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #a5b4fc;
+  }
+
+  /* Sky & Cyan */
+  html.dark :is(.bg-sky-50, [class*="bg-sky-50/"], .bg-sky-100, .bg-cyan-50, .bg-cyan-100):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: rgba(12, 74, 110, 0.34);
+  }
+  html.dark :is(.border-sky-200, .border-sky-300, .border-cyan-200, .border-cyan-300):not([class*="dark:border-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    border-color: rgba(56, 189, 248, 0.35);
+  }
+  html.dark :is(.text-sky-950, .text-sky-900, .text-sky-800, .text-sky-700, .text-cyan-900, .text-cyan-800, .text-cyan-700):not([class*="dark:text-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #7dd3fc;
+  }
+
+  /* Emerald & Teal & Green */
+  html.dark :is(.bg-emerald-50, [class*="bg-emerald-50/"], .bg-emerald-100, .bg-green-50, .bg-green-100, .bg-teal-50, .bg-teal-100):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: rgba(6, 78, 59, 0.36);
+  }
+  html.dark :is(.border-emerald-100, .border-emerald-200, .border-emerald-300, .border-green-200, .border-green-300, .border-teal-200, .border-teal-300):not([class*="dark:border-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    border-color: rgba(16, 185, 129, 0.36);
+  }
+  html.dark :is(.text-emerald-950, .text-emerald-900, .text-emerald-800, .text-emerald-700, .text-green-900, .text-green-800, .text-green-700, .text-teal-900, .text-teal-800, .text-teal-700):not([class*="dark:text-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #6ee7b7;
+  }
+  html.dark :is(.hover\:bg-emerald-50, .hover\:bg-emerald-100):not([class*="dark:hover:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *):hover {
+    background-color: rgba(6, 95, 70, 0.48);
+  }
+
+  /* Amber & Yellow & Orange */
+  html.dark :is(.bg-amber-50, [class*="bg-amber-50/"], .bg-amber-100, .bg-yellow-50, .bg-yellow-100, .bg-orange-50, .bg-orange-100):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: rgba(120, 53, 15, 0.34);
+  }
+  html.dark :is(.border-amber-100, .border-amber-200, .border-amber-300, .border-yellow-200, .border-yellow-300, .border-orange-200, .border-orange-300):not([class*="dark:border-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    border-color: rgba(245, 158, 11, 0.36);
+  }
+  html.dark :is(.text-amber-950, .text-amber-900, .text-amber-800, .text-amber-700, .text-yellow-900, .text-yellow-800, .text-yellow-700, .text-orange-900, .text-orange-800, .text-orange-700):not([class*="dark:text-"]):not(.bg-amber-300):not(.bg-amber-400):not(.bg-yellow-300):not(.bg-yellow-400):not(.bg-orange-300):not(.bg-orange-400):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #fcd34d;
+  }
+  html.dark :is(.hover\:bg-amber-50, .hover\:bg-amber-100):not([class*="dark:hover:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *):hover {
+    background-color: rgba(146, 64, 14, 0.45);
+  }
+
+  /* Rose & Red */
+  html.dark :is(.bg-rose-50, [class*="bg-rose-50/"], .bg-rose-100, .bg-red-50, .bg-red-100):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: rgba(136, 19, 55, 0.34);
+  }
+  html.dark :is(.border-rose-100, .border-rose-200, .border-rose-300, .border-red-200, .border-red-300):not([class*="dark:border-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    border-color: rgba(244, 63, 94, 0.38);
+  }
+  html.dark :is(.text-rose-950, .text-rose-900, .text-rose-800, .text-rose-700, .text-red-900, .text-red-800, .text-red-700):not([class*="dark:text-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #fda4af;
+  }
+  html.dark :is(.hover\:bg-rose-50, .hover\:bg-rose-100):not([class*="dark:hover:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *):hover {
+    background-color: rgba(159, 18, 57, 0.45);
+  }
+
+  /* Purple & Violet */
+  html.dark :is(.bg-purple-50, [class*="bg-purple-50/"], .bg-purple-100, .bg-violet-50, .bg-violet-100):not([class*="dark:bg-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    background-color: rgba(88, 28, 135, 0.34);
+  }
+  html.dark :is(.border-purple-200, .border-purple-300, .border-violet-200, .border-violet-300):not([class*="dark:border-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    border-color: rgba(168, 85, 247, 0.36);
+  }
+  html.dark :is(.text-purple-950, .text-purple-900, .text-purple-800, .text-purple-700, .text-violet-900, .text-violet-800, .text-violet-700):not([class*="dark:text-"]):not(:is(.print-paper-surface, .printable-report-sheet, .printable-document-modal:not([class*="dark:bg-"])) *) {
+    color: #d8b4fe;
+  }
+
+  /* Garante profundidade discreta em sombras claras no modo noturno */
+  html.dark :is(.shadow-xs, .shadow-sm):not(:is(.print-paper-surface, .printable-report-sheet) *) {
+    box-shadow: 0 1px 2px 0 rgba(2, 6, 23, 0.45);
+  }
 }
 
 :root {

@@ -28,6 +28,7 @@ import {
   getActiveLeaveForMember,
   getExpiringTemporaryLeaves,
   getPendingLeavesForMember,
+  getPendingSecretariatLeavesCount,
   getPendingTemporaryLeavesCount,
 } from './temporaryLeaveService';
 
@@ -107,6 +108,7 @@ export function buildRolePendingActions(params: {
     (m) => m.reconfirmationTreasuryConditionStatus === 'aguardando_tesouraria'
   ).length;
   const pendingTemporaryLeaves = getPendingTemporaryLeavesCount(state.temporaryLeaves);
+  const pendingSecretariatLeaves = getPendingSecretariatLeavesCount(state.temporaryLeaves);
   const expiringTemporaryLeaves = getExpiringTemporaryLeaves(
     state.temporaryLeaves,
     getTodayISODate(),
@@ -244,6 +246,19 @@ export function buildRolePendingActions(params: {
         targetModule: 'members',
         targetTab: 'enrollments',
         actionLabel: 'Acompanhar',
+        severity: 'atencao',
+      });
+    }
+
+    if (pendingSecretariatLeaves > 0) {
+      items.push({
+        id: 'pending-director-secretariat-leaves',
+        title: 'Pedidos de Licença (Portal) por Validar',
+        description: `${pendingSecretariatLeaves} pedido(s) submetido(s) por membros no Portal aguardam validação da Secretaria.`,
+        count: pendingSecretariatLeaves,
+        targetModule: 'members',
+        targetTab: 'list',
+        actionLabel: 'Validar Pedidos',
         severity: 'atencao',
       });
     }
@@ -400,6 +415,19 @@ export function buildRolePendingActions(params: {
       });
     }
 
+    if (pendingSecretariatLeaves > 0) {
+      items.push({
+        id: 'pending-secretary-temporary-leaves',
+        title: 'Pedidos de Licença pelo Portal',
+        description: `${pendingSecretariatLeaves} membro(s) solicitaram licença temporária no Portal e aguardam encaminhamento à Tesouraria.`,
+        count: pendingSecretariatLeaves,
+        targetModule: 'members',
+        targetTab: 'list',
+        actionLabel: 'Validar Pedidos',
+        severity: 'urgente',
+      });
+    }
+
     if (expiringTemporaryLeaves.length > 0) {
       items.push({
         id: 'expiring-secretary-temporary-leaves',
@@ -443,6 +471,19 @@ export function buildRolePendingActions(params: {
         targetTab: 'secretary_vice',
         actionLabel: 'Acompanhar Estado',
         severity: 'normal',
+      });
+    }
+
+    if (pendingSecretariatLeaves > 0) {
+      items.push({
+        id: 'pending-vice-temporary-leaves',
+        title: 'Pedidos de Licença pelo Portal',
+        description: `${pendingSecretariatLeaves} pedido(s) de licença submetido(s) por membros aguardam análise da Secretaria.`,
+        count: pendingSecretariatLeaves,
+        targetModule: 'members',
+        targetTab: 'list',
+        actionLabel: 'Analisar Pedidos',
+        severity: 'atencao',
       });
     }
 
@@ -901,10 +942,14 @@ export function buildRolePendingActions(params: {
           severity: isEndingSoon ? 'atencao' : 'normal',
         });
       } else if (memberPendingLeaves.length > 0) {
+        const firstPending = memberPendingLeaves[0];
         items.push({
           id: 'member-pending-temporary-leave',
           title: 'Pedido de Licença em Análise',
-          description: `O pedido ${memberPendingLeaves[0].id} aguarda confirmação da Tesouraria para pausa de quotas.`,
+          description:
+            firstPending.status === 'pendente_secretaria'
+              ? `O pedido ${firstPending.id} foi enviado e aguarda análise inicial da Secretaria.`
+              : `O pedido ${firstPending.id} aguarda confirmação da Tesouraria para pausa de quotas.`,
           count: memberPendingLeaves.length,
           targetModule: 'member_portal',
           targetTab: 'geral',

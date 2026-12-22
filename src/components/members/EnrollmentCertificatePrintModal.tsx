@@ -5,6 +5,7 @@ import {
   Clock,
   Download,
   FileSearch,
+  MessageCircle,
   Printer,
   ShieldCheck,
   X,
@@ -19,7 +20,10 @@ import {
 import { useClub } from '../../context/ClubContext';
 import { formatDateAO, formatDateTimeAO, getAngolaCurrentYear } from '../../utils/date';
 import { formatKz } from '../../utils/currency';
-import { normalizeIdentityCardNumber } from '../../services/enrollmentService';
+import {
+  buildEnrollmentCertificateWhatsAppHref,
+  normalizeIdentityCardNumber,
+} from '../../services/enrollmentService';
 import { downloadEnrollmentCompletionCertificatePdf } from '../../utils/officialPdfDownload';
 import {
   OfficialDocumentHeader,
@@ -270,6 +274,38 @@ export const EnrollmentCertificatePrintModal: React.FC<EnrollmentCertificatePrin
             <span className="text-xs text-slate-400">· {certificate.title}</span>
           </div>
           <div className="flex items-center gap-2">
+            {(() => {
+              const targetPhone =
+                resolvedMember?.phone || matchedEnrollmentRequest?.phone || '';
+              const lookupUrl =
+                typeof window !== 'undefined'
+                  ? `${window.location.origin}${window.location.pathname}`
+                  : '';
+              const waHref = buildEnrollmentCertificateWhatsAppHref({
+                phone: targetPhone,
+                clubName,
+                memberName: certificate.memberName,
+                certificateNumber: certificate.certificateNumber,
+                certificateType: certificate.type,
+                memberManualNumber: certificate.memberManualNumber,
+                enrollmentProtocol:
+                  matchedEnrollmentRequest?.protocolNumber || certificate.enrollmentProtocol,
+                statusLabel: statusConfig.resumoValue,
+                lookupUrl,
+              });
+              if (!waHref) return null;
+              return (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded shadow-xs transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
+                </a>
+              );
+            })()}
             {!isInscricao && (
               <button
                 type="button"

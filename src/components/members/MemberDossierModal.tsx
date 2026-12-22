@@ -35,6 +35,7 @@ import {
 import { useClub } from '../../context/ClubContext';
 import { Modal } from '../common/Modal';
 import { DocumentViewerModal, ViewingDocumentPayload } from '../common/DocumentViewerModal';
+import { QuickContactLinks } from '../common/QuickContactLinks';
 import {
   evaluateIdentityCardValidity,
   formatDateAO,
@@ -545,9 +546,12 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
               </div>
               <div>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">Telefone</span>
-                <p className="font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                  {member.phone}
-                </p>
+                <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                  <p className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                    {member.phone}
+                  </p>
+                  <QuickContactLinks phone={member.phone} contactName={member.fullName} size="xs" showLabels />
+                </div>
               </div>
               <div>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">E-mail</span>
@@ -597,10 +601,17 @@ export const MemberDossierModal: React.FC<MemberDossierModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
                   <div>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">Contacto de Emergência</span>
-                    <p className="font-semibold text-slate-900 dark:text-white mt-0.5">
-                      {member.emergencyContact?.name || member.fullName || 'Contacto Próprio'}
-                      {member.emergencyContact?.phone && ` · ${member.emergencyContact.phone}`}
-                    </p>
+                    <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                      <p className="font-semibold text-slate-900 dark:text-white">
+                        {member.emergencyContact?.name || member.fullName || 'Contacto Próprio'}
+                        {member.emergencyContact?.phone && ` · ${member.emergencyContact.phone}`}
+                      </p>
+                      <QuickContactLinks
+                        phone={member.emergencyContact?.phone || member.phone}
+                        contactName={member.emergencyContact?.name || member.fullName}
+                        size="xs"
+                      />
+                    </div>
                   </div>
                   <div>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">Grupo Sanguíneo</span>

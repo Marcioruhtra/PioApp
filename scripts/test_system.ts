@@ -59,6 +59,8 @@ import {
   buildExemptionFromApprovedLeave,
   getActiveLeaveForMember,
   getExpiringTemporaryLeaves,
+  getPendingLeavesForMember,
+  getPendingSecretariatLeavesCount,
   getPendingTemporaryLeavesCount,
   hasApproveTemporaryLeavePermission,
   hasOverlappingTemporaryLeave,
@@ -66,6 +68,9 @@ import {
 } from '../src/services/temporaryLeaveService';
 import {
   arePhonesEquivalent,
+  buildTelHref,
+  buildWhatsAppHref,
+  findDuplicateActivePhoneGroups,
   formatPhoneWithPrefix,
   splitPhonePrefix,
 } from '../src/utils/phone';
@@ -119,6 +124,11 @@ import {
   inspectReentryFinancialMemory,
   detectEnrollmentDuplicatesAndReentry,
   buildReactivatedMemberFromEnrollment,
+  precheckEnrollmentIdentityMatch,
+  buildEnrollmentProtocolWhatsAppHref,
+  buildEnrollmentCertificateWhatsAppHref,
+  DEFAULT_PROTOCOL_WHATSAPP_TEMPLATE,
+  formatProtocolWhatsAppTemplate,
 } from '../src/services/enrollmentService';
 import { formatKz, parseKzToCents } from '../src/utils/currency';
 import {
@@ -9873,6 +9883,291 @@ function runTests() {
       presentEntry98?.present === true &&
       !presentEntry98?.justified,
     "applyBatchAttendanceToActivities justifica faltas em lote por licença e limpa justificação ao marcar presença"
+  );
+
+  // =========================================================================
+  // TESTE 99: Contactos rápidos, duplicados de telefone ativo e pendente_secretaria
+  // =========================================================================
+  console.log("\n[TESTE 99] Contactos rápidos, higiene de telefones e licenças pelo portal");
+
+  assert(
+    buildTelHref('+244 923 000 111') === 'tel:+244923000111' &&
+      buildTelHref('923000111') === 'tel:+244923000111' &&
+      buildTelHref('123') === null,
+    "buildTelHref gera link tel:+ normalizado e rejeita números inválidos"
+  );
+
+  assert(
+    buildWhatsAppHref('923 000 111', 'Olá') === 'https://wa.me/244923000111?text=Ol%C3%A1' &&
+      buildWhatsAppHref('+351 912 345 678') === 'https://wa.me/351912345678' &&
+      buildWhatsAppHref('12') === null,
+    "buildWhatsAppHref gera link wa.me normalizado com prefixo internacional"
+  );
+
+  const dupPhoneGroups99 = findDuplicateActivePhoneGroups([
+    { id: 'M-1', phone: '+244 923 000 111', status: 'ativo' },
+    { id: 'M-2', phone: '923000111', status: 'ativo' },
+    { id: 'M-3', phone: '+244 923 000 111', status: 'arquivado' },
+    { id: 'M-4', phone: '123', status: 'ativo' },
+    { id: 'M-5', phone: '123', status: 'ativo' },
+  ]);
+  assert(
+    dupPhoneGroups99.length === 1 &&
+      dupPhoneGroups99[0].normalizedPhone === '244923000111' &&
+      dupPhoneGroups99[0].members.length === 2,
+    "findDuplicateActivePhoneGroups agrupa apenas membros ativos com >= 6 dígitos equivalentes"
+  );
+
+  const member99 = {
+    id: 'M-1',
+    manualNumber: '101',
+    fullName: 'Ana Teste',
+    identityCardNumber: '009999999LA012',
+    birthDate: '2000-01-01',
+    gender: 'F' as const,
+    category: 'embaixador' as const,
+    status: 'ativo' as const,
+    phone: '+244 923 000 111',
+    email: 'ana99@clube.ao',
+    address: 'Luanda',
+    emergencyContact: { name: 'Pai', phone: '+244 923 000 222', relationship: '' },
+    joinedDate: '2025-01-01',
+    annualRenewalYear: 2026,
+    createdAt: '2025-01-01T00:00:00Z',
+    updatedAt: '2025-01-01T00:00:00Z',
+  };
+
+  const secLeave99 = {
+    id: 'LV-SEC-99',
+    memberId: 'M-1',
+    memberName: 'Ana Teste',
+    memberManualNumber: '101',
+    category: 'estudo' as const,
+    reason: 'Exames universitários',
+    startDate: '2026-12-01',
+    endDate: '2027-01-31',
+    pauseQuotasRequested: true,
+    status: 'pendente_secretaria' as const,
+    requestedByUserId: 'USR-M1',
+    requestedByName: 'Ana Teste',
+    requestedByRole: 'membro' as const,
+    requestedAt: '2026-11-20T10:00:00Z',
+    requestedByMemberPortal: true,
+  };
+  const tesLeave99 = {
+    ...secLeave99,
+    id: 'LV-TES-99',
+    memberId: 'M-2',
+    memberManualNumber: '102',
+    status: 'pendente_tesouraria' as const,
+  };
+
+  assert(
+    getPendingSecretariatLeavesCount([secLeave99, tesLeave99]) === 1 &&
+      getPendingTemporaryLeavesCount([secLeave99, tesLeave99]) === 1,
+    "Contadores separam corretamente pendente_secretaria de pendente_tesouraria"
+  );
+  assert(
+    getPendingLeavesForMember([secLeave99, tesLeave99], member99).length === 1 &&
+      Boolean(hasOverlappingTemporaryLeave([secLeave99], member99, '2026-12-15', '2027-01-10')),
+    "getPendingLeavesForMember e hasOverlappingTemporaryLeave incluem pendente_secretaria"
+  );
+
+  const stateWithSecLeave99 = {
+    ...createCleanCloudShellState(),
+    members: [member99],
+    temporaryLeaves: [secLeave99],
+  };
+
+  const cleanedSecLeaveState99 = cleanSystemStorageSpace(stateWithSecLeave99);
+  assert(
+    (cleanedSecLeaveState99.temporaryLeaves || []).some((l) => l.id === 'LV-SEC-99'),
+    "cleanSystemStorageSpace preserva licenças em pendente_secretaria"
+  );
+
+  const secDashActions99 = buildRolePendingActions({
+    state: stateWithSecLeave99,
+    currentUser: {
+      id: 'USR-SEC',
+      name: 'Secretário',
+      email: 'sec@clube.ao',
+      role: 'secretario',
+      active: true,
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+  });
+  assert(
+    secDashActions99.some((a) => a.id === 'pending-secretary-temporary-leaves'),
+    "Dashboard exibe alerta de licenças pendentes de validação para o Secretário"
+  );
+
+  // =========================================================================
+  // TESTE 100: Pré-verificação imediata de B.I./telefone e WhatsApp 1 clique
+  // =========================================================================
+  console.log("\n[TESTE 100] Pré-verificação imediata e envio de protocolo/certificado por WhatsApp");
+
+  const activeMember100 = {
+    ...member99,
+    id: 'M-100',
+    manualNumber: '201',
+    fullName: 'Carlos Ativo',
+    identityCardNumber: '001112223LA045',
+    phone: '+244 923 111 222',
+    status: 'ativo' as const,
+  };
+  const archivedMember100 = {
+    ...member99,
+    id: 'M-101',
+    manualNumber: '202',
+    fullName: 'Diana Arquivada',
+    identityCardNumber: '004445556LA078',
+    phone: '+244 923 444 555',
+    status: 'arquivado' as const,
+  };
+  const pendingReq100: MemberEnrollmentRequest = {
+    id: 'ENR-100',
+    protocolNumber: 'INS-2026-100',
+    manualNumber: '203',
+    fullName: 'Pedro Pendente',
+    birthDate: '2004-05-10',
+    gender: 'M',
+    identityCardNumber: '007778889LA099',
+    identityCardExpiryDate: '2030-05-10',
+    phone: '+244 923 777 888',
+    email: 'pedro100@clube.ao',
+    address: 'Luanda',
+    category: 'aspirante',
+    emergencyContact: { name: 'Mãe', relationship: '', phone: '+244 923 000 999' },
+    documentDeliveryMethod: 'presencial',
+    status: 'pendente',
+    submittedAt: '2026-12-20T09:00:00Z',
+  };
+
+  const publicPrecheck100 = precheckEnrollmentIdentityMatch({
+    identityCardNumber: '007778889LA099',
+    phone: '923777888',
+    members: [activeMember100, archivedMember100],
+    enrollmentRequests: [pendingReq100],
+    includePrivateDetails: false,
+  });
+  assert(
+    publicPrecheck100.biMatch?.kind === 'active_enrollment' &&
+      !publicPrecheck100.biMatch.label.includes('Pedro Pendente') &&
+      !publicPrecheck100.biMatch.protocolNumber &&
+      publicPrecheck100.phoneMatch?.kind === 'active_enrollment' &&
+      !publicPrecheck100.phoneMatch.label.includes('Pedro Pendente'),
+    "Pré-verificação pública deteta B.I. e telefone equivalente sem expor nome ou protocolo"
+  );
+
+  const staffPrecheck100 = precheckEnrollmentIdentityMatch({
+    identityCardNumber: '004445556la078',
+    phone: '923111222',
+    members: [activeMember100, archivedMember100],
+    enrollmentRequests: [pendingReq100],
+    includePrivateDetails: true,
+  });
+  assert(
+    staffPrecheck100.biMatch?.kind === 'inactive_member' &&
+      staffPrecheck100.biMatch.label.includes('Diana Arquivada') &&
+      staffPrecheck100.phoneMatch?.kind === 'active_member' &&
+      staffPrecheck100.phoneMatch.label.includes('Carlos Ativo'),
+    "Pré-verificação da Secretaria distingue reingresso e membro ativo mostrando identificação"
+  );
+
+  const ignoredSelfPrecheck100 = precheckEnrollmentIdentityMatch({
+    identityCardNumber: '007778889LA099',
+    phone: '923777888',
+    members: [activeMember100],
+    enrollmentRequests: [
+      pendingReq100,
+      { ...pendingReq100, id: 'ENR-REJ', protocolNumber: 'INS-2026-101', status: 'rejeitado', identityCardNumber: '009998887LA011', phone: '923999888' },
+    ],
+    ignoreProtocolNumber: 'INS-2026-100',
+    includePrivateDetails: false,
+  });
+  assert(
+    ignoredSelfPrecheck100.biMatch === null && ignoredSelfPrecheck100.phoneMatch === null,
+    "Pré-verificação ignora o próprio protocolo em edição e não bloqueia inputs curtos"
+  );
+
+  const protoWaHref100 = buildEnrollmentProtocolWhatsAppHref({
+    phone: '923 777 888',
+    clubName: 'Clube Teste',
+    fullName: 'Pedro Pendente',
+    protocolNumber: 'INS-2026-100',
+    manualNumber: '203',
+    status: 'pendente',
+    lookupUrl: 'https://clube.ao',
+  });
+  assert(
+    Boolean(protoWaHref100) &&
+      protoWaHref100!.startsWith('https://wa.me/244923777888?text=') &&
+      decodeURIComponent(protoWaHref100!).includes('INS-2026-100') &&
+      decodeURIComponent(protoWaHref100!).includes('https://clube.ao') &&
+      buildEnrollmentProtocolWhatsAppHref({
+        phone: '123',
+        fullName: 'X',
+        protocolNumber: 'INS-1',
+      }) === null,
+    "buildEnrollmentProtocolWhatsAppHref gera link wa.me normalizado com protocolo e link de consulta"
+  );
+
+  const certWaHref100 = buildEnrollmentCertificateWhatsAppHref({
+    phone: '+244 923 111 222',
+    clubName: 'Clube Teste',
+    memberName: 'Carlos Ativo',
+    certificateNumber: 'CERT-2026-009',
+    certificateType: 'reconfirmacao',
+    memberManualNumber: '201',
+    enrollmentProtocol: 'INS-2026-100',
+    lookupUrl: 'https://clube.ao',
+  });
+  assert(
+    Boolean(certWaHref100) &&
+      certWaHref100!.startsWith('https://wa.me/244923111222?text=') &&
+      decodeURIComponent(certWaHref100!).includes('CERT-2026-009') &&
+      decodeURIComponent(certWaHref100!).includes('Comprovativo de Reconfirmação'),
+    "buildEnrollmentCertificateWhatsAppHref gera link wa.me com número do comprovativo e tipo correto"
+  );
+
+  // =========================================================================
+  // TESTE 101: Modelo editável da mensagem WhatsApp de protocolo
+  // =========================================================================
+  console.log("\n[TESTE 101] Modelo editável da mensagem WhatsApp de protocolo");
+
+  const customProtocolHref101 = buildEnrollmentProtocolWhatsAppHref({
+    phone: '923 777 888',
+    clubName: 'Clube Aurora',
+    fullName: 'Maria Silva',
+    protocolNumber: 'INS-2026-500',
+    manualNumber: '500',
+    status: 'em_analise',
+    lookupUrl: 'https://aurora.ao',
+    template: 'Paz {nome}! Recebemos o pedido {protocolo} no {clube}. Estado: {estado}. Ver: {link}',
+  });
+  const decodedCustom101 = decodeURIComponent(customProtocolHref101 || '');
+  assert(
+    Boolean(customProtocolHref101) &&
+      decodedCustom101.includes('Paz Maria Silva!') &&
+      decodedCustom101.includes('INS-2026-500') &&
+      decodedCustom101.includes('Clube Aurora') &&
+      decodedCustom101.includes('Em análise pela Secretaria') &&
+      decodedCustom101.includes('https://aurora.ao'),
+    "buildEnrollmentProtocolWhatsAppHref aplica modelo personalizado sincronizado com todos os placeholders"
+  );
+
+  const withoutOptional101 = formatProtocolWhatsAppTemplate(DEFAULT_PROTOCOL_WHATSAPP_TEMPLATE, {
+    clubName: 'Clube Aurora',
+    fullName: 'João Sem Link',
+    protocolNumber: 'INS-2026-501',
+    status: 'pendente',
+  });
+  assert(
+    !withoutOptional101.includes('{matricula}') &&
+      !withoutOptional101.includes('{link}') &&
+      !withoutOptional101.includes('Consulte o estado em:') &&
+      withoutOptional101.includes('INS-2026-501'),
+    "formatProtocolWhatsAppTemplate omite linhas de placeholders opcionais vazios sem deixar texto órfão"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

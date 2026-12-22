@@ -166,7 +166,7 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
   );
   const [attendanceSearchTerm, setAttendanceSearchTerm] = useState('');
   const [attendanceUnitFilter, setAttendanceUnitFilter] = useState<string>('todas');
-  const [attendanceStatusFilter, setAttendanceStatusFilter] = useState<'todos' | 'presentes' | 'ausentes'>('todos');
+  const [attendanceStatusFilter, setAttendanceStatusFilter] = useState<'todos' | 'presentes' | 'ausentes' | 'em_licenca'>('todos');
   const [selectedMemberForHistory, setSelectedMemberForHistory] = useState<string | null>(null);
 
   const [selectedActivity, setSelectedActivity] = useState<ClubActivity | null>(
@@ -958,11 +958,17 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
 
     const record = attendanceActivity.attendees?.find((att) => att.memberId === m.id);
     const isPresent = record?.present || false;
+    const activeLeave = getActiveLeaveForMember(
+      state.temporaryLeaves,
+      m,
+      getActivityDateOnly(attendanceActivity.startDate)
+    );
 
     const matchesStatus =
       attendanceStatusFilter === 'todos' ||
       (attendanceStatusFilter === 'presentes' && isPresent) ||
-      (attendanceStatusFilter === 'ausentes' && !isPresent);
+      (attendanceStatusFilter === 'ausentes' && !isPresent) ||
+      (attendanceStatusFilter === 'em_licenca' && Boolean(activeLeave));
 
     return matchesSearch && matchesUnit && matchesStatus;
   });
@@ -2774,6 +2780,7 @@ export const ActivitiesModule: React.FC<ActivitiesModuleProps> = ({ requestedTab
                     <option value="todos">Todos os Estados</option>
                     <option value="presentes">Apenas Presentes</option>
                     <option value="ausentes">Apenas Ausentes</option>
+                    <option value="em_licenca">Apenas Em Licença</option>
                   </select>
                 </div>
 

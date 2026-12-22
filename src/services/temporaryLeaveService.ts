@@ -23,6 +23,7 @@ export const TEMPORARY_LEAVE_CATEGORY_LABELS: Record<TemporaryLeaveCategory, str
 };
 
 export const TEMPORARY_LEAVE_STATUS_LABELS: Record<TemporaryLeaveStatus, string> = {
+  pendente_secretaria: 'Aguardando Secretaria',
   pendente_tesouraria: 'Aguardando Tesouraria',
   aprovada: 'Aprovada',
   rejeitada: 'Rejeitada',
@@ -103,7 +104,9 @@ export function getPendingLeavesForMember(
 ): MemberTemporaryLeave[] {
   if (!member || !Array.isArray(leaves) || leaves.length === 0) return [];
   return leaves.filter(
-    (leave) => doesLeaveBelongToMember(leave, member) && leave.status === 'pendente_tesouraria'
+    (leave) =>
+      doesLeaveBelongToMember(leave, member) &&
+      (leave.status === 'pendente_secretaria' || leave.status === 'pendente_tesouraria')
   );
 }
 
@@ -112,6 +115,13 @@ export function getPendingTemporaryLeavesCount(
 ): number {
   if (!Array.isArray(leaves)) return 0;
   return leaves.filter((leave) => leave && leave.status === 'pendente_tesouraria').length;
+}
+
+export function getPendingSecretariatLeavesCount(
+  leaves: MemberTemporaryLeave[] | undefined
+): number {
+  if (!Array.isArray(leaves)) return 0;
+  return leaves.filter((leave) => leave && leave.status === 'pendente_secretaria').length;
 }
 
 function addDaysToISODate(dateStr: string, days: number): string {
@@ -162,7 +172,13 @@ export function hasOverlappingTemporaryLeave(
     leaves.find((leave) => {
       if (!leave || leave.id === ignoreLeaveId) return false;
       if (!doesLeaveBelongToMember(leave, member)) return false;
-      if (leave.status !== 'pendente_tesouraria' && leave.status !== 'aprovada') return false;
+      if (
+        leave.status !== 'pendente_secretaria' &&
+        leave.status !== 'pendente_tesouraria' &&
+        leave.status !== 'aprovada'
+      ) {
+        return false;
+      }
       const otherStart = (leave.startDate || '').slice(0, 10);
       const otherEnd = (leave.endDate || '').slice(0, 10);
       if (!otherStart || !otherEnd) return false;

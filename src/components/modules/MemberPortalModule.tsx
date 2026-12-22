@@ -57,6 +57,7 @@ import {
   EnrollmentCompletionCertificate,
   QuotaAgreementFrequency,
   QuotaPaymentAgreement,
+  TemporaryLeaveCategory,
 } from '../../types';
 import { PrintDocumentModal } from '../common/PrintDocumentModal';
 import { ProofDocumentViewerModal } from '../common/ProofDocumentViewerModal';
@@ -171,7 +172,25 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
     submitPortalRequest,
     createQuotaAgreement,
     cancelQuotaAgreement,
+    submitMemberTemporaryLeaveRequest,
   } = useClub();
+
+  const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
+  const [leaveCategory, setLeaveCategory] = useState<TemporaryLeaveCategory>('viagem');
+  const [leaveStartDate, setLeaveStartDate] = useState(() => getTodayISODate());
+  const [leaveEndDate, setLeaveEndDate] = useState(() => {
+    const dt = new Date(`${getTodayISODate()}T12:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() + 30);
+    return dt.toISOString().slice(0, 10);
+  });
+  const [leaveReason, setLeaveReason] = useState('');
+  const [leaveNotes, setLeaveNotes] = useState('');
+  const [leavePauseQuotas, setLeavePauseQuotas] = useState(true);
+  const [leaveAttachmentName, setLeaveAttachmentName] = useState('');
+  const [leaveAttachmentBase64, setLeaveAttachmentBase64] = useState('');
+  const [leaveError, setLeaveError] = useState<string | null>(null);
+  const [leaveSuccessMsg, setLeaveSuccessMsg] = useState<string | null>(null);
+  const [leaveUploading, setLeaveUploading] = useState(false);
 
   const [isProofModalOpen, setIsProofModalOpen] = useState(false);
   const [isDigitalCardOpen, setIsDigitalCardOpen] = useState(false);
@@ -1910,13 +1929,29 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                   const first = pendingLeaves[0];
                   return (
                     <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
-                      <strong>Licença Temporária em Análise ({first.id})</strong> — Registada pela Secretaria (
-                      <span className="tabular-nums">{formatDateAO(first.startDate)}</span> a{' '}
-                      <span className="tabular-nums">{formatDateAO(first.endDate)}</span>). Aguarda confirmação da Tesouraria para pausa automática de quotas.
+                      <strong>Licença Temporária em Análise ({first.id})</strong> —{' '}
+                      {first.status === 'pendente_secretaria'
+                        ? `Pedido submetido pelo Portal (${formatDateAO(first.startDate)} a ${formatDateAO(first.endDate)}). Aguarda validação inicial da Secretaria.`
+                        : `Registada pela Secretaria (${formatDateAO(first.startDate)} a ${formatDateAO(first.endDate)}). Aguarda confirmação da Tesouraria para pausa automática de quotas.`}
                     </div>
                   );
                 }
-                return null;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-700">
+                    <span>Vai ausentar-se por viagem, estudo, saúde ou trabalho? Pode solicitar licença temporária com pausa de quotas.</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLeaveError(null);
+                        setLeaveSuccessMsg(null);
+                        setIsLeaveModalOpen(true);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      Pedir Licença Temporária
+                    </button>
+                  </div>
+                );
               })()}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -5311,6 +5346,194 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
           </Modal>
         );
       })()}
+
+      {/* Modal: Pedir Licença Temporária pelo Portal do Membro */}
+      <Modal
+        isOpen={isLeaveModalOpen}
+        onClose={() => {
+          setIsLeaveModalOpen(false);
+          setLeaveError(null);
+          setLeaveSuccessMsg(null);
+        }}
+        title="Solicitar Licença Temporária"
+        description="O pedido segue primeiro para validação da Secretaria e, caso solicite pausa de quotas, para confirmação final da Tesouraria."
+        maxWidth="xl"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setLeaveError(null);
+            setLeaveSuccessMsg(null);
+            const res = submitMemberTemporaryLeaveRequest({
+              category: leaveCategory,
+              startDate: leaveStartDate,
+              endDate: leaveEndDate,
+              reason: leaveReason,
+              notes: leaveNotes.trim() || undefined,
+              attachmentFileName: leaveAttachmentName || undefined,
+              attachmentBase64: leaveAttachmentBase64 || undefined,
+              pauseQuotasRequested: leavePauseQuotas,
+            });
+            if (res.success && res.leave) {
+              setLeaveReason('');
+              setLeaveNotes('');
+              setLeaveAttachmentName('');
+              setLeaveAttachmentBase64('');
+              setLeaveSuccessMsg(`Pedido ${res.leave.id} enviado à Secretaria com sucesso.`);
+              window.setTimeout(() => {
+                setIsLeaveModalOpen(false);
+                setLeaveSuccessMsg(null);
+              }, 1100);
+            } else {
+              setLeaveError(res.error || 'Não foi possível enviar o pedido de licença.');
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          {leaveError && (
+            <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-medium">
+              {leaveError}
+            </div>
+          )}
+          {leaveSuccessMsg && (
+            <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+              {leaveSuccessMsg}
+            </div>
+          )}
+
+          <label className="block">
+            <span className="font-semibold text-slate-700">Categoria / Motivo *</span>
+            <select
+              value={leaveCategory}
+              onChange={(e) => setLeaveCategory(e.target.value as TemporaryLeaveCategory)}
+              className="w-full mt-1 p-2 rounded-lg border border-slate-300 bg-white"
+            >
+              {(Object.keys(TEMPORARY_LEAVE_CATEGORY_LABELS) as TemporaryLeaveCategory[]).map((cat) => (
+                <option key={cat} value={cat}>
+                  {TEMPORARY_LEAVE_CATEGORY_LABELS[cat]}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block">
+              <span className="font-semibold text-slate-700">Início *</span>
+              <input
+                type="date"
+                required
+                value={leaveStartDate}
+                onChange={(e) => setLeaveStartDate(e.target.value)}
+                className="w-full mt-1 p-2 rounded-lg border border-slate-300 bg-white tabular-nums"
+              />
+            </label>
+            <label className="block">
+              <span className="font-semibold text-slate-700">Regresso Previsto *</span>
+              <input
+                type="date"
+                required
+                value={leaveEndDate}
+                onChange={(e) => setLeaveEndDate(e.target.value)}
+                className="w-full mt-1 p-2 rounded-lg border border-slate-300 bg-white tabular-nums"
+              />
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="font-semibold text-slate-700">Justificação *</span>
+            <input
+              type="text"
+              required
+              value={leaveReason}
+              onChange={(e) => setLeaveReason(e.target.value)}
+              placeholder="Descreva brevemente o motivo da ausência"
+              className="w-full mt-1 p-2 rounded-lg border border-slate-300 bg-white"
+            />
+          </label>
+
+          <label className="block">
+            <span className="font-semibold text-slate-700">Observações (Opcional)</span>
+            <input
+              type="text"
+              value={leaveNotes}
+              onChange={(e) => setLeaveNotes(e.target.value)}
+              placeholder="Detalhes adicionais para a Secretaria"
+              className="w-full mt-1 p-2 rounded-lg border border-slate-300 bg-white"
+            />
+          </label>
+
+          <div className="space-y-1">
+            <span className="font-semibold text-slate-700">Comprovativo (Opcional — declaração médica, escolar, viagem)</span>
+            <input
+              type="file"
+              accept=".pdf,image/*"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                setLeaveError(null);
+                setLeaveUploading(true);
+                try {
+                  const processed = await processProofFile(file);
+                  if (processed.base64) {
+                    setLeaveAttachmentName(processed.fileName || file.name);
+                    setLeaveAttachmentBase64(processed.base64);
+                  }
+                } catch (err) {
+                  setLeaveError(
+                    err instanceof Error ? err.message : 'Não foi possível ler o anexo.'
+                  );
+                } finally {
+                  setLeaveUploading(false);
+                }
+              }}
+              className="block w-full text-[11px] text-slate-600 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-[11px] file:font-semibold file:bg-slate-200 file:text-slate-800 cursor-pointer"
+            />
+            {leaveUploading && <span className="text-[11px] text-slate-500">A processar anexo...</span>}
+            {leaveAttachmentName && !leaveUploading && (
+              <div className="text-[11px] text-emerald-700 font-semibold flex items-center gap-2">
+                <span>Anexado: {leaveAttachmentName}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLeaveAttachmentName('');
+                    setLeaveAttachmentBase64('');
+                  }}
+                  className="text-rose-600 hover:underline cursor-pointer"
+                >
+                  Remover
+                </button>
+              </div>
+            )}
+          </div>
+
+          <label className="flex items-start gap-2 cursor-pointer text-slate-700 pt-1">
+            <input
+              type="checkbox"
+              checked={leavePauseQuotas}
+              onChange={(e) => setLeavePauseQuotas(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-blue-900"
+            />
+            <span>Solicitar também pausa automática das quotas durante o período da licença (sujeito à confirmação da Tesouraria).</span>
+          </label>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setIsLeaveModalOpen(false)}
+              className="px-3.5 py-2 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={leaveUploading}
+              className="px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white font-bold rounded-lg shadow-xs cursor-pointer disabled:opacity-50"
+            >
+              Enviar Pedido à Secretaria
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

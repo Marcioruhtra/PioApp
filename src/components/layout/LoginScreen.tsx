@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Search,
   Download,
+  MessageCircle,
   Printer,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
@@ -32,6 +33,7 @@ import {
   downloadEnrollmentCompletionCertificatePdf,
 } from '../../utils/officialPdfDownload';
 import {
+  buildEnrollmentProtocolWhatsAppHref,
   evaluateEnrollmentAvailability,
   evaluateMemberReconfirmationPeriodLock,
   findMemberForReconfirmation,
@@ -873,6 +875,34 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                  {(() => {
+                    const lookupUrl =
+                      typeof window !== 'undefined'
+                        ? `${window.location.origin}${window.location.pathname}`
+                        : '';
+                    const waHref = buildEnrollmentProtocolWhatsAppHref({
+                      phone: submittedRequest.phone,
+                      clubName: state.settings.clubName,
+                      fullName: submittedRequest.fullName,
+                      protocolNumber: submittedRequest.protocolNumber,
+                      manualNumber: submittedRequest.manualNumber,
+                      status: submittedRequest.status,
+                      lookupUrl,
+                      template: state.settings.shareMessageTemplates?.protocolo,
+                    });
+                    if (!waHref) return null;
+                    return (
+                      <a
+                        href={waHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>Enviar Protocolo por WhatsApp</span>
+                      </a>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => {
@@ -914,6 +944,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 enrollmentFeeConfig={state.settings.enrollmentConfig}
                 accounts={state.accounts}
                 fees={state.fees}
+                existingMembers={state.members}
+                existingEnrollmentRequests={state.enrollmentRequests}
+                onOpenStatusLookup={() => {
+                  setEnrollmentModalTab('status');
+                }}
                 onSubmit={async (formData) => {
                   const res = await submitEnrollmentRequest(formData);
                   if (res.success && res.request) {

@@ -41,7 +41,11 @@ import {
   TreasuryAccount,
   UserAccount,
 } from '../types';
-import { arePhonesEquivalent } from '../utils/phone';
+import {
+  arePhonesEquivalent,
+  buildWhatsAppHref,
+  normalizePhoneForComparison,
+} from '../utils/phone';
 import {
   calculateAgeYears,
   evaluateIdentityCardValidity,
@@ -5427,6 +5431,318 @@ export function upsertEnrollmentCompletionCertificate(
   };
 
   return list.map((item, idx) => (idx === sameScopeIdx ? updated : item));
+}
+
+export type EnrollmentIdentityPrecheckKind =
+  | 'active_enrollment'
+  | 'active_member'
+  | 'inactive_member';
+
+export interface EnrollmentIdentityPrecheckMatch {
+  kind: EnrollmentIdentityPrecheckKind;
+  label: string;
+  status?: string;
+  protocolNumber?: string;
+  memberName?: string;
+  memberManualNumber?: string;
+  memberId?: string;
+}
+
+export interface EnrollmentIdentityPrecheckResult {
+  biMatch: EnrollmentIdentityPrecheckMatch | null;
+  phoneMatch: EnrollmentIdentityPrecheckMatch | null;
+}
+
+const ENROLLMENT_STATUS_SHORT_LABELS: Record<EnrollmentStatus, string> = {
+  pendente: 'Pendente (aguardando análise)',
+  em_analise: 'Em análise pela Secretaria',
+  aguardando_tesouraria: 'Aguardando confirmação da Tesouraria',
+  aguardando_diretor: 'Aguardando decisão do Diretor',
+  aprovado: 'Aprovada e concluída',
+  rejeitado: 'Rejeitada',
+};
+
+/**
+ * Instant, privacy-safe pre-check for duplicate B.I. or phone numbers while
+ * filling the enrollment form.
+ * When `includePrivateDetails` is false (public self-enrollment), personal names
+ * and member IDs are omitted from the returned label/fields.
+ */
+export function precheckEnrollmentIdentityMatch(params: {
+  identityCardNumber?: string;
+  phone?: string;
+  members?: Member[];
+  enrollmentRequests?: MemberEnrollmentRequest[];
+  ignoreProtocolNumber?: string;
+  includePrivateDetails?: boolean;
+}): EnrollmentIdentityPrecheckResult {
+  const {
+    identityCardNumber,
+    phone,
+    members = [],
+    enrollmentRequests = [],
+    ignoreProtocolNumber,
+    includePrivateDetails = false,
+  } = params;
+
+  const cleanIgnoreProto = String(ignoreProtocolNumber || '').trim().toUpperCase();
+  const normBI = normalizeIdentityCardNumber(identityCardNumber);
+  const normPhone = normalizePhoneForComparison(phone);
+
+  let biMatch: EnrollmentIdentityPrecheckMatch | null = null;
+  let phoneMatch: EnrollmentIdentityPrecheckMatch | null = null;
+
+  const eligibleRequests = enrollmentRequests.filter((r) => {
+    if (!r || r.status === 'rejeitado' || r.status === 'aprovado') return false;
+    if (cleanIgnoreProto && String(r.protocolNumber || '').trim().toUpperCase() === cleanIgnoreProto) {
+      return false;
+    }
+    return true;
+  });
+
+  if (normBI.length >= 6) {
+    const reqMatch = eligibleRequests.find(
+      (r) => normalizeIdentityCardNumber(r.identityCardNumber) === normBI
+    );
+    if (reqMatch) {
+      const statusLabel = ENROLLMENT_STATUS_SHORT_LABELS[reqMatch.status] || reqMatch.status;
+      biMatch = {
+        kind: 'active_enrollment',
+        status: reqMatch.status,
+        ...(includePrivateDetails
+          ? {
+              protocolNumber: reqMatch.protocolNumber,
+              memberName: reqMatch.fullName,
+              memberManualNumber: reqMatch.manualNumber,
+              label: `Já existe uma inscrição em curso: ${reqMatch.fullName} (${reqMatch.protocolNumber} · ${statusLabel}).`,
+            }
+          : {
+              label: `Já existe uma solicitação de inscrição em curso com este B.I. (${statusLabel}). Consulte o estado antes de submeter novamente.`,
+            }),
+      };
+    } else {
+      const memberMatch = members.find(
+        (m) => m && normalizeIdentityCardNumber(m.identityCardNumber) === normBI
+      );
+      if (memberMatch) {
+        const isActive = memberMatch.status === 'ativo';
+        biMatch = {
+          kind: isActive ? 'active_member' : 'inactive_member',
+          status: memberMatch.status,
+          ...(includePrivateDetails
+            ? {
+                memberId: memberMatch.id,
+                memberName: memberMatch.fullName,
+                memberManualNumber: memberMatch.manualNumber,
+                label: isActive
+                  ? `Membro já ativo: ${memberMatch.fullName} (Nº ${memberMatch.manualNumber}).`
+                  : `Registo anterior (${memberMatch.status}): ${memberMatch.fullName} (Nº ${memberMatch.manualNumber}) — poderá ser reativado como reingresso.`,
+              }
+            : {
+                label: isActive
+                  ? 'Este B.I. já pertence a um membro ativo. Utilize o separador Reconfirmação Anual ou contacte a Secretaria.'
+                  : 'Identificámos um registo anterior com este B.I. Ao submeter, a Secretaria avaliará como pedido de reingresso.',
+              }),
+        };
+      }
+    }
+  }
+
+  if (normPhone.length >= 6) {
+    const reqPhoneMatch = eligibleRequests.find((r) => arePhonesEquivalent(r.phone, phone));
+    if (reqPhoneMatch) {
+      const statusLabel =
+        ENROLLMENT_STATUS_SHORT_LABELS[reqPhoneMatch.status] || reqPhoneMatch.status;
+      phoneMatch = {
+        kind: 'active_enrollment',
+        status: reqPhoneMatch.status,
+        ...(includePrivateDetails
+          ? {
+              protocolNumber: reqPhoneMatch.protocolNumber,
+              memberName: reqPhoneMatch.fullName,
+              memberManualNumber: reqPhoneMatch.manualNumber,
+              label: `Telefone já usado em inscrição em curso: ${reqPhoneMatch.fullName} (${reqPhoneMatch.protocolNumber}).`,
+            }
+          : {
+              label: `Este telefone já consta numa solicitação de inscrição em curso (${statusLabel}).`,
+            }),
+      };
+    } else {
+      const memberPhoneMatch = members.find((m) => m && arePhonesEquivalent(m.phone, phone));
+      if (memberPhoneMatch) {
+        const isActive = memberPhoneMatch.status === 'ativo';
+        phoneMatch = {
+          kind: isActive ? 'active_member' : 'inactive_member',
+          status: memberPhoneMatch.status,
+          ...(includePrivateDetails
+            ? {
+                memberId: memberPhoneMatch.id,
+                memberName: memberPhoneMatch.fullName,
+                memberManualNumber: memberPhoneMatch.manualNumber,
+                label: isActive
+                  ? `Telefone associado a membro ativo: ${memberPhoneMatch.fullName} (Nº ${memberPhoneMatch.manualNumber}).`
+                  : `Telefone associado a registo anterior (${memberPhoneMatch.status}): ${memberPhoneMatch.fullName} (Nº ${memberPhoneMatch.manualNumber}).`,
+              }
+            : {
+                label: isActive
+                  ? 'Este telefone já está associado a um membro ativo do clube. Se for o mesmo número familiar, pode prosseguir.'
+                  : 'Este telefone esteve associado a um registo anterior no clube.',
+              }),
+        };
+      }
+    }
+  }
+
+  return { biMatch, phoneMatch };
+}
+
+export const DEFAULT_PROTOCOL_WHATSAPP_TEMPLATE = [
+  '*{clube}*',
+  'Olá, {nome}!',
+  '',
+  'Dados da sua solicitação de inscrição:',
+  'Protocolo: *{protocolo}*',
+  'Matrícula prevista: *{matricula}*',
+  'Estado atual: {estado}',
+  '',
+  'Consulte o estado em:',
+  '{link}',
+].join('\n');
+
+export const PROTOCOL_WHATSAPP_PLACEHOLDERS = [
+  { token: '{clube}', label: 'Nome do Clube' },
+  { token: '{nome}', label: 'Nome do Candidato' },
+  { token: '{protocolo}', label: 'Nº Protocolo' },
+  { token: '{matricula}', label: 'Matrícula' },
+  { token: '{estado}', label: 'Estado Atual' },
+  { token: '{link}', label: 'Link de Consulta' },
+] as const;
+
+export function formatProtocolWhatsAppTemplate(
+  template: string | undefined,
+  params: {
+    clubName?: string;
+    fullName: string;
+    protocolNumber: string;
+    manualNumber?: string;
+    status?: EnrollmentStatus;
+    lookupUrl?: string;
+  }
+): string {
+  const club = params.clubName?.trim() || "Clube de Embaixadores Pioneiros D'Alvorada";
+  const statusLabel = params.status
+    ? ENROLLMENT_STATUS_SHORT_LABELS[params.status] || params.status
+    : 'Registada';
+  const raw = template && template.trim() ? template : DEFAULT_PROTOCOL_WHATSAPP_TEMPLATE;
+
+  const replacedLines = raw
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((line) => {
+      if (line.includes('{link}') && !params.lookupUrl?.trim()) return false;
+      if (line.includes('{matricula}') && !params.manualNumber?.trim()) return false;
+      return true;
+    })
+    .map((line) =>
+      line
+        .replace(/\{clube\}/g, club)
+        .replace(/\{nome\}/g, params.fullName)
+        .replace(/\{protocolo\}/g, params.protocolNumber)
+        .replace(/\{matricula\}/g, params.manualNumber?.trim() || '')
+        .replace(/\{estado\}/g, statusLabel)
+        .replace(/\{link\}/g, params.lookupUrl?.trim() || '')
+    );
+
+  // Clean trailing label line if {link} was removed (e.g. "Consulte o estado em:")
+  const cleanedLines = replacedLines.filter((line, idx) => {
+    const trimmed = line.trim();
+    if (!params.lookupUrl?.trim() && /consulte o estado em:?$/i.test(trimmed)) {
+      const nextLine = replacedLines[idx + 1]?.trim();
+      if (!nextLine) return false;
+    }
+    return true;
+  });
+
+  return cleanedLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function buildEnrollmentProtocolWhatsAppMessage(params: {
+  clubName?: string;
+  fullName: string;
+  protocolNumber: string;
+  manualNumber?: string;
+  status?: EnrollmentStatus;
+  lookupUrl?: string;
+  template?: string;
+}): string {
+  return formatProtocolWhatsAppTemplate(params.template, params);
+}
+
+export function buildEnrollmentProtocolWhatsAppHref(params: {
+  phone?: string;
+  clubName?: string;
+  fullName: string;
+  protocolNumber: string;
+  manualNumber?: string;
+  status?: EnrollmentStatus;
+  lookupUrl?: string;
+  template?: string;
+}): string | null {
+  return buildWhatsAppHref(
+    params.phone,
+    buildEnrollmentProtocolWhatsAppMessage(params)
+  );
+}
+
+export function buildEnrollmentCertificateWhatsAppMessage(params: {
+  clubName?: string;
+  memberName: string;
+  certificateNumber: string;
+  certificateType: EnrollmentCompletionCertificateType;
+  memberManualNumber?: string;
+  enrollmentProtocol?: string;
+  statusLabel?: string;
+  lookupUrl?: string;
+}): string {
+  const club = params.clubName?.trim() || "Clube de Embaixadores Pioneiros D'Alvorada";
+  const docLabel =
+    params.certificateType === 'inscricao'
+      ? 'Comprovativo de Inscrição'
+      : 'Comprovativo de Reconfirmação';
+  const lines = [
+    `*${club}*`,
+    `Olá, ${params.memberName}!`,
+    '',
+    `O seu *${docLabel}* está disponível no sistema oficial.`,
+    `Nº do Comprovativo: *${params.certificateNumber}*`,
+    ...(params.enrollmentProtocol ? [`Protocolo: *${params.enrollmentProtocol}*`] : []),
+    ...(params.memberManualNumber ? [`Matrícula: *${params.memberManualNumber}*`] : []),
+    ...(params.statusLabel ? [`Estado: ${params.statusLabel}`] : []),
+  ];
+  if (params.lookupUrl?.trim()) {
+    lines.push('', `Consulte ou baixe em:\n${params.lookupUrl.trim()}`);
+  }
+  return lines.join('\n');
+}
+
+export function buildEnrollmentCertificateWhatsAppHref(params: {
+  phone?: string;
+  clubName?: string;
+  memberName: string;
+  certificateNumber: string;
+  certificateType: EnrollmentCompletionCertificateType;
+  memberManualNumber?: string;
+  enrollmentProtocol?: string;
+  statusLabel?: string;
+  lookupUrl?: string;
+}): string | null {
+  return buildWhatsAppHref(
+    params.phone,
+    buildEnrollmentCertificateWhatsAppMessage(params)
+  );
 }
 
 

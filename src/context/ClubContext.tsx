@@ -683,12 +683,45 @@ interface ClubContextValue {
     endDate: string;
     reason: string;
     notes?: string;
+    attachmentFileName?: string;
+    attachmentBase64?: string;
     pauseQuotasRequested?: boolean;
     autoApproveIfAllowed?: boolean;
   }) => {
     success: boolean;
     leave?: MemberTemporaryLeave;
     exemption?: MemberQuotaExemption;
+    error?: string;
+  };
+  submitMemberTemporaryLeaveRequest: (data: {
+    category: TemporaryLeaveCategory;
+    startDate: string;
+    endDate: string;
+    reason: string;
+    notes?: string;
+    attachmentFileName?: string;
+    attachmentBase64?: string;
+    pauseQuotasRequested?: boolean;
+  }) => {
+    success: boolean;
+    leave?: MemberTemporaryLeave;
+    error?: string;
+  };
+  forwardTemporaryLeaveToTreasury: (
+    leaveId: string,
+    note?: string
+  ) => {
+    success: boolean;
+    leave?: MemberTemporaryLeave;
+    error?: string;
+  };
+  extendTemporaryLeave: (
+    leaveId: string,
+    newEndDate: string,
+    note?: string
+  ) => {
+    success: boolean;
+    leave?: MemberTemporaryLeave;
     error?: string;
   };
   approveTemporaryLeave: (
@@ -929,7 +962,7 @@ interface ClubContextValue {
   deleteUserAccount: (userId: string) => { success: boolean; error?: string };
   updateSettings: (newSettings: Partial<ClubSettings>) => void;
   updateShareMessageTemplates: (
-    templates: Partial<Record<'nova' | 'reconfirmacao' | 'estado' | 'portal', string>>
+    templates: Partial<Record<'nova' | 'reconfirmacao' | 'estado' | 'portal' | 'protocolo', string>>
   ) => { success: boolean; error?: string };
   openNewFiscalYear: (year: number) => { success: boolean; error?: string };
   manualPasswordReset: (userId: string, newPassword: string) => { success: boolean; error?: string };
@@ -1188,12 +1221,18 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
 
   useEffect(() => {
+    const metaTheme =
+      typeof document !== 'undefined'
+        ? document.querySelector('meta[name="theme-color"]')
+        : null;
     if (theme === 'dark') {
       document.documentElement.classList.add('dark');
       localStorage.setItem('theme', 'dark');
+      if (metaTheme) metaTheme.setAttribute('content', '#020617');
     } else {
       document.documentElement.classList.remove('dark');
       localStorage.setItem('theme', 'light');
+      if (metaTheme) metaTheme.setAttribute('content', '#0f172a');
     }
   }, [theme]);
 
@@ -9875,6 +9914,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     endDate: string;
     reason: string;
     notes?: string;
+    attachmentFileName?: string;
+    attachmentBase64?: string;
     pauseQuotasRequested?: boolean;
     autoApproveIfAllowed?: boolean;
   }): {
@@ -9959,6 +10000,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       endDate,
       reason: cleanReason,
       ...(data.notes?.trim() ? { notes: data.notes.trim() } : {}),
+      ...(data.attachmentFileName?.trim() && data.attachmentBase64?.trim()
+        ? {
+            attachmentFileName: data.attachmentFileName.trim(),
+            attachmentBase64: data.attachmentBase64.trim(),
+          }
+        : {}),
       pauseQuotasRequested,
       status: initialStatus,
       requestedByUserId: currentUser.id,
@@ -10233,24 +10280,35 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     reason: string
   ): { success: boolean; error?: string } => {
     const curState = stateRef.current;
-    if (
-      !hasApproveTemporaryLeavePermission(
-        currentUser.role,
-        curState.settings.permissionsMatrix
-      )
-    ) {
-      return {
-        success: false,
-        error: 'Apenas a Tesouraria, Direção ou Administrador Técnico pode rejeitar pedidos de pausa de quotas.',
-      };
-    }
+    const canReq = hasRequestTemporaryLeavePermission(
+      currentUser.role,
+      curState.settings.permissionsMatrix
+    );
+    const canApp = hasApproveTemporaryLeavePermission(
+      currentUser.role,
+      curState.settings.permissionsMatrix
+    );
 
     const existing = (curState.temporaryLeaves || []).find((lv) => lv.id === leaveId);
     if (!existing) {
       return { success: false, error: 'Pedido de licença temporária não encontrado.' };
     }
-    if (existing.status !== 'pendente_tesouraria') {
-      return { success: false, error: 'Apenas licenças pendentes da Tesouraria podem ser rejeitadas.' };
+    if (existing.status === 'pendente_secretaria') {
+      if (!canReq && !canApp) {
+        return {
+          success: false,
+          error: 'Sem permissão para rejeitar pedidos de licença enviados pelo Portal.',
+        };
+      }
+    } else if (existing.status === 'pendente_tesouraria') {
+      if (!canApp) {
+        return {
+          success: false,
+          error: 'Apenas a Tesouraria, Direção ou Administrador Técnico pode rejeitar pedidos de pausa de quotas.',
+        };
+      }
+    } else {
+      return { success: false, error: 'Apenas licenças pendentes podem ser rejeitadas.' };
     }
 
     const cleanReason = (reason || '').trim();
@@ -10354,6 +10412,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     if (
       mode === 'cancelar' &&
+      existing.status !== 'pendente_secretaria' &&
       existing.status !== 'pendente_tesouraria' &&
       existing.status !== 'aprovada'
     ) {
@@ -10476,6 +10535,366 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       existing.id,
       existing.memberName,
       cleanReason
+    );
+
+    return { success: true, leave: updatedLeave };
+  };
+
+  const submitMemberTemporaryLeaveRequest = (data: {
+    category: TemporaryLeaveCategory;
+    startDate: string;
+    endDate: string;
+    reason: string;
+    notes?: string;
+    attachmentFileName?: string;
+    attachmentBase64?: string;
+    pauseQuotasRequested?: boolean;
+  }): { success: boolean; leave?: MemberTemporaryLeave; error?: string } => {
+    const curState = stateRef.current;
+    const member = getStrictLinkedMember(currentUser, curState.members || []);
+    if (!member) {
+      return {
+        success: false,
+        error: 'A sua conta não está vinculada a uma ficha de membro ativa.',
+      };
+    }
+
+    const startDate = String(data.startDate || '').slice(0, 10);
+    const endDate = String(data.endDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      return { success: false, error: 'Indique datas válidas de início e regresso previsto.' };
+    }
+    if (endDate < startDate) {
+      return { success: false, error: 'A data de regresso não pode ser anterior ao início.' };
+    }
+
+    const cleanReason = (data.reason || '').trim();
+    if (cleanReason.length < 3) {
+      return { success: false, error: 'Explique o motivo do pedido (mínimo 3 caracteres).' };
+    }
+
+    const overlapping = hasOverlappingTemporaryLeave(
+      curState.temporaryLeaves,
+      member,
+      startDate,
+      endDate
+    );
+    if (overlapping) {
+      return {
+        success: false,
+        error: `Já tem uma licença (${overlapping.id}) ativa ou em análise entre ${formatDateAO(overlapping.startDate)} e ${formatDateAO(overlapping.endDate)}.`,
+      };
+    }
+
+    const now = getNowISOString();
+    const currentYear = curState.settings.currentYear || getAngolaCurrentYear();
+    const leaveId = generateNextDocumentNumber(
+      'LIC',
+      currentYear,
+      (curState.temporaryLeaves || []).map((lv) => lv.id)
+    );
+
+    const newLeave: MemberTemporaryLeave = {
+      id: leaveId,
+      memberId: member.id,
+      memberName: member.fullName,
+      memberManualNumber: member.manualNumber,
+      category: data.category,
+      startDate,
+      endDate,
+      reason: cleanReason,
+      ...(data.notes?.trim() ? { notes: data.notes.trim() } : {}),
+      ...(data.attachmentFileName?.trim() && data.attachmentBase64?.trim()
+        ? {
+            attachmentFileName: data.attachmentFileName.trim(),
+            attachmentBase64: data.attachmentBase64.trim(),
+          }
+        : {}),
+      requestedByMemberPortal: true,
+      pauseQuotasRequested: data.pauseQuotasRequested !== false,
+      status: 'pendente_secretaria',
+      requestedByUserId: currentUser.id,
+      requestedByName: member.fullName,
+      requestedByRole: currentUser.role,
+      requestedAt: now,
+      updatedAt: now,
+    };
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        temporaryLeaves: [newLeave, ...(prev.temporaryLeaves || [])],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    addNotification({
+      title: 'Novo Pedido de Licença (Portal do Membro)',
+      message: `${member.fullName} pediu licença temporária (${leaveId}) de ${formatDateAO(startDate)} a ${formatDateAO(endDate)}. Aguarda validação da Secretaria.`,
+      category: 'member',
+      targetModule: 'members',
+      targetId: leaveId,
+      recipientRoles: ['secretario', 'vice_secretario', 'diretor', 'admin_tecnico'],
+      priority: 'normal',
+    });
+
+    logAction(
+      'members',
+      'PEDIDO_LICENCA_PORTAL',
+      `${member.fullName} submeteu pedido de licença temporária ${leaveId} (${formatDateAO(startDate)} a ${formatDateAO(endDate)}) pelo Portal.`,
+      leaveId,
+      member.fullName,
+      cleanReason
+    );
+
+    return { success: true, leave: newLeave };
+  };
+
+  const forwardTemporaryLeaveToTreasury = (
+    leaveId: string,
+    note?: string
+  ): { success: boolean; leave?: MemberTemporaryLeave; error?: string } => {
+    const curState = stateRef.current;
+    if (
+      !hasRequestTemporaryLeavePermission(
+        currentUser.role,
+        curState.settings.permissionsMatrix
+      )
+    ) {
+      return {
+        success: false,
+        error: 'Sem permissão na Secretaria para validar e encaminhar licenças.',
+      };
+    }
+
+    const existing = (curState.temporaryLeaves || []).find((lv) => lv.id === leaveId);
+    if (!existing) {
+      return { success: false, error: 'Pedido de licença não encontrado.' };
+    }
+    if (existing.status !== 'pendente_secretaria') {
+      return {
+        success: false,
+        error: 'Apenas pedidos vindos do Portal a aguardar a Secretaria podem ser encaminhados.',
+      };
+    }
+
+    const now = getNowISOString();
+    const cleanNote = note?.trim();
+    const nextStatus: MemberTemporaryLeave['status'] = existing.pauseQuotasRequested
+      ? 'pendente_tesouraria'
+      : 'aprovada';
+
+    const updatedLeave: MemberTemporaryLeave = {
+      ...existing,
+      status: nextStatus,
+      forwardedByUserId: currentUser.id,
+      forwardedByName: currentUser.name,
+      forwardedAt: now,
+      ...(cleanNote ? { reviewNote: cleanNote } : {}),
+      ...(nextStatus === 'aprovada'
+        ? {
+            reviewedByUserId: currentUser.id,
+            reviewedByName: currentUser.name,
+            reviewedByRole: currentUser.role,
+            reviewedAt: now,
+          }
+        : {}),
+      updatedAt: now,
+    };
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        temporaryLeaves: (prev.temporaryLeaves || []).map((lv) =>
+          lv.id === leaveId ? updatedLeave : lv
+        ),
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    if (nextStatus === 'pendente_tesouraria') {
+      addNotification({
+        title: 'Licença Validada · Pausa de Quotas Pendente',
+        message: `A Secretaria validou o pedido ${existing.id} de ${existing.memberName} (${formatDateAO(existing.startDate)} a ${formatDateAO(existing.endDate)}). Aguarda confirmação da Tesouraria.`,
+        category: 'financial',
+        targetModule: 'treasury',
+        targetId: existing.id,
+        recipientRoles: ['tesoureiro', 'diretor', 'admin_tecnico'],
+        priority: 'normal',
+      });
+    } else {
+      const memberLinkedUser = curState.users.find(
+        (u) => u.linkedMemberId === existing.memberId || u.id === existing.requestedByUserId
+      );
+      addNotification({
+        title: 'Licença Temporária Aprovada',
+        message: `A sua licença ${existing.id} (${formatDateAO(existing.startDate)} a ${formatDateAO(existing.endDate)}) foi aprovada pela Secretaria.`,
+        category: 'member',
+        targetModule: 'member_portal',
+        targetId: existing.id,
+        recipientUserId: memberLinkedUser?.id || existing.memberId,
+        targetMemberId: existing.memberId,
+        recipientRoles: ['membro'],
+        priority: 'normal',
+      });
+    }
+
+    logAction(
+      'members',
+      nextStatus === 'pendente_tesouraria'
+        ? 'ENCAMINHAMENTO_LICENCA_TESOURARIA'
+        : 'APROVACAO_LICENCA_ADMINISTRATIVA',
+      `${currentUser.name} validou o pedido ${existing.id} (${existing.memberName}) e ${
+        nextStatus === 'pendente_tesouraria'
+          ? 'encaminhou à Tesouraria para pausa de quotas'
+          : 'aprovou administrativamente'
+      }.`,
+      existing.id,
+      existing.memberName,
+      cleanNote
+    );
+
+    return { success: true, leave: updatedLeave };
+  };
+
+  const extendTemporaryLeave = (
+    leaveId: string,
+    newEndDate: string,
+    note?: string
+  ): { success: boolean; leave?: MemberTemporaryLeave; error?: string } => {
+    const curState = stateRef.current;
+    const canReq = hasRequestTemporaryLeavePermission(
+      currentUser.role,
+      curState.settings.permissionsMatrix
+    );
+    const canApp = hasApproveTemporaryLeavePermission(
+      currentUser.role,
+      curState.settings.permissionsMatrix
+    );
+    if (!canReq && !canApp) {
+      return {
+        success: false,
+        error: 'Sem permissão para prorrogar licenças temporárias.',
+      };
+    }
+
+    const existing = (curState.temporaryLeaves || []).find((lv) => lv.id === leaveId);
+    if (!existing) {
+      return { success: false, error: 'Licença temporária não encontrada.' };
+    }
+    if (
+      existing.status !== 'aprovada' &&
+      existing.status !== 'pendente_tesouraria' &&
+      existing.status !== 'pendente_secretaria'
+    ) {
+      return {
+        success: false,
+        error: 'Apenas licenças ativas ou pendentes podem ser prorrogadas.',
+      };
+    }
+
+    const cleanEnd = String(newEndDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanEnd)) {
+      return { success: false, error: 'Indique uma nova data de regresso válida.' };
+    }
+    if (cleanEnd <= existing.endDate) {
+      return {
+        success: false,
+        error: `A nova data deve ser posterior ao regresso atual (${formatDateAO(existing.endDate)}).`,
+      };
+    }
+
+    const member = curState.members.find((m) => m.id === existing.memberId);
+    if (member) {
+      const overlap = hasOverlappingTemporaryLeave(
+        curState.temporaryLeaves,
+        member,
+        existing.startDate,
+        cleanEnd,
+        existing.id
+      );
+      if (overlap) {
+        return {
+          success: false,
+          error: `A prorrogação colide com outra licença (${overlap.id}) entre ${formatDateAO(overlap.startDate)} e ${formatDateAO(overlap.endDate)}.`,
+        };
+      }
+    }
+
+    const now = getNowISOString();
+    const cleanNote = note?.trim();
+    const updatedLeave: MemberTemporaryLeave = {
+      ...existing,
+      extendedFromDate: existing.extendedFromDate || existing.endDate,
+      endDate: cleanEnd,
+      extendedAt: now,
+      extendedByUserId: currentUser.id,
+      extendedByName: currentUser.name,
+      ...(cleanNote ? { extensionNote: cleanNote } : {}),
+      updatedAt: now,
+    };
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        updatedAt: now,
+        temporaryLeaves: (prev.temporaryLeaves || []).map((lv) =>
+          lv.id === leaveId ? updatedLeave : lv
+        ),
+        quotaExemptions: existing.linkedExemptionId
+          ? (prev.quotaExemptions || []).map((ex) =>
+              ex.id === existing.linkedExemptionId && ex.status === 'ativa'
+                ? {
+                    ...ex,
+                    endDate: cleanEnd,
+                    notes: `${ex.notes ? `${ex.notes} | ` : ''}Prorrogada até ${formatDateAO(cleanEnd)} por ${currentUser.name}${cleanNote ? ` (${cleanNote})` : ''}.`,
+                    updatedAt: now,
+                  }
+                : ex
+            )
+          : prev.quotaExemptions || [],
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    if (existing.linkedExemptionId) {
+      addNotification({
+        title: 'Licença Prorrogada · Pausa de Quotas Estendida',
+        message: `${currentUser.name} prorrogou a licença ${existing.id} (${existing.memberName}) de ${formatDateAO(existing.endDate)} para ${formatDateAO(cleanEnd)}. A pausa de quotas (${existing.linkedExemptionId}) foi ajustada automaticamente.`,
+        category: 'financial',
+        targetModule: 'treasury',
+        targetId: existing.linkedExemptionId,
+        recipientRoles: ['tesoureiro', 'diretor', 'admin_tecnico'],
+        priority: 'normal',
+      });
+    }
+
+    const memberLinkedUserExt = curState.users.find(
+      (u) => u.linkedMemberId === existing.memberId || u.id === existing.requestedByUserId
+    );
+    addNotification({
+      title: 'Licença Temporária Prorrogada',
+      message: `A sua licença ${existing.id} foi prorrogada até ${formatDateAO(cleanEnd)}${
+        existing.linkedExemptionId ? ' com a pausa de quotas atualizada automaticamente.' : '.'
+      }`,
+      category: 'member',
+      targetModule: 'member_portal',
+      targetId: existing.id,
+      recipientUserId: memberLinkedUserExt?.id || existing.memberId,
+      targetMemberId: existing.memberId,
+      recipientRoles: ['membro'],
+      priority: 'normal',
+    });
+
+    logAction(
+      canApp ? 'treasury' : 'members',
+      'PRORROGACAO_LICENCA_TEMPORARIA',
+      `Licença ${existing.id} (${existing.memberName}) prorrogada de ${formatDateAO(existing.endDate)} para ${formatDateAO(cleanEnd)} por ${currentUser.name}.`,
+      existing.id,
+      existing.memberName,
+      cleanNote
     );
 
     return { success: true, leave: updatedLeave };
@@ -16519,23 +16938,30 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateShareMessageTemplates = (
-    templates: Partial<Record<'nova' | 'reconfirmacao' | 'estado' | 'portal', string>>
+    templates: Partial<Record<'nova' | 'reconfirmacao' | 'estado' | 'portal' | 'protocolo', string>>
   ): { success: boolean; error?: string } => {
-    const allowed =
+    const isProtocolOnlyOrIncluded = typeof templates.protocolo === 'string';
+    const isProtocolEditorAllowed =
       currentUser.role === 'admin_tecnico' ||
       currentUser.role === 'diretor' ||
-      currentUser.role === 'secretario' ||
-      can('settings', 'EDIT') ||
-      can('members', 'EDIT');
+      currentUser.role === 'secretario';
+    const allowed =
+      isProtocolEditorAllowed ||
+      (!isProtocolOnlyOrIncluded &&
+        (can('settings', 'EDIT') || can('members', 'EDIT')));
     if (!allowed) {
       return {
         success: false,
-        error: 'Sem permissão para atualizar os modelos de convite partilhados.',
+        error: isProtocolOnlyOrIncluded
+          ? 'Apenas o Secretário, Diretor ou Administrador Técnico podem editar a mensagem de protocolo.'
+          : 'Sem permissão para atualizar os modelos de convite partilhados.',
       };
     }
 
-    const sanitized: Partial<Record<'nova' | 'reconfirmacao' | 'estado' | 'portal', string>> = {};
-    (['nova', 'reconfirmacao', 'estado', 'portal'] as const).forEach((mode) => {
+    const sanitized: Partial<
+      Record<'nova' | 'reconfirmacao' | 'estado' | 'portal' | 'protocolo', string>
+    > = {};
+    (['nova', 'reconfirmacao', 'estado', 'portal', 'protocolo'] as const).forEach((mode) => {
       const value = templates[mode];
       if (typeof value === 'string') {
         sanitized[mode] = value;
@@ -16548,8 +16974,12 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUser.name,
       currentUser.role,
       'settings',
-      'ATUALIZACAO_MODELOS_CONVITE',
-      'Modelos personalizados de convite de inscrição/reconfirmação atualizados e sincronizados para a equipa.'
+      isProtocolOnlyOrIncluded && Object.keys(sanitized).length === 1
+        ? 'ATUALIZACAO_MODELO_PROTOCOLO'
+        : 'ATUALIZACAO_MODELOS_CONVITE',
+      isProtocolOnlyOrIncluded && Object.keys(sanitized).length === 1
+        ? 'Modelo personalizado da mensagem WhatsApp de protocolo atualizado e sincronizado na nuvem.'
+        : 'Modelos personalizados de convite de inscrição/reconfirmação atualizados e sincronizados para a equipa.'
     );
     commitState(
       (prev) => ({
@@ -18827,6 +19257,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         createQuotaExemption,
         revokeQuotaExemption,
         requestTemporaryLeave,
+        submitMemberTemporaryLeaveRequest,
+        forwardTemporaryLeaveToTreasury,
+        extendTemporaryLeave,
         approveTemporaryLeave,
         rejectTemporaryLeave,
         endOrCancelTemporaryLeave,

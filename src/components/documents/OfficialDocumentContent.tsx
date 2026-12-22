@@ -41,7 +41,7 @@ export const OfficialDocumentContent: React.FC<OfficialDocumentContentProps> = (
   getDocumentFormalTitle,
 }) => {
   return (
-    <div className="bg-white text-slate-900 w-full p-6 print:p-0">
+    <div className="print-paper-surface bg-white text-slate-900 w-full p-6 print:p-0">
       <OfficialDocumentHeader
         clubName={clubName}
         address={address}

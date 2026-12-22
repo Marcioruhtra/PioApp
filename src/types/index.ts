@@ -786,6 +786,7 @@ export type TemporaryLeaveCategory =
   | 'outro';
 
 export type TemporaryLeaveStatus =
+  | 'pendente_secretaria'
   | 'pendente_tesouraria'
   | 'aprovada'
   | 'rejeitada'
@@ -802,6 +803,9 @@ export interface MemberTemporaryLeave {
   endDate: string; // AAAA-MM-DD (inclusivo)
   reason: string;
   notes?: string;
+  attachmentFileName?: string;
+  attachmentBase64?: string;
+  requestedByMemberPortal?: boolean;
   pauseQuotasRequested: boolean;
   status: TemporaryLeaveStatus;
   linkedExemptionId?: string;
@@ -809,11 +813,19 @@ export interface MemberTemporaryLeave {
   requestedByName: string;
   requestedByRole: RoleType;
   requestedAt: string;
+  forwardedByUserId?: string;
+  forwardedByName?: string;
+  forwardedAt?: string;
   reviewedByUserId?: string;
   reviewedByName?: string;
   reviewedByRole?: RoleType;
   reviewedAt?: string;
   reviewNote?: string;
+  extendedAt?: string;
+  extendedByUserId?: string;
+  extendedByName?: string;
+  extendedFromDate?: string;
+  extensionNote?: string;
   endedEarlyAt?: string;
   endedEarlyByUserId?: string;
   endedEarlyByName?: string;
@@ -972,7 +984,7 @@ export interface ClubSettings {
   memberCategories?: Partial<Record<MemberCategory, string>>;
   classes?: Array<{ id: string; name: string; requirementsCount: number; active: boolean }>;
   documentTemplates?: Record<string, string>;
-  shareMessageTemplates?: Partial<Record<'nova' | 'reconfirmacao' | 'estado' | 'portal', string>>;
+  shareMessageTemplates?: Partial<Record<'nova' | 'reconfirmacao' | 'estado' | 'portal' | 'protocolo', string>>;
   permissionsMatrix?: Record<RoleType, Record<ModuleName, PermissionAction[]>>;
   quotaConfig?: QuotaConfig;
   enrollmentConfig?: EnrollmentScheduleConfig;

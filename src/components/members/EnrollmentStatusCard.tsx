@@ -16,6 +16,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  MessageCircle,
   MessageSquare,
   Paperclip,
   Printer,
@@ -53,6 +54,8 @@ import {
 import { formatKz } from '../../utils/currency';
 import {
   ALL_ENROLLMENT_EDIT_SCOPES,
+  buildEnrollmentCertificateWhatsAppHref,
+  buildEnrollmentProtocolWhatsAppHref,
   ENROLLMENT_DOC_REQUEST_MODE_LABELS,
   ENROLLMENT_EDIT_SCOPE_LABELS,
   ENROLLMENT_PAYMENT_METHOD_OPTIONS,
@@ -1383,21 +1386,49 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {filteredCerts.map((cert) => (
-                      <button
-                        key={cert.id}
-                        type="button"
-                        onClick={() => setPrintingCertificate(cert)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 font-bold text-[11px] transition-colors cursor-pointer shadow-xs"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>
-                          {cert.type === 'inscricao'
-                            ? `Ver Comprovativo de Inscrição (${cert.certificateNumber})`
-                            : `Ver Comprovativo de Reconfirmação (${cert.certificateNumber})`}
-                        </span>
-                      </button>
-                    ))}
+                    {filteredCerts.map((cert) => {
+                      const lookupUrl =
+                        typeof window !== 'undefined'
+                          ? `${window.location.origin}${window.location.pathname}`
+                          : '';
+                      const waHref = buildEnrollmentCertificateWhatsAppHref({
+                        phone: registeredMember?.phone || request?.phone,
+                        clubName: state.settings.clubName,
+                        memberName: cert.memberName,
+                        certificateNumber: cert.certificateNumber,
+                        certificateType: cert.type,
+                        memberManualNumber: cert.memberManualNumber,
+                        enrollmentProtocol: cert.enrollmentProtocol,
+                        lookupUrl,
+                      });
+                      return (
+                        <React.Fragment key={cert.id}>
+                          <button
+                            type="button"
+                            onClick={() => setPrintingCertificate(cert)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 font-bold text-[11px] transition-colors cursor-pointer shadow-xs"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>
+                              {cert.type === 'inscricao'
+                                ? `Ver Comprovativo de Inscrição (${cert.certificateNumber})`
+                                : `Ver Comprovativo de Reconfirmação (${cert.certificateNumber})`}
+                            </span>
+                          </button>
+                          {waHref && (
+                            <a
+                              href={waHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition-colors shadow-xs"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>WhatsApp</span>
+                            </a>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
                   </div>
                 </div>
               );
@@ -1709,7 +1740,37 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <span className="font-mono font-bold text-blue-900 dark:text-blue-300">{request.protocolNumber}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-bold text-blue-900 dark:text-blue-300">{request.protocolNumber}</span>
+                {(() => {
+                  const lookupUrl =
+                    typeof window !== 'undefined'
+                      ? `${window.location.origin}${window.location.pathname}`
+                      : '';
+                  const waHref = buildEnrollmentProtocolWhatsAppHref({
+                    phone: request.phone,
+                    clubName: state.settings.clubName,
+                    fullName: request.fullName,
+                    protocolNumber: request.protocolNumber,
+                    manualNumber: request.manualNumber,
+                    status: request.status,
+                    lookupUrl,
+                    template: state.settings.shareMessageTemplates?.protocolo,
+                  });
+                  if (!waHref) return null;
+                  return (
+                    <a
+                      href={waHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 font-bold text-[10px] transition-colors"
+                    >
+                      <MessageCircle className="w-3 h-3" />
+                      <span>Enviar Protocolo</span>
+                    </a>
+                  );
+                })()}
+              </div>
               <h4 className="font-bold text-slate-900 dark:text-white text-sm">{request.fullName}</h4>
             </div>
 
@@ -2476,40 +2537,67 @@ export const EnrollmentStatusCard: React.FC<EnrollmentStatusCardProps> = ({
                   <span>Comprovativo(s) Oficial(is) de Conclusão Bem-Sucedida Disponível(is):</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {matchingCertificates.map((cert) => (
-                    <React.Fragment key={cert.id}>
-                      <button
-                        type="button"
-                        onClick={() => setPrintingCertificate(cert)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 font-bold text-[11px] transition-colors cursor-pointer"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>
-                          {cert.type === 'inscricao'
-                            ? `Ver / Imprimir Comprovativo (${cert.certificateNumber})`
-                            : `Ver / Imprimir Reconfirmação (${cert.certificateNumber})`}
-                        </span>
-                      </button>
-                      {cert.type !== 'inscricao' && (
+                  {matchingCertificates.map((cert) => {
+                    const lookupUrl =
+                      typeof window !== 'undefined'
+                        ? `${window.location.origin}${window.location.pathname}`
+                        : '';
+                    const waHref = buildEnrollmentCertificateWhatsAppHref({
+                      phone: registeredMember?.phone || request?.phone,
+                      clubName: state.settings.clubName,
+                      memberName: cert.memberName,
+                      certificateNumber: cert.certificateNumber,
+                      certificateType: cert.type,
+                      memberManualNumber: cert.memberManualNumber,
+                      enrollmentProtocol: cert.enrollmentProtocol,
+                      lookupUrl,
+                    });
+                    return (
+                      <React.Fragment key={cert.id}>
                         <button
                           type="button"
-                          onClick={() =>
-                            downloadEnrollmentCompletionCertificatePdf({
-                              certificate: cert,
-                              settings: state.settings,
-                              member: registeredMember,
-                            })
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
+                          onClick={() => setPrintingCertificate(cert)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 font-bold text-[11px] transition-colors cursor-pointer"
                         >
-                          <Download className="w-3.5 h-3.5" />
+                          <Printer className="w-3.5 h-3.5" />
                           <span>
-                            {`Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
+                            {cert.type === 'inscricao'
+                              ? `Ver / Imprimir Comprovativo (${cert.certificateNumber})`
+                              : `Ver / Imprimir Reconfirmação (${cert.certificateNumber})`}
                           </span>
                         </button>
-                      )}
-                    </React.Fragment>
-                  ))}
+                        {waHref && (
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-xs transition-colors"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>WhatsApp</span>
+                          </a>
+                        )}
+                        {cert.type !== 'inscricao' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadEnrollmentCompletionCertificatePdf({
+                                certificate: cert,
+                                settings: state.settings,
+                                member: registeredMember,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>
+                              {`Baixar Comprovativo de Reconfirmação (${cert.certificateNumber})`}
+                            </span>
+                          </button>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                 </div>
               </div>
             )}
