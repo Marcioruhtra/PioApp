@@ -348,7 +348,7 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
                   setIsCleanStorageModalOpen(true);
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors shadow-xs"
-                title="Limpar documentos oficiais gerados, comprovativos do portal e publicações para liberar espaço na nuvem (mantém saldos bancários, membros, uploads das fichas e contas de login)"
+                title="Limpar documentos oficiais gerados, comprovativos do portal e publicações para liberar espaço na nuvem (mantém saldos bancários, membros, módulos, medalhas, progresso formativo, uploads das fichas e contas de login)"
               >
                 <Database className="w-3.5 h-3.5 text-amber-600" />
                 <span>Limpar Armazenamento (Nuvem)</span>
@@ -1225,7 +1225,7 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
                     setIsCleanStorageModalOpen(true);
                   }}
                   className="px-4 py-2.5 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 rounded-lg shadow-xs flex items-center gap-2 shrink-0 transition-colors self-start sm:self-auto cursor-pointer"
-                  title="Limpar Nuvem: apagar registos pesados e comprovativos do portal (mantém uploads das fichas dos membros)"
+                  title="Limpar Nuvem: apagar registos pesados e comprovativos do portal (mantém membros, módulos, medalhas, progresso formativo e uploads das fichas dos membros)"
                 >
                   <Database className="w-4 h-4" />
                   <span>Limpar Nuvem (Liberar Espaço)</span>

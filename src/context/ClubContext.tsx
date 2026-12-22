@@ -17231,8 +17231,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (currentUser.role !== 'admin_tecnico' && !can('audit', 'ADMIN')) {
       return { success: false, error: 'Apenas o Administrador Técnico possui permissão para executar a limpeza de armazenamento do sistema.' };
     }
+    if (!hasLoadedFromCloudRef.current) {
+      return {
+        success: false,
+        error: 'A sincronização inicial com a nuvem ainda não foi concluída. Aguarde um instante antes de limpar os dados da nuvem para proteger módulos, medalhas e membros.',
+      };
+    }
     const cleaned = cleanSystemStorageSpace(stateRef.current, currentUser);
-    hasLoadedFromCloudRef.current = true;
     stateRef.current = cleaned;
     setState(cleaned);
     const pushRes = await pushToFirestore(cleaned, { allowEmptyWrite: true });

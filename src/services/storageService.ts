@@ -490,6 +490,9 @@ export function cleanSystemStorageSpace(
   const nextCycleStartDate = advanceCycleStartDateAfterCleanup(preQuotaConfig, cleanupDateStr);
   const nextSettings: ClubSettings = {
     ...currentState.settings,
+    ...(Array.isArray(currentState.settings?.classes)
+      ? { classes: [...currentState.settings.classes] }
+      : {}),
     quotaConfig: {
       ...preQuotaConfig,
       cycleStartDate: nextCycleStartDate,
@@ -513,7 +516,7 @@ export function cleanSystemStorageSpace(
     deletionRequests: [],
     messages: [],
     documents: [],
-    // Preserva saldos bancários, todos os membros registados (ativos e arquivados, com situação de quotas consolidada), módulos/medalhas e progresso formativo, utilizadores e configurações
+    // Preserva saldos bancários, todos os membros registados (ativos e arquivados, com situação de quotas consolidada), módulos/medalhas criados ou adicionados e progresso formativo, utilizadores e configurações
     accounts: currentState.accounts.map((acc) => ({
       ...acc,
       currentBalanceInCents: acc.currentBalanceInCents,
@@ -521,9 +524,9 @@ export function cleanSystemStorageSpace(
     members: preservedMembersWithCarryOver,
     users: currentState.users,
     settings: nextSettings,
-    classes: currentState.classes || [],
-    specialties: currentState.specialties || [],
-    trainingProgress: currentState.trainingProgress || [],
+    classes: Array.isArray(currentState.classes) ? [...currentState.classes] : [],
+    specialties: Array.isArray(currentState.specialties) ? [...currentState.specialties] : [],
+    trainingProgress: Array.isArray(currentState.trainingProgress) ? [...currentState.trainingProgress] : [],
     notifications: [],
     chaplaincyRequests: [],
     suggestions: [],
