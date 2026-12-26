@@ -306,7 +306,19 @@
         "grantedByName": { "type": "string" },
         "expiresAt": { "type": "string" },
         "createdAt": { "type": "string" },
-        "active": { "type": "boolean" }
+        "active": { "type": "boolean" },
+        "performance": {
+          "type": "object",
+          "properties": {
+            "completedMissionIds": { "type": "array", "items": { "type": "string" } },
+            "documentsEmittedCount": { "type": "number" },
+            "actionsCount": { "type": "number" },
+            "recentActions": { "type": "array" },
+            "lastActivityAt": { "type": "string" },
+            "completedAllAt": { "type": "string" },
+            "certificateIssuedAt": { "type": "string" }
+          }
+        }
       },
       "required": ["id", "roleType", "userId", "userName", "grantedByUserId", "grantedByName", "expiresAt", "createdAt", "active"]
     }

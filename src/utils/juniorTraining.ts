@@ -137,3 +137,123 @@ export function paginateItemsForPrint<T>(items: T[], perPage: number): T[][] {
   }
   return pages;
 }
+
+export const JUNIOR_MISSIONS_TOTAL_PER_ROLE = 5;
+export const MAX_JUNIOR_RECENT_ACTIONS = 15;
+
+export interface JuniorPerformanceUpdateInput {
+  completedMissionId?: string;
+  incrementDocuments?: number;
+  actionEntry?: { action: string; detail: string; timestamp?: string };
+  certificateIssued?: boolean;
+  totalMissions?: number;
+}
+
+export function mergeJuniorTrainingPerformance(
+  existing: JuniorTrainingGrant['performance'] | undefined,
+  update: JuniorPerformanceUpdateInput,
+  nowISO: string = new Date().toISOString()
+): NonNullable<JuniorTrainingGrant['performance']> {
+  const baseCompleted = Array.isArray(existing?.completedMissionIds)
+    ? existing!.completedMissionIds.filter((id) => typeof id === 'string' && id.trim().length > 0)
+    : [];
+  const nextCompletedSet = new Set(baseCompleted);
+  if (update.completedMissionId && update.completedMissionId.trim()) {
+    nextCompletedSet.add(update.completedMissionId.trim());
+  }
+  const completedMissionIds = Array.from(nextCompletedSet);
+
+  const documentsEmittedCount =
+    Math.max(0, Number(existing?.documentsEmittedCount) || 0) +
+    Math.max(0, Number(update.incrementDocuments) || 0);
+
+  const prevActions = Array.isArray(existing?.recentActions) ? existing!.recentActions : [];
+  let nextActions = prevActions;
+  let actionsCount = Math.max(0, Number(existing?.actionsCount) || 0);
+
+  if (update.actionEntry && update.actionEntry.action.trim()) {
+    nextActions = [
+      {
+        action: update.actionEntry.action.trim().slice(0, 80),
+        detail: (update.actionEntry.detail || '').trim().slice(0, 180),
+        timestamp: update.actionEntry.timestamp || nowISO,
+      },
+      ...prevActions,
+    ].slice(0, MAX_JUNIOR_RECENT_ACTIONS);
+    actionsCount += 1;
+  }
+
+  const totalMissions = Math.max(1, update.totalMissions || JUNIOR_MISSIONS_TOTAL_PER_ROLE);
+  const completedAllAt =
+    existing?.completedAllAt ||
+    (completedMissionIds.length >= totalMissions ? nowISO : undefined);
+  const certificateIssuedAt =
+    existing?.certificateIssuedAt || (update.certificateIssued ? nowISO : undefined);
+
+  return {
+    completedMissionIds,
+    documentsEmittedCount,
+    actionsCount,
+    recentActions: nextActions,
+    lastActivityAt: nowISO,
+    ...(completedAllAt ? { completedAllAt } : {}),
+    ...(certificateIssuedAt ? { certificateIssuedAt } : {}),
+  };
+}
+
+export interface JuniorPerformanceSummary {
+  completedMissionIds: string[];
+  completedCount: number;
+  totalMissions: number;
+  percent: number;
+  allDone: boolean;
+  documentsEmittedCount: number;
+  actionsCount: number;
+  recentActions: Array<{ action: string; detail: string; timestamp: string }>;
+  lastActivityAt?: string;
+  completedAllAt?: string;
+  certificateIssuedAt?: string;
+  statusLabel: 'Não iniciado' | 'Em progresso' | 'Concluído';
+}
+
+export function getJuniorPerformanceSummary(
+  grant: JuniorTrainingGrant | null | undefined,
+  totalMissions: number = JUNIOR_MISSIONS_TOTAL_PER_ROLE
+): JuniorPerformanceSummary {
+  const perf = grant?.performance;
+  const uniqueIds = Array.from(
+    new Set(
+      Array.isArray(perf?.completedMissionIds)
+        ? perf!.completedMissionIds.filter((id) => typeof id === 'string' && id.trim().length > 0)
+        : []
+    )
+  );
+  const safeTotal = Math.max(1, totalMissions);
+  const completedCount = Math.min(safeTotal, uniqueIds.length);
+  const percent = Math.round((completedCount / safeTotal) * 100);
+  const allDone = completedCount >= safeTotal;
+  const documentsEmittedCount = Math.max(0, Number(perf?.documentsEmittedCount) || 0);
+  const actionsCount = Math.max(0, Number(perf?.actionsCount) || 0);
+  const recentActions = Array.isArray(perf?.recentActions) ? perf!.recentActions : [];
+  const hasActivity = completedCount > 0 || actionsCount > 0 || documentsEmittedCount > 0;
+  const statusLabel: JuniorPerformanceSummary['statusLabel'] = allDone
+    ? 'Concluído'
+    : hasActivity
+    ? 'Em progresso'
+    : 'Não iniciado';
+
+  return {
+    completedMissionIds: uniqueIds,
+    completedCount,
+    totalMissions: safeTotal,
+    percent,
+    allDone,
+    documentsEmittedCount,
+    actionsCount,
+    recentActions,
+    lastActivityAt: perf?.lastActivityAt,
+    completedAllAt: perf?.completedAllAt,
+    certificateIssuedAt: perf?.certificateIssuedAt,
+    statusLabel,
+  };
+}

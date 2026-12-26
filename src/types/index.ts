@@ -90,6 +90,22 @@ export interface UserAccount {
 
 export type JuniorTrainingRoleType = 'tesoureiro' | 'secretario' | 'diretor_associado' | 'diretor';
 
+export interface JuniorTrainingPerformanceAction {
+  action: string;
+  detail: string;
+  timestamp: string;
+}
+
+export interface JuniorTrainingPerformance {
+  completedMissionIds: string[];
+  documentsEmittedCount: number;
+  actionsCount: number;
+  recentActions?: JuniorTrainingPerformanceAction[];
+  lastActivityAt?: string;
+  completedAllAt?: string;
+  certificateIssuedAt?: string;
+}
+
 export interface JuniorTrainingGrant {
   id: string;
   roleType: JuniorTrainingRoleType;
@@ -101,6 +117,7 @@ export interface JuniorTrainingGrant {
   expiresAt: string; // AAAA-MM-DDTHH:mm:ss.sssZ
   createdAt: string;
   active: boolean;
+  performance?: JuniorTrainingPerformance;
 }
 
 export type MemberCategory = 

@@ -22,7 +22,17 @@ import {
   memberHasBiDocument,
   memberHasPhotoDocument,
   paginateItemsForPrint,
+  MAX_JUNIOR_RECENT_ACTIONS,
+  mergeJuniorTrainingPerformance,
+  getJuniorPerformanceSummary,
 } from '../src/utils/juniorTraining';
+import {
+  JUNIOR_MISSIONS_BY_ROLE,
+  computeJuniorTrainingStats,
+  createInitialTrainingAccounts,
+  createInitialTrainingExpenses,
+  createInitialTrainingMembers,
+} from '../src/data/juniorTrainingFixtures';
 import { createAuditLog } from '../src/services/auditService';
 import {
   hasPermission,
@@ -10428,6 +10438,136 @@ function runTests() {
       (diffRevoke104.payload.juniorTrainingGrants as JuniorTrainingGrant[])[0].active === false &&
       Array.isArray(demoReset104.juniorTrainingGrants),
     "juniorTrainingGrants sincroniza em tempo real via CLOUD_STATE_KEYS e updateDoc diferencial (concessão e revogação)"
+  );
+
+  // =========================================================================
+  // TESTE 105: Sistema de Formação Prática dos 4 Modos Júnior
+  // =========================================================================
+  console.log("\n[TESTE 105] Sistema de Formação Prática (missões automáticas e dados fictícios)");
+  const roles105 = ['tesoureiro', 'secretario', 'diretor_associado', 'diretor'] as const;
+  assert(
+    roles105.every((r) => JUNIOR_MISSIONS_BY_ROLE[r].length === 5),
+    "Todos os 4 modos Júnior possuem exatamente 5 missões práticas orientadas por ações reais"
+  );
+
+  const partialStats105 = computeJuniorTrainingStats('tesoureiro', ['t_receipt', 't_receipt', 't_proof']);
+  const fullStats105 = computeJuniorTrainingStats(
+    'diretor',
+    JUNIOR_MISSIONS_BY_ROLE.diretor.map((m) => m.id)
+  );
+  assert(
+    partialStats105.completedMissions === 2 &&
+      partialStats105.percent === 40 &&
+      partialStats105.allDone === false &&
+      fullStats105.completedMissions === 5 &&
+      fullStats105.percent === 100 &&
+      fullStats105.allDone === true,
+    "computeJuniorTrainingStats deduplica missões concluídas e calcula corretamente percentagem e conclusão"
+  );
+
+  const sampleMembers105 = createInitialTrainingMembers();
+  const sampleAccounts105 = createInitialTrainingAccounts();
+  const sampleExpenses105 = createInitialTrainingExpenses();
+  assert(
+    sampleMembers105.length >= 4 &&
+      sampleAccounts105.length === 3 &&
+      sampleExpenses105.some((e) => e.isOwnDirectorRequest === true),
+    "Cenário fictício inclui membros exemplo, 3 contas financeiras e despesa própria para treinar regra de independência"
+  );
+
+  // Desempenho sincronizado em tempo real (missões, ações limitadas a 15, documentos, certificado e sync diferencial)
+  const emptyGrant105: JuniorTrainingGrant = {
+    id: 'JGR-PERF-1',
+    roleType: 'tesoureiro',
+    userId: 'U-PERF-1',
+    userName: 'Maria Formanda',
+    userEmail: 'maria.formanda@clube.ao',
+    grantedByUserId: 'U-DIR',
+    grantedByName: 'Diretor Clube',
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    createdAt: new Date().toISOString(),
+    active: true,
+  };
+  const notStarted105 = getJuniorPerformanceSummary(emptyGrant105);
+  let perf105 = mergeJuniorTrainingPerformance(
+    undefined,
+    {
+      completedMissionId: 't_receipt',
+      incrementDocuments: 1,
+      actionEntry: { action: 'Recibo emitido', detail: 'Quota exemplo paga' },
+    },
+    '2026-12-25T10:00:00.000Z'
+  );
+  // Repetir a mesma missão não deve duplicar
+  perf105 = mergeJuniorTrainingPerformance(
+    perf105,
+    { completedMissionId: 't_receipt' },
+    '2026-12-25T10:01:00.000Z'
+  );
+  const inProgress105 = getJuniorPerformanceSummary({ ...emptyGrant105, performance: perf105 });
+  assert(
+    notStarted105.statusLabel === 'Não iniciado' &&
+      inProgress105.statusLabel === 'Em progresso' &&
+      inProgress105.completedCount === 1 &&
+      inProgress105.percent === 20 &&
+      inProgress105.documentsEmittedCount === 1 &&
+      inProgress105.actionsCount === 1 &&
+      !inProgress105.completedAllAt,
+    "getJuniorPerformanceSummary identifica 'Não iniciado' e 'Em progresso', deduplica missões e não marca completedAllAt antes de 5/5"
+  );
+
+  // Adicionar 20 ações para confirmar limite de 15 recentes no Firestore e concluir as 5 missões + certificado
+  for (let i = 1; i <= 20; i++) {
+    perf105 = mergeJuniorTrainingPerformance(
+      perf105,
+      { actionEntry: { action: `Ação ${i}`, detail: `Detalhe ${i}` } },
+      `2026-12-25T10:${String(i).padStart(2, '0')}:00.000Z`
+    );
+  }
+  for (const mid of ['t_proof', 't_expense', 't_transfer', 't_close']) {
+    perf105 = mergeJuniorTrainingPerformance(
+      perf105,
+      { completedMissionId: mid, incrementDocuments: 1 },
+      '2026-12-25T11:00:00.000Z'
+    );
+  }
+  perf105 = mergeJuniorTrainingPerformance(
+    perf105,
+    { certificateIssued: true, incrementDocuments: 1 },
+    '2026-12-25T11:05:00.000Z'
+  );
+  const doneSummary105 = getJuniorPerformanceSummary({ ...emptyGrant105, performance: perf105 });
+  assert(
+    doneSummary105.statusLabel === 'Concluído' &&
+      doneSummary105.allDone === true &&
+      doneSummary105.completedCount === 5 &&
+      doneSummary105.percent === 100 &&
+      doneSummary105.actionsCount === 21 &&
+      doneSummary105.recentActions.length === MAX_JUNIOR_RECENT_ACTIONS &&
+      doneSummary105.documentsEmittedCount === 6 &&
+      Boolean(doneSummary105.completedAllAt) &&
+      doneSummary105.certificateIssuedAt === '2026-12-25T11:05:00.000Z',
+    "mergeJuniorTrainingPerformance limita recentActions a 15, preserva contagem total de ações/documentos e regista completedAllAt e certificateIssuedAt"
+  );
+
+  const prevPerfState105 = {
+    juniorTrainingGrants: [emptyGrant105],
+    updatedAt: '2026-12-25T09:59:00.000Z',
+  };
+  const nextPerfState105 = {
+    juniorTrainingGrants: [{ ...emptyGrant105, performance: perf105 }],
+    updatedAt: '2026-12-25T11:05:00.000Z',
+  };
+  const diffPerf105 = computeDifferentialCloudUpdate({
+    nextPayload: JSON.parse(JSON.stringify(nextPerfState105)),
+    lastConfirmedFields: JSON.parse(JSON.stringify(prevPerfState105)),
+    canUsePartialUpdate: true,
+  });
+  assert(
+    diffPerf105.mode === 'update' &&
+      diffPerf105.changedKeys.includes('juniorTrainingGrants') &&
+      ((diffPerf105.payload.juniorTrainingGrants as JuniorTrainingGrant[])[0].performance?.completedMissionIds.length || 0) === 5,
+    "computeDifferentialCloudUpdate envia alterações de performance em juniorTrainingGrants para sincronização em tempo real"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

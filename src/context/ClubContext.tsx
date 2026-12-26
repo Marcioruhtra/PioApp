@@ -70,7 +70,12 @@ import {
   JuniorTrainingGrant,
   JuniorTrainingRoleType,
 } from '../types';
-import { canGrantJuniorRole } from '../utils/juniorTraining';
+import {
+  canGrantJuniorRole,
+  isJuniorGrantActive,
+  mergeJuniorTrainingPerformance,
+  JuniorPerformanceUpdateInput,
+} from '../utils/juniorTraining';
 import { offloadLargeBlobsFromCloudState } from '../services/cloudBlobService';
 import {
   ClubDatabaseState,
@@ -1020,6 +1025,10 @@ interface ClubContextValue {
     durationDays: number
   ) => { success: boolean; error?: string };
   revokeJuniorTrainingAccess: (grantId: string) => { success: boolean; error?: string };
+  recordJuniorTrainingProgress: (
+    grantId: string,
+    update: JuniorPerformanceUpdateInput
+  ) => { success: boolean; error?: string };
   batchUpdateMembersCategory: (
     memberIds: string[],
     category: MemberCategory
@@ -16804,6 +16813,38 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
+  const recordJuniorTrainingProgress = (
+    grantId: string,
+    update: JuniorPerformanceUpdateInput
+  ) => {
+    const targetGrant = (stateRef.current.juniorTrainingGrants || []).find((g) => g.id === grantId);
+    if (!targetGrant) {
+      return { success: false, error: 'Autorização de formação Júnior não encontrada.' };
+    }
+    if (targetGrant.userId !== currentUser.id || !isJuniorGrantActive(targetGrant)) {
+      return { success: false, error: 'Este acesso de formação Júnior não está ativo para o utilizador atual.' };
+    }
+
+    const nowISO = getNowISOString();
+    commitState(
+      (prev) => ({
+        ...prev,
+        juniorTrainingGrants: (prev.juniorTrainingGrants || []).map((g) =>
+          g.id === grantId && g.userId === currentUser.id && isJuniorGrantActive(g)
+            ? {
+                ...g,
+                performance: mergeJuniorTrainingPerformance(g.performance, update, nowISO),
+              }
+            : g
+        ),
+        updatedAt: nowISO,
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    return { success: true };
+  };
+
   const createSelfServiceMemberAccount = async (
     memberId: string,
     password: string,
@@ -19526,6 +19567,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateViceTreasurerPermissions,
         grantJuniorTrainingAccess,
         revokeJuniorTrainingAccess,
+        recordJuniorTrainingProgress,
         batchUpdateMembersCategory,
         batchUpdateMembersDocumentationStatus,
         batchRenewMembersAnnual,

@@ -1,23 +1,33 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  Award,
+  Briefcase,
   CheckCircle2,
   Clock,
   GraduationCap,
   RotateCcw,
-  ShieldCheck,
-  Wallet,
   Users,
-  Briefcase,
-  Award,
-  Plus,
+  Wallet,
+  X,
 } from 'lucide-react';
-import { Modal } from '../common/Modal';
 import { JuniorTrainingGrant, JuniorTrainingRoleType } from '../../types';
-import { formatKz } from '../../utils/currency';
+import { useClub } from '../../context/ClubContext';
 import {
   JUNIOR_TRAINING_ROLE_META,
   formatRemainingJuniorDuration,
 } from '../../utils/juniorTraining';
+import {
+  JUNIOR_MISSIONS_BY_ROLE,
+  JuniorAuditItem,
+  JuniorEmittedDocument,
+  computeJuniorTrainingStats,
+} from '../../data/juniorTrainingFixtures';
+import { JuniorDocumentPreview } from '../junior/JuniorDocumentPreview';
+import { JuniorTreasuryWorkspace } from '../junior/JuniorTreasuryWorkspace';
+import { JuniorSecretaryWorkspace } from '../junior/JuniorSecretaryWorkspace';
+import { JuniorAssociateDirectorWorkspace } from '../junior/JuniorAssociateDirectorWorkspace';
+import { JuniorDirectorWorkspace } from '../junior/JuniorDirectorWorkspace';
 
 interface JuniorTrainingSandboxModalProps {
   isOpen: boolean;
@@ -27,42 +37,18 @@ interface JuniorTrainingSandboxModalProps {
   isPreviewMode?: boolean;
 }
 
-interface SandboxEntry {
-  id: string;
-  label: string;
-  detail: string;
-  amountInCents?: number;
-  done: boolean;
-}
-
-const DEFAULT_EXERCISES: Record<JuniorTrainingRoleType, SandboxEntry[]> = {
-  tesoureiro: [
-    { id: 'SIM-T1', label: 'Emitir recibo de quota semanal', detail: 'Membro fictício #001 · Transferência Multicaixa', amountInCents: 50000, done: false },
-    { id: 'SIM-T2', label: 'Conferir comprovativo pendente', detail: 'Referência bancária de teste · 2.000,00 Kz', amountInCents: 200000, done: false },
-    { id: 'SIM-T3', label: 'Simular fecho diário de caixa', detail: 'Conferência entre saldo teórico e físico', done: false },
-  ],
-  secretario: [
-    { id: 'SIM-S1', label: 'Triar ficha de inscrição fictícia', detail: 'Verificar B.I., fotografia e encarregado de educação', done: false },
-    { id: 'SIM-S2', label: 'Registar rascunho de ata de reunião', detail: 'Preencher presenças, pauta e deliberações de treino', done: false },
-    { id: 'SIM-S3', label: 'Validar atualização de contacto', detail: 'Confirmar prefixo telefónico e data de nascimento', done: false },
-  ],
-  diretor_associado: [
-    { id: 'SIM-DA1', label: 'Emitir diretiva operacional para equipa', detail: 'Equipa Exemplo · Preparação de ordem unida', done: false },
-    { id: 'SIM-DA2', label: 'Pontuar avaliação de equipa', detail: 'Disciplina, pontualidade e trabalho em equipa', done: false },
-    { id: 'SIM-DA3', label: 'Rever lista de atividades do trimestre', detail: 'Validar etapas e tarefas pendentes', done: false },
-  ],
-  diretor: [
-    { id: 'SIM-D1', label: 'Simular aprovação de despesa acima do limite', detail: 'Acampamento fictício · 45.000,00 Kz', amountInCents: 4500000, done: false },
-    { id: 'SIM-D2', label: 'Homologar decisão de inscrição condicionada', detail: 'Análise executiva com parecer da Secretaria/Tesouraria', done: false },
-    { id: 'SIM-D3', label: 'Rever relatório executivo mensal', detail: 'Assiduidade global, metas financeiras e formação', done: false },
-  ],
-};
-
 const ROLE_ICON: Record<JuniorTrainingRoleType, React.ComponentType<{ className?: string }>> = {
   tesoureiro: Wallet,
   secretario: Users,
   diretor_associado: Briefcase,
   diretor: Award,
+};
+
+const DEFAULT_TAB_BY_ROLE: Record<JuniorTrainingRoleType, string> = {
+  tesoureiro: 'overview',
+  secretario: 'members',
+  diretor_associado: 'teams',
+  diretor: 'overview',
 };
 
 export const JuniorTrainingSandboxModal: React.FC<JuniorTrainingSandboxModalProps> = ({
@@ -72,6 +58,9 @@ export const JuniorTrainingSandboxModal: React.FC<JuniorTrainingSandboxModalProp
   initialRoleType,
   isPreviewMode = false,
 }) => {
+  const { currentUser, recordJuniorTrainingProgress } = useClub();
+  const traineeName = currentUser?.name || 'Formando';
+
   const availableRoles = useMemo<JuniorTrainingRoleType[]>(() => {
     if (isPreviewMode && initialRoleType) return [initialRoleType];
     const fromGrants = Array.from(new Set(grants.map((g) => g.roleType)));
@@ -84,7 +73,48 @@ export const JuniorTrainingSandboxModal: React.FC<JuniorTrainingSandboxModalProp
       ? initialRoleType
       : availableRoles[0]
   );
+  const [tabByRole, setTabByRole] = useState<Record<JuniorTrainingRoleType, string>>(
+    DEFAULT_TAB_BY_ROLE
+  );
+  const [completedByRole, setCompletedByRole] = useState<Record<JuniorTrainingRoleType, string[]>>({
+    tesoureiro: [],
+    secretario: [],
+    diretor_associado: [],
+    diretor: [],
+  });
+  const [auditItems, setAuditItems] = useState<JuniorAuditItem[]>([]);
+  const [previewDoc, setPreviewDoc] = useState<JuniorEmittedDocument | null>(null);
+  const [resetToken, setResetToken] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [showMissionsMobile, setShowMissionsMobile] = useState(false);
+
+  const completedByRoleRef = useRef<Record<JuniorTrainingRoleType, string[]>>({
+    tesoureiro: [],
+    secretario: [],
+    diretor_associado: [],
+    diretor: [],
+  });
+  completedByRoleRef.current = completedByRole;
+
+  // Hidrata e sincroniza missões já registadas na nuvem sem apagar progresso local
+  useEffect(() => {
+    if (!isOpen || isPreviewMode || grants.length === 0) return;
+    setCompletedByRole((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const grant of grants) {
+        const cloudIds = grant.performance?.completedMissionIds || [];
+        if (cloudIds.length === 0) continue;
+        const current = prev[grant.roleType] || [];
+        const merged = Array.from(new Set([...current, ...cloudIds]));
+        if (merged.length !== current.length) {
+          next[grant.roleType] = merged;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [isOpen, isPreviewMode, grants]);
 
   useEffect(() => {
     if (!availableRoles.includes(activeRole)) {
@@ -99,214 +129,358 @@ export const JuniorTrainingSandboxModal: React.FC<JuniorTrainingSandboxModalProp
     return () => window.clearInterval(timer);
   }, [isOpen, isPreviewMode]);
 
-  const [exercisesByRole, setExercisesByRole] = useState<Record<JuniorTrainingRoleType, SandboxEntry[]>>(
-    DEFAULT_EXERCISES
-  );
-  const [simTitle, setSimTitle] = useState('');
-  const [simAmount, setSimAmount] = useState('');
+  if (!isOpen) return null;
 
   const activeGrant = grants.find((g) => g.roleType === activeRole);
   const meta = JUNIOR_TRAINING_ROLE_META[activeRole];
-  const entries = exercisesByRole[activeRole] || [];
-  const completedCount = entries.filter((e) => e.done).length;
-  const totalSimAmount = entries
-    .filter((e) => e.done && typeof e.amountInCents === 'number')
-    .reduce((acc, e) => acc + (e.amountInCents || 0), 0);
+  const missions = JUNIOR_MISSIONS_BY_ROLE[activeRole];
+  const completedIds = completedByRole[activeRole] || [];
+  const stats = computeJuniorTrainingStats(activeRole, completedIds);
+  const currentTab = tabByRole[activeRole] || DEFAULT_TAB_BY_ROLE[activeRole];
 
-  const toggleEntry = (id: string) => {
-    setExercisesByRole((prev) => ({
-      ...prev,
-      [activeRole]: (prev[activeRole] || []).map((entry) =>
-        entry.id === id ? { ...entry, done: !entry.done } : entry
-      ),
-    }));
+  const handleCompleteMission = (missionId: string) => {
+    const alreadyDone =
+      (completedByRoleRef.current[activeRole] || []).includes(missionId) ||
+      Boolean(activeGrant?.performance?.completedMissionIds?.includes(missionId));
+    if (alreadyDone) return;
+
+    setCompletedByRole((prev) => {
+      const existing = prev[activeRole] || [];
+      if (existing.includes(missionId)) return prev;
+      const updated = { ...prev, [activeRole]: [...existing, missionId] };
+      completedByRoleRef.current = updated;
+      return updated;
+    });
+
+    if (!isPreviewMode && activeGrant) {
+      recordJuniorTrainingProgress(activeGrant.id, {
+        completedMissionId: missionId,
+        totalMissions: missions.length,
+      });
+    }
   };
 
-  const addCustomPractice = (e: React.FormEvent) => {
-    e.preventDefault();
-    const label = simTitle.trim();
-    if (!label) return;
-    const numericKz = Number(simAmount.replace(',', '.'));
-    const cents =
-      Number.isFinite(numericKz) && numericKz > 0 ? Math.round(numericKz * 100) : undefined;
-    const newEntry: SandboxEntry = {
-      id: `SIM-${Date.now()}`,
-      label,
-      detail: 'Registo simulado local (não altera dados reais)',
-      ...(cents ? { amountInCents: cents } : {}),
-      done: true,
-    };
-    setExercisesByRole((prev) => ({
-      ...prev,
-      [activeRole]: [newEntry, ...(prev[activeRole] || [])],
-    }));
-    setSimTitle('');
-    setSimAmount('');
+  const handleEmitDocument = (docItem: JuniorEmittedDocument) => {
+    setPreviewDoc(docItem);
+    if (!isPreviewMode && activeGrant) {
+      recordJuniorTrainingProgress(activeGrant.id, {
+        incrementDocuments: 1,
+      });
+    }
   };
 
-  const resetRoleSandbox = () => {
-    setExercisesByRole((prev) => ({
+  const handleRecordLog = (action: string, detail: string) => {
+    const timestamp = new Date().toISOString();
+    setAuditItems((prev) => [
+      {
+        id: `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        timestamp,
+        action,
+        detail,
+        actor: traineeName,
+      },
       ...prev,
-      [activeRole]: DEFAULT_EXERCISES[activeRole],
-    }));
+    ]);
+
+    if (!isPreviewMode && activeGrant) {
+      recordJuniorTrainingProgress(activeGrant.id, {
+        actionEntry: { action, detail, timestamp },
+      });
+    }
   };
 
-  const Icon = ROLE_ICON[activeRole];
+  const handleSetTab = (tab: string) => {
+    setTabByRole((prev) => ({ ...prev, [activeRole]: tab }));
+  };
 
-  return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title={isPreviewMode ? `Pré-visualização · ${meta.label}` : `Ambiente de Formação · ${meta.label}`}
-      description="Ambiente isolado de simulação. Todas as ações praticadas aqui servem apenas para treino e nunca alteram os dados oficiais do clube."
-      maxWidth="lg"
-    >
-      <div className="space-y-4 text-xs">
-        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-semibold">
-            <GraduationCap className="w-4 h-4 shrink-0" />
-            <span>Simulação segura — zero impacto na contabilidade ou fichas reais</span>
+  const handleResetScenario = () => {
+    setResetToken((n) => n + 1);
+    if (isPreviewMode) {
+      setCompletedByRole((prev) => ({ ...prev, [activeRole]: [] }));
+    }
+    setAuditItems([]);
+    setTabByRole((prev) => ({ ...prev, [activeRole]: DEFAULT_TAB_BY_ROLE[activeRole] }));
+  };
+
+  const handleEmitCertificate = () => {
+    const issuedAt = new Date().toISOString();
+    if (!isPreviewMode && activeGrant) {
+      recordJuniorTrainingProgress(activeGrant.id, {
+        certificateIssued: true,
+        incrementDocuments: 1,
+        actionEntry: {
+          action: 'Certificado de Prática Emitido',
+          detail: `${meta.label} (${stats.completedMissions}/${stats.totalMissions} missões concluídas)`,
+          timestamp: issuedAt,
+        },
+      });
+    }
+    setPreviewDoc({
+      id: `CONCL-${Date.now()}`,
+      number: `CONCL-FORM-2026-${String(Date.now()).slice(-4)}`,
+      kindLabel: 'Certificado de Prática',
+      title: `Conclusão Prática · ${meta.label}`,
+      subtitle: 'Academia Interna de Formação do Clube',
+      issuedAt,
+      issuedBy: traineeName,
+      roleLabel: meta.label,
+      highlights: [
+        { label: 'Formando', value: traineeName },
+        { label: 'Percurso Concluído', value: meta.label },
+        { label: 'Missões Práticas', value: `${stats.completedMissions} de ${stats.totalMissions}` },
+        { label: 'Aproveitamento', value: `${stats.percent}%` },
+      ],
+      bodyLines: [
+        `Certifica-se que ${traineeName} concluiu todas as missões práticas do ambiente isolado de ${meta.label}, demonstrando domínio no manuseamento de registos, análises e emissão de documentos do sistema.`,
+      ],
+      table: {
+        headers: ['Missão Prática Executada', 'Estado'],
+        rows: missions.map((m) => [
+          m.title,
+          completedIds.includes(m.id) ? 'Concluída' : 'Pendente',
+        ]),
+      },
+      signatureLeft: 'O Formando',
+      signatureRight: 'Direção / Administração',
+    });
+  };
+
+  const content = (
+    <div className="fixed inset-0 z-[60] flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 print:hidden">
+      {/* Cabeçalho fixo do ambiente prático */}
+      <header className="shrink-0 bg-slate-900 text-white border-b border-slate-800 px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <GraduationCap className="w-6 h-6 text-emerald-400 shrink-0" />
+          <div className="min-w-0">
+            <h1 className="text-sm font-bold tracking-tight truncate">
+              Formação Prática · {meta.label}
+            </h1>
+            <p className="text-[11px] text-slate-400 truncate">
+              Dados fictícios de treino · Zero impacto nos registos reais do clube
+              {activeGrant && !isPreviewMode && (
+                <>
+                  {' '}·{' '}
+                  <span className="font-mono text-emerald-300 tabular-nums">
+                    Expira em {formatRemainingJuniorDuration(activeGrant.expiresAt, nowMs)}
+                  </span>
+                </>
+              )}
+            </p>
           </div>
-          {activeGrant && !isPreviewMode && (
-            <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums">
-              <Clock className="w-3.5 h-3.5" />
-              Expira em {formatRemainingJuniorDuration(activeGrant.expiresAt, nowMs)}
-            </span>
-          )}
         </div>
 
-        {availableRoles.length > 1 && (
-          <div className="flex flex-wrap gap-1.5">
-            {availableRoles.map((roleType) => {
-              const RoleIcon = ROLE_ICON[roleType];
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowMissionsMobile((v) => !v)}
+            className="lg:hidden px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap tabular-nums"
+          >
+            Missões {stats.completedMissions}/{stats.totalMissions}
+          </button>
+          <button
+            type="button"
+            onClick={handleResetScenario}
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Repor Cenário</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <X className="w-4 h-4" />
+            <span className="hidden sm:inline">Sair da Formação</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Seletor de modo quando o formando possui mais de um Modo Júnior ativo */}
+      {availableRoles.length > 1 && (
+        <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex flex-wrap items-center gap-2">
+          {availableRoles.map((roleType) => {
+            const RoleIcon = ROLE_ICON[roleType];
+            const roleStats = computeJuniorTrainingStats(roleType, completedByRole[roleType] || []);
+            return (
+              <button
+                key={roleType}
+                type="button"
+                onClick={() => setActiveRole(roleType)}
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                  activeRole === roleType
+                    ? 'bg-blue-900 text-white border-blue-900'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <RoleIcon className="w-3.5 h-3.5" />
+                <span>{JUNIOR_TRAINING_ROLE_META[roleType].label}</span>
+                <span className="font-mono text-[11px] opacity-80 tabular-nums">
+                  {roleStats.completedMissions}/{roleStats.totalMissions}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Área principal: Workspace real + Painel lateral de missões práticas */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <main className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6">
+          <div className="max-w-5xl mx-auto">
+            {activeRole === 'tesoureiro' && (
+              <JuniorTreasuryWorkspace
+                traineeName={traineeName}
+                activeTab={currentTab}
+                onTabChange={handleSetTab}
+                onCompleteMission={handleCompleteMission}
+                onEmitDocument={handleEmitDocument}
+                onRecordLog={handleRecordLog}
+                resetToken={resetToken}
+              />
+            )}
+            {activeRole === 'secretario' && (
+              <JuniorSecretaryWorkspace
+                traineeName={traineeName}
+                activeTab={currentTab}
+                onTabChange={handleSetTab}
+                onCompleteMission={handleCompleteMission}
+                onEmitDocument={handleEmitDocument}
+                onRecordLog={handleRecordLog}
+                resetToken={resetToken}
+              />
+            )}
+            {activeRole === 'diretor_associado' && (
+              <JuniorAssociateDirectorWorkspace
+                traineeName={traineeName}
+                activeTab={currentTab}
+                onTabChange={handleSetTab}
+                onCompleteMission={handleCompleteMission}
+                onEmitDocument={handleEmitDocument}
+                onRecordLog={handleRecordLog}
+                resetToken={resetToken}
+              />
+            )}
+            {activeRole === 'diretor' && (
+              <JuniorDirectorWorkspace
+                traineeName={traineeName}
+                activeTab={currentTab}
+                onTabChange={handleSetTab}
+                onCompleteMission={handleCompleteMission}
+                onEmitDocument={handleEmitDocument}
+                onRecordLog={handleRecordLog}
+                auditItems={auditItems}
+                resetToken={resetToken}
+              />
+            )}
+          </div>
+        </main>
+
+        {/* Painel de Missões Práticas (automáticas — concluem-se ao executar a ação real) */}
+        <aside
+          className={`${
+            showMissionsMobile
+              ? 'fixed inset-y-16 right-0 z-10 w-80 shadow-2xl flex'
+              : 'hidden lg:flex w-80'
+          } shrink-0 flex-col bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 overflow-y-auto p-5 space-y-5`}
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Roteiro Prático</h2>
+              <span className="font-mono text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                {stats.percent}%
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              As missões concluem-se automaticamente à medida que pratica e emite documentos.
+            </p>
+            <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 mt-3 overflow-hidden">
+              <div
+                className="h-full bg-emerald-600 transition-all duration-300"
+                style={{ width: `${stats.percent}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {missions.map((mission, idx) => {
+              const done = completedIds.includes(mission.id);
               return (
                 <button
-                  key={roleType}
+                  key={mission.id}
                   type="button"
-                  onClick={() => setActiveRole(roleType)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                    activeRole === roleType
-                      ? 'bg-blue-900 text-white border-blue-900'
-                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-                  }`}
+                  onClick={() => {
+                    handleSetTab(mission.targetTab);
+                    setShowMissionsMobile(false);
+                  }}
+                  className="w-full text-left py-3 space-y-1 hover:bg-slate-50 dark:hover:bg-slate-800/40 rounded-lg px-2 -mx-2 transition-colors cursor-pointer"
                 >
-                  <RoleIcon className="w-3.5 h-3.5" />
-                  <span>{JUNIOR_TRAINING_ROLE_META[roleType].label}</span>
+                  <div className="flex items-start gap-2.5">
+                    {done ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <span className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 flex items-center justify-center text-[10px] font-mono text-slate-500 shrink-0 mt-0.5 tabular-nums">
+                        {idx + 1}
+                      </span>
+                    )}
+                    <div className="min-w-0">
+                      <div
+                        className={`text-xs font-semibold ${
+                          done ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        {mission.title}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                        {mission.hint}
+                      </p>
+                    </div>
+                  </div>
                 </button>
               );
             })}
           </div>
-        )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Modo Ativo
-            </span>
-            <div className="font-bold text-slate-900 dark:text-white mt-1 flex items-center gap-1.5">
-              <Icon className="w-4 h-4 text-blue-900 dark:text-blue-400" />
-              <span>{meta.label}</span>
-            </div>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Exercícios Concluídos
-            </span>
-            <div className="font-mono font-black text-lg text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
-              {completedCount} / {entries.length}
-            </div>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              {activeRole === 'tesoureiro' || activeRole === 'diretor' ? 'Volume Simulado' : 'Estado da Sessão'}
-            </span>
-            <div className="font-mono font-black text-sm text-blue-900 dark:text-blue-300 mt-1 tabular-nums">
-              {activeRole === 'tesoureiro' || activeRole === 'diretor'
-                ? formatKz(totalSimAmount)
-                : 'Prática Isolada'}
-            </div>
-          </div>
-        </div>
-
-        {/* Checklist Prática */}
-        <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
-          <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-              Roteiro Prático de Formação
-            </span>
+          {stats.allDone && (
             <button
               type="button"
-              onClick={resetRoleSandbox}
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-blue-900 cursor-pointer"
+              onClick={handleEmitCertificate}
+              className="w-full py-2.5 px-4 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <RotateCcw className="w-3 h-3" />
-              <span>Repor Treino</span>
+              <Award className="w-4 h-4" />
+              <span>Emitir Certificado de Prática</span>
             </button>
-          </div>
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {entries.map((entry) => (
-              <label
-                key={entry.id}
-                className="flex items-start gap-3 p-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer"
-              >
-                <input
-                  type="checkbox"
-                  checked={entry.done}
-                  onChange={() => toggleEntry(entry.id)}
-                  className="mt-0.5 h-4 w-4 accent-emerald-600 cursor-pointer"
-                />
-                <div className="flex-1 min-w-0">
-                  <div className={`font-semibold ${entry.done ? 'line-through text-slate-400' : 'text-slate-900 dark:text-white'}`}>
-                    {entry.label}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {entry.detail}
-                    {typeof entry.amountInCents === 'number' && (
-                      <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
-                        {' '}· {formatKz(entry.amountInCents)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                {entry.done && <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />}
-              </label>
-            ))}
-          </div>
-        </div>
+          )}
 
-        {/* Simulador Rápido */}
-        <form onSubmit={addCustomPractice} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-            <ShieldCheck className="w-3.5 h-3.5 text-blue-900 dark:text-blue-400" />
-            <span>Simular Lançamento / Decisão de Treino</span>
-          </div>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={simTitle}
-              onChange={(e) => setSimTitle(e.target.value)}
-              placeholder="ex: Simular aprovação de quota ou ata de treino..."
-              className="flex-1 p-2 border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-lg text-xs"
-            />
-            {(activeRole === 'tesoureiro' || activeRole === 'diretor') && (
-              <input
-                type="text"
-                value={simAmount}
-                onChange={(e) => setSimAmount(e.target.value)}
-                placeholder="Valor Kz (opcional)"
-                className="sm:w-36 p-2 border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-lg text-xs font-mono"
-              />
-            )}
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1 px-3 py-2 bg-blue-900 hover:bg-blue-800 text-white font-bold rounded-lg text-xs cursor-pointer shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Simular</span>
-            </button>
-          </div>
-        </form>
+          {activeGrant && !isPreviewMode && (
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 space-y-1">
+              <div className="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
+                <Clock className="w-3.5 h-3.5" />
+                <span>Acesso autorizado em tempo real</span>
+              </div>
+              <p>Concedido por {activeGrant.grantedByName}.</p>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={handleResetScenario}
+            className="sm:hidden w-full py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Repor Cenário</span>
+          </button>
+        </aside>
       </div>
-    </Modal>
+
+      {previewDoc && (
+        <JuniorDocumentPreview document={previewDoc} onClose={() => setPreviewDoc(null)} />
+      )}
+    </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(content, document.body);
+  }
+  return content;
 };
