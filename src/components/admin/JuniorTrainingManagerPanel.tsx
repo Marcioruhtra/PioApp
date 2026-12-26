@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Clock,
   GraduationCap,
@@ -62,7 +62,12 @@ export const JuniorTrainingManagerPanel: React.FC<JuniorTrainingManagerPanelProp
   const [showHistory, setShowHistory] = useState(false);
   const [previewRole, setPreviewRole] = useState<JuniorTrainingRoleType | null>(null);
 
-  const nowMs = Date.now();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const allGrants = state.juniorTrainingGrants || [];
   const activeGrants = useMemo(
     () =>
@@ -100,7 +105,7 @@ export const JuniorTrainingManagerPanel: React.FC<JuniorTrainingManagerPanelProp
       const meta = JUNIOR_TRAINING_ROLE_META[selectedRoleType];
       onFeedback(
         'success',
-        `Acesso ${meta.label} concedido a ${targetUser?.name || 'utilizador'} por ${safeDays} ${safeDays === 1 ? 'dia' : 'dias'}.`
+        `Acesso ${meta.label} concedido a ${targetUser?.name || 'utilizador'} por ${safeDays} ${safeDays === 1 ? 'dia' : 'dias'} e sincronizado na nuvem em tempo real.`
       );
     } else {
       onFeedback('error', res.error || 'Não foi possível conceder acesso ao modo Júnior.');
@@ -111,7 +116,7 @@ export const JuniorTrainingManagerPanel: React.FC<JuniorTrainingManagerPanelProp
     const res = revokeJuniorTrainingAccess(grant.id);
     if (res.success) {
       const meta = JUNIOR_TRAINING_ROLE_META[grant.roleType];
-      onFeedback('success', `Acesso ${meta.label} de ${grant.userName} revogado com sucesso.`);
+      onFeedback('success', `Acesso ${meta.label} de ${grant.userName} revogado e sincronizado na nuvem em tempo real.`);
     } else {
       onFeedback('error', res.error || 'Não foi possível revogar o acesso.');
     }

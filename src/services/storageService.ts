@@ -256,6 +256,7 @@ export function loadInitialState(): ClubDatabaseState {
     teamNotes: [],
     teamAwards: [],
     accountTransfers: [],
+    juniorTrainingGrants: [],
   };
 }
 
@@ -306,6 +307,7 @@ export function resetToDemoData(): ClubDatabaseState {
     teamNotes: [],
     teamAwards: [],
     accountTransfers: [],
+    juniorTrainingGrants: [],
     updatedAt: getNowISOString(),
   };
 }

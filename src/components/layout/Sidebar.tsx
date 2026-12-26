@@ -65,14 +65,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const { currentUser, can, state } = useClub();
   const [isJuniorSandboxOpen, setIsJuniorSandboxOpen] = React.useState(false);
+  const [juniorNowMs, setJuniorNowMs] = React.useState(() => Date.now());
+
+  const hasAnyJuniorGrantForUser = (state.juniorTrainingGrants || []).some(
+    (g) => g && g.userId === currentUser.id && g.active
+  );
+
+  React.useEffect(() => {
+    if (!hasAnyJuniorGrantForUser) return;
+    setJuniorNowMs(Date.now());
+    const timer = window.setInterval(() => setJuniorNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [hasAnyJuniorGrantForUser]);
 
   const activeJuniorGrants = getActiveJuniorGrantsForUser(
     state.juniorTrainingGrants,
-    currentUser.id
+    currentUser.id,
+    juniorNowMs
   );
   const nextJuniorExpiryLabel = activeJuniorGrants[0]
-    ? formatRemainingJuniorDuration(activeJuniorGrants[0].expiresAt)
+    ? formatRemainingJuniorDuration(activeJuniorGrants[0].expiresAt, juniorNowMs)
     : '';
+
+  React.useEffect(() => {
+    if (isJuniorSandboxOpen && activeJuniorGrants.length === 0) {
+      setIsJuniorSandboxOpen(false);
+    }
+  }, [isJuniorSandboxOpen, activeJuniorGrants.length]);
 
   const isDirectorOrAdmin = currentUser.role === 'diretor' || currentUser.role === 'admin_tecnico';
   const unviewedSuggestions = isDirectorOrAdmin

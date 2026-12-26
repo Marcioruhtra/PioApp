@@ -17909,6 +17909,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         teamTasks: Array.isArray(parsed.teamTasks) ? parsed.teamTasks : [],
         teamNotes: Array.isArray(parsed.teamNotes) ? parsed.teamNotes : [],
         teamAwards: Array.isArray(parsed.teamAwards) ? parsed.teamAwards : [],
+        juniorTrainingGrants: Array.isArray(parsed.juniorTrainingGrants) ? parsed.juniorTrainingGrants : [],
         settings: safeSettings,
         currentUser: resolvedCurrentUser,
         updatedAt: now,

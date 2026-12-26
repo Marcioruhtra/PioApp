@@ -10394,6 +10394,42 @@ function runTests() {
     "cleanSystemStorageSpace preserva apenas autorizações Júnior ativas e não expiradas"
   );
 
+  const shellWithGrant104: ClubDatabaseState = {
+    ...shell104,
+    juniorTrainingGrants: [sampleGrants104[0]],
+    updatedAt: new Date(now104 + 1000).toISOString(),
+  };
+  const shellRevoked104: ClubDatabaseState = {
+    ...shell104,
+    juniorTrainingGrants: [{ ...sampleGrants104[0], active: false }],
+    updatedAt: new Date(now104 + 2000).toISOString(),
+  };
+  const diffGrant104 = computeDifferentialCloudUpdate({
+    nextPayload: JSON.parse(JSON.stringify(shellWithGrant104)),
+    lastConfirmedFields: JSON.parse(JSON.stringify(shell104)),
+    canUsePartialUpdate: true,
+  });
+  const diffRevoke104 = computeDifferentialCloudUpdate({
+    nextPayload: JSON.parse(JSON.stringify(shellRevoked104)),
+    lastConfirmedFields: JSON.parse(JSON.stringify(shellWithGrant104)),
+    canUsePartialUpdate: true,
+  });
+  const demoReset104 = resetToDemoData();
+  assert(
+    CLOUD_STATE_KEYS.includes('juniorTrainingGrants') &&
+      hasCloudPayloadChanged(shell104, shellWithGrant104) === true &&
+      hasCloudPayloadChanged(shellWithGrant104, shellRevoked104) === true &&
+      diffGrant104.mode === 'update' &&
+      diffGrant104.changedKeys.includes('juniorTrainingGrants') &&
+      Array.isArray(diffGrant104.payload.juniorTrainingGrants) &&
+      (diffGrant104.payload.juniorTrainingGrants as JuniorTrainingGrant[]).length === 1 &&
+      diffRevoke104.mode === 'update' &&
+      diffRevoke104.changedKeys.includes('juniorTrainingGrants') &&
+      (diffRevoke104.payload.juniorTrainingGrants as JuniorTrainingGrant[])[0].active === false &&
+      Array.isArray(demoReset104.juniorTrainingGrants),
+    "juniorTrainingGrants sincroniza em tempo real via CLOUD_STATE_KEYS e updateDoc diferencial (concessão e revogação)"
+  );
+
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");
   console.log(`Total de Testes: ${passed + failed}`);
   console.log(`Testes Aprovados: ${passed}`);

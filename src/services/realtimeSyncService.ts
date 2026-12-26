@@ -44,6 +44,7 @@ export const CLOUD_STATE_KEYS: (keyof ClubDatabaseState)[] = [
   'teamTasks',
   'teamNotes',
   'teamAwards',
+  'juniorTrainingGrants',
   'settings',
 ];
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -84,6 +84,20 @@ export const JuniorTrainingSandboxModal: React.FC<JuniorTrainingSandboxModalProp
       ? initialRoleType
       : availableRoles[0]
   );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!availableRoles.includes(activeRole)) {
+      setActiveRole(availableRoles[0]);
+    }
+  }, [availableRoles, activeRole]);
+
+  useEffect(() => {
+    if (!isOpen || isPreviewMode) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, isPreviewMode]);
 
   const [exercisesByRole, setExercisesByRole] = useState<Record<JuniorTrainingRoleType, SandboxEntry[]>>(
     DEFAULT_EXERCISES
@@ -156,7 +170,7 @@ export const JuniorTrainingSandboxModal: React.FC<JuniorTrainingSandboxModalProp
           {activeGrant && !isPreviewMode && (
             <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums">
               <Clock className="w-3.5 h-3.5" />
-              Expira em {formatRemainingJuniorDuration(activeGrant.expiresAt)}
+              Expira em {formatRemainingJuniorDuration(activeGrant.expiresAt, nowMs)}
             </span>
           )}
         </div>

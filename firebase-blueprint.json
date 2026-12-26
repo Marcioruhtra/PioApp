@@ -42,6 +42,7 @@
         "teamTasks": { "type": "array" },
         "teamNotes": { "type": "array" },
         "teamAwards": { "type": "array" },
+        "juniorTrainingGrants": { "type": "array" },
         "settings": { "type": "object" },
         "updatedAt": { "type": "string" }
       },
@@ -290,6 +291,24 @@
         "read": { "type": "boolean" }
       },
       "required": ["id", "senderId", "senderName", "recipientType", "subject", "content", "createdAt"]
+    },
+    "JuniorTrainingGrant": {
+      "title": "JuniorTrainingGrant",
+      "description": "Temporary cloud-synced Junior training mode authorization stored inside ClubState.juniorTrainingGrants",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "roleType": { "type": "string", "enum": ["tesoureiro", "secretario", "diretor_associado", "diretor"] },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "grantedByUserId": { "type": "string" },
+        "grantedByName": { "type": "string" },
+        "expiresAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["id", "roleType", "userId", "userName", "grantedByUserId", "grantedByName", "expiresAt", "createdAt", "active"]
     }
   },
   "firestore": {
