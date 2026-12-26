@@ -291,6 +291,8 @@ import {
   estimateJsonByteSize,
   getFirestoreWriteCooldownMs,
   FIRESTORE_MAX_SAFE_PAYLOAD_BYTES,
+  getDirtyCloudKeys,
+  mergeConcurrentCloudState,
 } from '../services/realtimeSyncService';
 
 interface ClubContextValue {
@@ -1068,7 +1070,7 @@ interface ClubContextValue {
   replyToMessage: (messageId: string, content: string) => { success: boolean; error?: string };
   deleteMessage: (messageId: string) => { success: boolean; error?: string };
   syncFromCloud: (remoteState: Partial<ClubDatabaseState>) => ClubDatabaseState;
-  forceSyncCloud: () => Promise<void>;
+  forceSyncCloud: () => Promise<{ success: boolean; queuedOffline?: boolean; error?: string; code?: string }>;
   refreshFromCloud: () => Promise<boolean>;
   runIntegrityVerification: () => Promise<{ success: boolean; result: IntegrityCheckResult }>;
 
@@ -1229,6 +1231,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const hasLoadedFromCloudRef = React.useRef(typeof window === 'undefined');
   const cloudConfirmedEmptyRef = React.useRef(false);
   const lastPushedUpdatedAtRef = React.useRef<string>('');
+  const lastInitiatedPushStateRef = React.useRef<ClubDatabaseState | null>(null);
+  const lastInitiatedPushUpdatedAtRef = React.useRef<string>('');
   const lastRemoteUpdatedAtRef = React.useRef<string>('');
   const lastMonotonicTimestampRef = React.useRef<string>('');
   const lastCloudStateRef = React.useRef<ClubDatabaseState | null>(null);
@@ -1458,6 +1462,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     hasLoadedFromCloudRef.current = true;
     cloudConfirmedEmptyRef.current = false;
     isRemoteUpdateRef.current = true;
+    lastInitiatedPushStateRef.current = null;
     const prevFinalizedPeriodId = remoteData.settings?.enrollmentConfig?.finalizedPeriodId;
     const normalized = normalizeCloudState(remoteData, stateRef.current);
     const nextFinalizedPeriodId = normalized.settings.enrollmentConfig?.finalizedPeriodId;
@@ -1594,7 +1599,14 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       lastPushTimestampMsRef.current = Date.now();
-      lastConfirmedCloudFieldsRef.current = payloadToSend;
+      if (diffResult.mode === 'update' && lastConfirmedCloudFieldsRef.current) {
+        lastConfirmedCloudFieldsRef.current = {
+          ...lastConfirmedCloudFieldsRef.current,
+          ...diffResult.payload,
+        };
+      } else {
+        lastConfirmedCloudFieldsRef.current = payloadToSend;
+      }
       lastMonotonicTimestampRef.current = syncTimestamp;
       lastPushedUpdatedAtRef.current = syncTimestamp;
       pendingOfflineStateRef.current = null;
@@ -1690,6 +1702,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     lastCloudStateRef.current = stateToPush;
+    lastInitiatedPushStateRef.current = stateToPush;
+    lastInitiatedPushUpdatedAtRef.current = stateToPush.updatedAt || '';
 
     if (Date.now() < writeCooldownUntilMsRef.current) {
       pendingOfflineStateRef.current = { state: stateToPush, allowEmptyWrite: options?.allowEmptyWrite };
@@ -1747,9 +1761,23 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return false;
   };
 
-  const forceSyncCloud = async () => {
+  const forceSyncCloud = async (): Promise<{ success: boolean; queuedOffline?: boolean; error?: string; code?: string }> => {
     const liveState = stateRef.current;
     const integrity = verifyAndRepairMembersIntegrity(liveState.members);
+    const baseConfirmed = lastConfirmedCloudFieldsRef.current;
+    const dirtyKeys = getDirtyCloudKeys(
+      liveState as unknown as Record<string, unknown>,
+      baseConfirmed
+    );
+
+    if (!integrity.hasIssues && baseConfirmed && dirtyKeys.length === 0) {
+      // Sem alterações locais pendentes: efetua atualização imediata a partir da nuvem
+      const refreshed = await refreshFromCloud();
+      return refreshed
+        ? { success: true }
+        : { success: false, queuedOffline: true, error: 'Não foi possível contactar a nuvem neste momento.' };
+    }
+
     const updatedState = integrity.hasIssues
       ? commitState(
           (prev) => ({
@@ -1760,7 +1788,7 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           { saveLocal: true, pushCloud: false }
         )
       : { ...liveState, updatedAt: getNowISOString() };
-    await pushToFirestore(updatedState);
+    return pushToFirestore(updatedState);
   };
 
   // Executa verificação ativa de integridade em todos os membros e sincroniza com o banco de dados principal
@@ -1843,19 +1871,59 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!active) return false;
         if (snap && snap.exists()) {
           const cloudData = snap.data() as ClubDatabaseState;
-          if (
-            cloudData &&
-            !isPushInFlightRef.current &&
-            !queuedPushStateRef.current &&
-            !pendingOfflineStateRef.current &&
-            !shouldSkipIncomingSnapshot({
-              remoteUpdatedAt: cloudData.updatedAt,
-              lastRemoteUpdatedAt: lastRemoteUpdatedAtRef.current,
-              lastPushedUpdatedAt: lastPushedUpdatedAtRef.current,
-              hasPendingWrites: snap.metadata?.hasPendingWrites,
-            })
-          ) {
-            applyRemoteCloudState(cloudData);
+          const isEchoOrSame = shouldSkipIncomingSnapshot({
+            remoteUpdatedAt: cloudData?.updatedAt,
+            lastRemoteUpdatedAt: lastRemoteUpdatedAtRef.current,
+            lastPushedUpdatedAt: lastPushedUpdatedAtRef.current,
+            hasPendingWrites: snap.metadata?.hasPendingWrites,
+          });
+          if (cloudData && !isEchoOrSame) {
+            if (isPushInFlightRef.current || queuedPushStateRef.current || pendingOfflineStateRef.current) {
+              // Fusão 3-vias por módulo para nunca descartar atualizações de outros módulos enquanto há fila local
+              const localPending =
+                queuedPushStateRef.current?.state ||
+                pendingOfflineStateRef.current?.state ||
+                stateRef.current;
+              const merged = mergeConcurrentCloudState({
+                localState: localPending as unknown as Record<string, unknown>,
+                remoteState: cloudData as unknown as Record<string, unknown>,
+                baseConfirmedFields: lastConfirmedCloudFieldsRef.current,
+              });
+              try {
+                lastConfirmedCloudFieldsRef.current = JSON.parse(JSON.stringify(cloudData || {}));
+              } catch {
+                // mantém base anterior se falhar serialização
+              }
+              if (cloudData.updatedAt) {
+                lastRemoteUpdatedAtRef.current = cloudData.updatedAt;
+              }
+              const mergedTyped = normalizeCloudState(
+                merged.mergedState as Partial<ClubDatabaseState>,
+                stateRef.current
+              );
+              isRemoteUpdateRef.current = true;
+              stateRef.current = mergedTyped;
+              setState(mergedTyped);
+              if (merged.keptLocalDirtyKeys.length > 0) {
+                pendingOfflineStateRef.current = {
+                  state: mergedTyped,
+                  allowEmptyWrite: pendingOfflineStateRef.current?.allowEmptyWrite,
+                };
+                if (queuedPushStateRef.current) {
+                  queuedPushStateRef.current = {
+                    state: mergedTyped,
+                    allowEmptyWrite: queuedPushStateRef.current.allowEmptyWrite,
+                  };
+                }
+              } else {
+                pendingOfflineStateRef.current = null;
+                queuedPushStateRef.current = null;
+              }
+              hasLoadedFromCloudRef.current = true;
+              setIsCloudLoading(false);
+            } else {
+              applyRemoteCloudState(cloudData);
+            }
           } else {
             hasLoadedFromCloudRef.current = true;
             setIsCloudLoading(false);
@@ -1910,17 +1978,65 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const remoteData = docSnap.data() as ClubDatabaseState;
           if (!remoteData) return;
 
+          const isEchoOrSame = shouldSkipIncomingSnapshot({
+            remoteUpdatedAt: remoteData.updatedAt,
+            lastRemoteUpdatedAt: lastRemoteUpdatedAtRef.current,
+            lastPushedUpdatedAt: lastPushedUpdatedAtRef.current,
+            hasPendingWrites: docSnap.metadata?.hasPendingWrites,
+          });
+          if (isEchoOrSame) {
+            hasLoadedFromCloudRef.current = true;
+            setIsCloudLoading(false);
+            return;
+          }
+
           if (
             isPushInFlightRef.current ||
             Boolean(queuedPushStateRef.current) ||
-            Boolean(pendingOfflineStateRef.current) ||
-            shouldSkipIncomingSnapshot({
-              remoteUpdatedAt: remoteData.updatedAt,
-              lastRemoteUpdatedAt: lastRemoteUpdatedAtRef.current,
-              lastPushedUpdatedAt: lastPushedUpdatedAtRef.current,
-              hasPendingWrites: docSnap.metadata?.hasPendingWrites,
-            })
+            Boolean(pendingOfflineStateRef.current)
           ) {
+            // Fusão 3-vias em tempo real: adota imediatamente alterações remotas de outros módulos sem perder alterações locais pendentes
+            const localPending =
+              queuedPushStateRef.current?.state ||
+              pendingOfflineStateRef.current?.state ||
+              stateRef.current;
+            const merged = mergeConcurrentCloudState({
+              localState: localPending as unknown as Record<string, unknown>,
+              remoteState: remoteData as unknown as Record<string, unknown>,
+              baseConfirmedFields: lastConfirmedCloudFieldsRef.current,
+            });
+            try {
+              lastConfirmedCloudFieldsRef.current = JSON.parse(JSON.stringify(remoteData || {}));
+            } catch {
+              // mantém base anterior
+            }
+            if (remoteData.updatedAt) {
+              lastRemoteUpdatedAtRef.current = remoteData.updatedAt;
+            }
+            if (merged.adoptedRemoteKeys.length > 0 || merged.mergedConflictKeys.length > 0) {
+              const mergedTyped = normalizeCloudState(
+                merged.mergedState as Partial<ClubDatabaseState>,
+                stateRef.current
+              );
+              isRemoteUpdateRef.current = true;
+              stateRef.current = mergedTyped;
+              setState(mergedTyped);
+              if (merged.keptLocalDirtyKeys.length > 0) {
+                pendingOfflineStateRef.current = {
+                  state: mergedTyped,
+                  allowEmptyWrite: pendingOfflineStateRef.current?.allowEmptyWrite,
+                };
+                if (queuedPushStateRef.current) {
+                  queuedPushStateRef.current = {
+                    state: mergedTyped,
+                    allowEmptyWrite: queuedPushStateRef.current.allowEmptyWrite,
+                  };
+                }
+              } else {
+                pendingOfflineStateRef.current = null;
+                queuedPushStateRef.current = null;
+              }
+            }
             hasLoadedFromCloudRef.current = true;
             setIsCloudLoading(false);
             return;
@@ -2243,8 +2359,13 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     lastCloudStateRef.current = state;
 
-    // Evita escrita duplicada quando a ação já enviou diretamente esta exata versão
-    if (state.updatedAt && state.updatedAt === lastPushedUpdatedAtRef.current) {
+    // Evita escrita duplicada quando a ação já enviou diretamente esta exata versão ou referência de estado
+    if (
+      state === lastInitiatedPushStateRef.current ||
+      (state.updatedAt &&
+        (state.updatedAt === lastPushedUpdatedAtRef.current ||
+          state.updatedAt === lastInitiatedPushUpdatedAtRef.current))
+    ) {
       return;
     }
 
@@ -2262,10 +2383,10 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const updatedUser = { ...user, lastLogin: nowISO };
     const safeUser = sanitizeUserForStorage(updatedUser);
     const effectiveRemember = remember && !isAdminAccount(safeUser);
+    // Atualiza sessão local sem forçar reescrita desnecessária de todo o array de utilizadores no Firestore a cada login
     setState((prev) => ({
       ...prev,
       currentUser: safeUser,
-      users: prev.users.map((u) => (u.id === safeUser.id ? { ...u, lastLogin: nowISO } : u)),
     }));
     if (typeof window !== 'undefined') {
       const serialized = JSON.stringify(safeUser);
@@ -17943,9 +18064,16 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         associateDirectives: Array.isArray(parsed.associateDirectives) ? parsed.associateDirectives : [],
         teamEvaluations: Array.isArray(parsed.teamEvaluations) ? parsed.teamEvaluations : [],
         quotaWaivers: Array.isArray(parsed.quotaWaivers) ? parsed.quotaWaivers : [],
+        quotaExemptions: Array.isArray(parsed.quotaExemptions) ? parsed.quotaExemptions : [],
         quotaAgreements: Array.isArray(parsed.quotaAgreements) ? parsed.quotaAgreements : [],
+        temporaryLeaves: Array.isArray(parsed.temporaryLeaves) ? parsed.temporaryLeaves : [],
         musicItems: Array.isArray(parsed.musicItems) ? parsed.musicItems : [],
         enrollmentRequests: Array.isArray(parsed.enrollmentRequests) ? parsed.enrollmentRequests : [],
+        reconfirmationRequests: Array.isArray(parsed.reconfirmationRequests) ? parsed.reconfirmationRequests : [],
+        enrollmentCertificates: Array.isArray(parsed.enrollmentCertificates) ? parsed.enrollmentCertificates : [],
+        requests: Array.isArray(parsed.requests) ? parsed.requests : [],
+        viceSecretaryAuthorizations: Array.isArray(parsed.viceSecretaryAuthorizations) ? parsed.viceSecretaryAuthorizations : [],
+        accountTransfers: Array.isArray(parsed.accountTransfers) ? parsed.accountTransfers : [],
         teamChatMessages: Array.isArray(parsed.teamChatMessages) ? parsed.teamChatMessages : [],
         teamTasks: Array.isArray(parsed.teamTasks) ? parsed.teamTasks : [],
         teamNotes: Array.isArray(parsed.teamNotes) ? parsed.teamNotes : [],

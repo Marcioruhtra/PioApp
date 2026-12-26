@@ -32,6 +32,7 @@
         "quotaWaivers": { "type": "array" },
         "quotaExemptions": { "type": "array" },
         "quotaAgreements": { "type": "array" },
+        "temporaryLeaves": { "type": "array" },
         "musicItems": { "type": "array" },
         "enrollmentRequests": { "type": "array" },
         "reconfirmationRequests": { "type": "array" },

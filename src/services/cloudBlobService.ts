@@ -334,6 +334,39 @@ export async function offloadLargeBlobsFromCloudState(
     }
   }
 
+  if (Array.isArray(clonedPayload.teamChatMessages)) {
+    for (const msg of clonedPayload.teamChatMessages as Array<Record<string, any>>) {
+      if (!msg || typeof msg !== 'object') continue;
+      collectBlobTarget(msg.attachmentBase64, MAX_INLINE_BLOB_CHARS, (ref) => {
+        msg.attachmentBase64 = ref;
+      }, tasks);
+      if (Array.isArray(msg.attachments)) {
+        for (const att of msg.attachments) {
+          if (!att || typeof att !== 'object') continue;
+          collectBlobTarget(att.base64, MAX_INLINE_BLOB_CHARS, (ref) => {
+            att.base64 = ref;
+          }, tasks);
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(clonedPayload.chaplaincyRequests)) {
+    for (const item of clonedPayload.chaplaincyRequests as Array<Record<string, any>>) {
+      if (!item || typeof item !== 'object') continue;
+      collectBlobTarget(item.attachmentBase64, MAX_INLINE_BLOB_CHARS, (ref) => {
+        item.attachmentBase64 = ref;
+      }, tasks);
+    }
+  }
+
+  if (clonedPayload.settings && typeof clonedPayload.settings === 'object') {
+    const settingsObj = clonedPayload.settings as Record<string, any>;
+    collectBlobTarget(settingsObj.logoUrl, MAX_INLINE_AVATAR_CHARS, (ref) => {
+      settingsObj.logoUrl = ref;
+    }, tasks);
+  }
+
   if (tasks.length === 0) {
     return { success: true, payload: clonedPayload, offloadedCount: 0 };
   }

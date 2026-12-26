@@ -206,3 +206,225 @@ export function computeDifferentialCloudUpdate(params: {
   };
 }
 
+function stableJson(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function getRecordTimestampMs(item: unknown): number {
+  if (!item || typeof item !== 'object') return 0;
+  const rec = item as Record<string, unknown>;
+  const candidates = [
+    rec.updatedAt,
+    rec.reviewedAt,
+    rec.decidedAt,
+    rec.respondedAt,
+    rec.resolvedAt,
+    rec.paidAt,
+    rec.issuedAt,
+    rec.timestamp,
+    rec.createdAt,
+  ];
+  for (const val of candidates) {
+    if (typeof val === 'string' && val.trim()) {
+      const ms = Date.parse(val);
+      if (Number.isFinite(ms)) return ms;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Lista os módulos (`CLOUD_STATE_KEYS`) localmente alterados face à última fotografia confirmada na nuvem.
+ */
+export function getDirtyCloudKeys(
+  localState: Record<string, unknown> | null | undefined,
+  baseConfirmedFields: Record<string, unknown> | null | undefined
+): string[] {
+  if (!localState || !baseConfirmedFields) return [];
+  const dirty: string[] = [];
+  for (const key of CLOUD_STATE_KEYS) {
+    const k = key as string;
+    if (stableJson(localState[k]) !== stableJson(baseConfirmedFields[k])) {
+      dirty.push(k);
+    }
+  }
+  return dirty;
+}
+
+function mergeArrayById(
+  baseArr: unknown[],
+  localArr: unknown[],
+  remoteArr: unknown[]
+): unknown[] {
+  const isIdentifiableArray = [...localArr, ...remoteArr, ...baseArr].every(
+    (item) => item && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string'
+  );
+  if (!isIdentifiableArray) {
+    return localArr;
+  }
+
+  const baseById = new Map<string, string | undefined>();
+  for (const item of baseArr) {
+    const id = (item as Record<string, unknown>).id as string;
+    baseById.set(id, stableJson(item));
+  }
+
+  const localById = new Map<string, unknown>();
+  for (const item of localArr) {
+    localById.set((item as Record<string, unknown>).id as string, item);
+  }
+
+  const remoteById = new Map<string, unknown>();
+  for (const item of remoteArr) {
+    remoteById.set((item as Record<string, unknown>).id as string, item);
+  }
+
+  const orderedIds: string[] = [];
+  const seen = new Set<string>();
+  const pushId = (id: string) => {
+    if (!seen.has(id)) {
+      seen.add(id);
+      orderedIds.push(id);
+    }
+  };
+  for (const item of localArr) pushId((item as Record<string, unknown>).id as string);
+  for (const item of remoteArr) pushId((item as Record<string, unknown>).id as string);
+
+  const merged: unknown[] = [];
+  for (const id of orderedIds) {
+    const hasLocal = localById.has(id);
+    const hasRemote = remoteById.has(id);
+    const hadBase = baseById.has(id);
+    const baseJson = baseById.get(id);
+
+    if (hasLocal && !hasRemote) {
+      // Criado localmente (ou apagado remotamente sem ter sido alterado localmente)
+      const localJson = stableJson(localById.get(id));
+      if (!hadBase || localJson !== baseJson) {
+        merged.push(localById.get(id));
+      }
+      continue;
+    }
+
+    if (!hasLocal && hasRemote) {
+      // Criado remotamente (ou apagado localmente sem ter sido alterado remotamente)
+      const remoteJson = stableJson(remoteById.get(id));
+      if (!hadBase || remoteJson !== baseJson) {
+        merged.push(remoteById.get(id));
+      }
+      continue;
+    }
+
+    // Existe em ambos
+    const localItem = localById.get(id);
+    const remoteItem = remoteById.get(id);
+    const localJson = stableJson(localItem);
+    const remoteJson = stableJson(remoteItem);
+
+    if (localJson === remoteJson) {
+      merged.push(localItem);
+      continue;
+    }
+
+    const localChanged = localJson !== baseJson;
+    const remoteChanged = remoteJson !== baseJson;
+
+    if (localChanged && !remoteChanged) {
+      merged.push(localItem);
+    } else if (!localChanged && remoteChanged) {
+      merged.push(remoteItem);
+    } else {
+      // Ambos alteraram o mesmo registo: prevalece o carimbo temporal mais recente (empate -> local)
+      const localTs = getRecordTimestampMs(localItem);
+      const remoteTs = getRecordTimestampMs(remoteItem);
+      merged.push(remoteTs > localTs ? remoteItem : localItem);
+    }
+  }
+
+  return merged;
+}
+
+export interface ConcurrentMergeResult {
+  mergedState: Record<string, unknown>;
+  adoptedRemoteKeys: string[];
+  keptLocalDirtyKeys: string[];
+  mergedConflictKeys: string[];
+}
+
+/**
+ * Fusão 3-vias por módulo (`CLOUD_STATE_KEYS`) entre alterações locais pendentes e estado remoto mais recente.
+ * Garante que uma edição na Tesouraria e outra na Secretaria em paralelo nunca se sobrescrevam.
+ */
+export function mergeConcurrentCloudState(params: {
+  localState: Record<string, unknown>;
+  remoteState: Record<string, unknown>;
+  baseConfirmedFields: Record<string, unknown> | null | undefined;
+}): ConcurrentMergeResult {
+  const { localState, remoteState, baseConfirmedFields } = params;
+  const mergedState: Record<string, unknown> = { ...remoteState, ...localState };
+  const adoptedRemoteKeys: string[] = [];
+  const keptLocalDirtyKeys: string[] = [];
+  const mergedConflictKeys: string[] = [];
+
+  for (const key of CLOUD_STATE_KEYS) {
+    const k = key as string;
+    const baseVal = baseConfirmedFields ? baseConfirmedFields[k] : undefined;
+    const localVal = localState[k];
+    const remoteVal = remoteState[k];
+
+    const baseJson = stableJson(baseVal);
+    const localJson = stableJson(localVal);
+    const remoteJson = stableJson(remoteVal);
+
+    if (localJson === remoteJson) {
+      mergedState[k] = remoteVal;
+      continue;
+    }
+
+    const localChanged = baseConfirmedFields ? localJson !== baseJson : true;
+    const remoteChanged = baseConfirmedFields ? remoteJson !== baseJson : false;
+
+    if (!localChanged && remoteChanged) {
+      // Apenas outro dispositivo alterou este módulo: adota imediatamente a versão da nuvem
+      mergedState[k] = remoteVal;
+      adoptedRemoteKeys.push(k);
+    } else if (localChanged && !remoteChanged) {
+      // Apenas este dispositivo alterou este módulo: mantém alteração local para envio
+      mergedState[k] = localVal;
+      keptLocalDirtyKeys.push(k);
+    } else if (
+      Array.isArray(localVal) &&
+      Array.isArray(remoteVal)
+    ) {
+      // Ambos alteraram a mesma lista (ex: auditoria, notificações, recibos, membros): funde por `id`
+      const baseArr = Array.isArray(baseVal) ? baseVal : [];
+      mergedState[k] = mergeArrayById(baseArr, localVal, remoteVal);
+      mergedConflictKeys.push(k);
+      keptLocalDirtyKeys.push(k);
+    } else {
+      // Conflito em objeto escalar (ex: settings): compara updatedAt ou mantém local em fila
+      const localTs = getRecordTimestampMs(localState);
+      const remoteTs = getRecordTimestampMs(remoteState);
+      if (remoteTs > localTs && !localChanged) {
+        mergedState[k] = remoteVal;
+        adoptedRemoteKeys.push(k);
+      } else {
+        mergedState[k] = localVal;
+        keptLocalDirtyKeys.push(k);
+        mergedConflictKeys.push(k);
+      }
+    }
+  }
+
+  return {
+    mergedState,
+    adoptedRemoteKeys,
+    keptLocalDirtyKeys,
+    mergedConflictKeys,
+  };
+}

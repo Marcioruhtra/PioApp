@@ -12,6 +12,7 @@ import {
   Moon,
   Sun,
   CreditCard,
+  AlertCircle,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { ROLE_LABELS } from '../../services/permissionService';
@@ -29,6 +30,7 @@ interface NavbarProps {
 export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, onOpenNotifications }) => {
   const { currentUser, state, forceSyncCloud, markNotificationAsRead, theme, toggleTheme } = useClub();
   const [isSaving, setIsSaving] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<'idle' | 'saved' | 'queued' | 'error'>('idle');
   const [isMyCardOpen, setIsMyCardOpen] = useState(false);
 
   const myMemberRecord = React.useMemo(() => {
@@ -50,8 +52,17 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, onOpenNotificat
 
   const handleSave = async () => {
     setIsSaving(true);
-    await forceSyncCloud();
+    setSaveFeedback('idle');
+    const res = await forceSyncCloud();
     setIsSaving(false);
+    if (res?.success) {
+      setSaveFeedback('saved');
+    } else if (res?.queuedOffline) {
+      setSaveFeedback('queued');
+    } else {
+      setSaveFeedback('error');
+    }
+    window.setTimeout(() => setSaveFeedback('idle'), 2600);
   };
 
   const handleNotificationClick = (id: string) => {
@@ -106,11 +117,35 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, onOpenNotificat
           <button
             onClick={handleSave}
             disabled={isSaving}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 border border-blue-500 rounded-lg text-xs text-white font-bold transition-all shadow-md disabled:opacity-50 cursor-pointer"
-            title="Guardar e sincronizar alterações na nuvem"
+            className={`flex items-center gap-1.5 px-3 py-1.5 border rounded-lg text-xs text-white font-bold transition-all shadow-md disabled:opacity-50 cursor-pointer ${
+              saveFeedback === 'saved'
+                ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500'
+                : saveFeedback === 'queued'
+                ? 'bg-amber-600 hover:bg-amber-500 border-amber-500'
+                : saveFeedback === 'error'
+                ? 'bg-rose-600 hover:bg-rose-500 border-rose-500'
+                : 'bg-blue-600 hover:bg-blue-500 active:bg-blue-700 border-blue-500'
+            }`}
+            title="Sincronizar alterações em tempo real com a nuvem"
           >
-            <Save className={`w-3.5 h-3.5 ${isSaving ? 'animate-bounce' : ''}`} />
-            <span className="hidden md:inline">{isSaving ? 'A guardar...' : 'Guardar Alterações'}</span>
+            {saveFeedback === 'saved' ? (
+              <CheckCircle2 className="w-3.5 h-3.5" />
+            ) : saveFeedback === 'queued' || saveFeedback === 'error' ? (
+              <AlertCircle className="w-3.5 h-3.5" />
+            ) : (
+              <Save className={`w-3.5 h-3.5 ${isSaving ? 'animate-bounce' : ''}`} />
+            )}
+            <span className="hidden md:inline">
+              {isSaving
+                ? 'A sincronizar...'
+                : saveFeedback === 'saved'
+                ? 'Sincronizado'
+                : saveFeedback === 'queued'
+                ? 'Em fila offline'
+                : saveFeedback === 'error'
+                ? 'Erro na nuvem'
+                : 'Sincronizar'}
+            </span>
           </button>
 
           {/* Perfil do Utilizador Ativo */}

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import {
   loadInitialState,
   createCleanCloudShellState,
@@ -285,6 +286,8 @@ import {
   computeDifferentialCloudUpdate,
   estimateJsonByteSize,
   getFirestoreWriteCooldownMs,
+  getDirtyCloudKeys,
+  mergeConcurrentCloudState,
 } from '../src/services/realtimeSyncService';
 import {
   VICE_SECRETARY_OPERATION_LABELS,
@@ -10568,6 +10571,97 @@ function runTests() {
       diffPerf105.changedKeys.includes('juniorTrainingGrants') &&
       ((diffPerf105.payload.juniorTrainingGrants as JuniorTrainingGrant[])[0].performance?.completedMissionIds.length || 0) === 5,
     "computeDifferentialCloudUpdate envia alterações de performance em juniorTrainingGrants para sincronização em tempo real"
+  );
+
+  // =========================================================================
+  // TESTE 106: Sincronização em nuvem 3-vias por módulo e paridade de blueprint
+  // =========================================================================
+  console.log("\n[TESTE 106] Fusão 3-vias entre módulos e paridade com firebase-blueprint.json");
+
+  const baseSync106: Record<string, unknown> = {
+    members: [{ id: 'M-1', fullName: 'Ana Silva', updatedAt: '2026-12-25T10:00:00.000Z' }],
+    receipts: [{ id: 'REC-1', amountPaidInCents: 100000, paidAt: '2026-12-25T10:00:00.000Z' }],
+    auditLogs: [{ id: 'LOG-1', action: 'BASE', timestamp: '2026-12-25T10:00:00.000Z' }],
+    juniorTrainingGrants: [],
+    updatedAt: '2026-12-25T10:00:00.000Z',
+  };
+
+  // Secretaria edita M-1 localmente; Tesouraria adiciona REC-2 remotamente; ambos adicionam logs diferentes
+  const localSync106: Record<string, unknown> = {
+    ...baseSync106,
+    members: [{ id: 'M-1', fullName: 'Ana Silva Atualizada', updatedAt: '2026-12-25T10:05:00.000Z' }],
+    auditLogs: [
+      { id: 'LOG-LOCAL', action: 'MEMBRO_EDITADO', timestamp: '2026-12-25T10:05:00.000Z' },
+      { id: 'LOG-1', action: 'BASE', timestamp: '2026-12-25T10:00:00.000Z' },
+    ],
+    updatedAt: '2026-12-25T10:05:00.000Z',
+  };
+  const remoteSync106: Record<string, unknown> = {
+    ...baseSync106,
+    receipts: [
+      { id: 'REC-2', amountPaidInCents: 200000, paidAt: '2026-12-25T10:06:00.000Z' },
+      { id: 'REC-1', amountPaidInCents: 100000, paidAt: '2026-12-25T10:00:00.000Z' },
+    ],
+    auditLogs: [
+      { id: 'LOG-REMOTE', action: 'RECIBO_EMITIDO', timestamp: '2026-12-25T10:06:00.000Z' },
+      { id: 'LOG-1', action: 'BASE', timestamp: '2026-12-25T10:00:00.000Z' },
+    ],
+    updatedAt: '2026-12-25T10:06:00.000Z',
+  };
+
+  const dirty106 = getDirtyCloudKeys(localSync106, baseSync106);
+  assert(
+    dirty106.includes('members') &&
+      dirty106.includes('auditLogs') &&
+      !dirty106.includes('receipts'),
+    "getDirtyCloudKeys identifica exatamente os módulos alterados localmente"
+  );
+
+  const merged106 = mergeConcurrentCloudState({
+    localState: localSync106,
+    remoteState: remoteSync106,
+    baseConfirmedFields: baseSync106,
+  });
+  const mergedMembers106 = merged106.mergedState.members as Array<{ id: string; fullName: string }>;
+  const mergedReceipts106 = merged106.mergedState.receipts as Array<{ id: string }>;
+  const mergedLogs106 = merged106.mergedState.auditLogs as Array<{ id: string }>;
+  assert(
+    merged106.adoptedRemoteKeys.includes('receipts') &&
+      merged106.keptLocalDirtyKeys.includes('members') &&
+      merged106.mergedConflictKeys.includes('auditLogs') &&
+      mergedMembers106[0].fullName === 'Ana Silva Atualizada' &&
+      mergedReceipts106.length === 2 &&
+      mergedLogs106.some((l) => l.id === 'LOG-LOCAL') &&
+      mergedLogs106.some((l) => l.id === 'LOG-REMOTE'),
+    "mergeConcurrentCloudState preserva edições da Secretaria, adota recibos da Tesouraria e funde logs sem perda de dados"
+  );
+
+  // Conflito no mesmo registo: prevalece carimbo temporal mais recente
+  const conflictLocal106: Record<string, unknown> = {
+    ...baseSync106,
+    members: [{ id: 'M-1', fullName: 'Versão Antiga Local', updatedAt: '2026-12-25T10:02:00.000Z' }],
+  };
+  const conflictRemote106: Record<string, unknown> = {
+    ...baseSync106,
+    members: [{ id: 'M-1', fullName: 'Versão Nova Remota', updatedAt: '2026-12-25T10:10:00.000Z' }],
+  };
+  const conflictMerged106 = mergeConcurrentCloudState({
+    localState: conflictLocal106,
+    remoteState: conflictRemote106,
+    baseConfirmedFields: baseSync106,
+  });
+  assert(
+    (conflictMerged106.mergedState.members as Array<{ fullName: string }>)[0].fullName === 'Versão Nova Remota',
+    "Em conflito simultâneo no mesmo registo, prevalece a versão com timestamp mais recente"
+  );
+
+  // Paridade entre CLOUD_STATE_KEYS e firebase-blueprint.json
+  const bp106 = JSON.parse(readFileSync('firebase-blueprint.json', 'utf8'));
+  const bpProps106 = Object.keys(bp106.entities?.ClubState?.properties || {});
+  const missingInBp106 = CLOUD_STATE_KEYS.filter((k) => !bpProps106.includes(k as string));
+  assert(
+    missingInBp106.length === 0,
+    `Todas as chaves de CLOUD_STATE_KEYS existem em firebase-blueprint.json (em falta: ${missingInBp106.join(', ') || 'nenhuma'})`
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

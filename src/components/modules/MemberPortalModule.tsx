@@ -75,7 +75,6 @@ import {
   hasMemberConfirmedRead,
   isMemberMessageRecipient,
 } from '../../utils/messageUtils';
-import { EnrollmentStatusCard } from '../members/EnrollmentStatusCard';
 import { EnrollmentCertificatePrintModal } from '../members/EnrollmentCertificatePrintModal';
 import { MemberReconfirmationForm } from '../members/MemberReconfirmationForm';
 import {
@@ -1610,17 +1609,6 @@ export const MemberPortalModule: React.FC<MemberPortalModuleProps> = ({ requeste
                 </div>
               </div>
             </div>
-
-            <EnrollmentStatusCard
-              registeredMember={member}
-              reconfirmationInfo={{
-                isReconfirmationOpen: enrollmentAvailability.isReconfirmationOpen,
-                periodId: enrollmentAvailability.periodId,
-                onStartReconfirmation: !reconfirmationLock.isLocked
-                  ? () => setIsReconfirmationModalOpen(true)
-                  : undefined,
-              }}
-            />
 
             {(() => {
               const myRequests = (state.requests || [])
