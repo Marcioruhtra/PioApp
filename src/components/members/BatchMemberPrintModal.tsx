@@ -5,11 +5,14 @@ import {
   Award,
   BadgeCheck,
   CreditCard,
+  FileBadge,
   FileText,
   Heart,
+  Image as ImageIcon,
   Phone,
   Printer,
   QrCode,
+  Scissors,
   ShieldCheck,
   User,
   X,
@@ -28,12 +31,182 @@ import {
   resolveMemberCommitmentDetails,
   resolveMemberDocumentationStatus,
 } from '../../services/enrollmentService';
+import {
+  memberHasBiDocument,
+  memberHasPhotoDocument,
+  paginateItemsForPrint,
+} from '../../utils/juniorTraining';
+import { CloudImage, useCloudBlobSrc } from '../common/CloudImage';
+import { Base64PdfFrame } from '../common/Base64PdfFrame';
+
+export type BatchPrintMode = 'cards' | 'sheets' | 'bi_docs' | 'photos';
 
 interface BatchMemberPrintModalProps {
   members: Member[];
   onClose: () => void;
-  defaultMode?: 'cards' | 'sheets';
+  defaultMode?: BatchPrintMode;
 }
+
+const MemberBiPrintCard: React.FC<{
+  member: Member;
+  teamLabel: string;
+  compact: boolean;
+}> = ({ member, teamLabel, compact }) => {
+  const { resolvedSrc, isLoading } = useCloudBlobSrc(member.biDocumentBase64);
+  const biVal = evaluateIdentityCardValidity(member.identityCardExpiryDate);
+  const hasDoc = memberHasBiDocument(member);
+  const fileName = member.biDocumentFileName || 'documento_bi';
+  const isPdf = Boolean(
+    hasDoc &&
+      ((resolvedSrc && resolvedSrc.startsWith('data:application/pdf')) ||
+        fileName.toLowerCase().endsWith('.pdf'))
+  );
+
+  return (
+    <div
+      className={`print-break-inside-avoid rounded-xl border border-slate-300 bg-white text-slate-900 overflow-hidden flex flex-col ${
+        compact ? 'h-[118mm] print:h-[116mm]' : 'h-[126mm] print:h-[122mm]'
+      }`}
+    >
+      {/* Cabeçalho compacto do B.I. */}
+      <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+        <div className="min-w-0">
+          <h4 className="text-[11px] font-black uppercase text-slate-900 truncate leading-tight">
+            {member.fullName}
+          </h4>
+          <p className="text-[9.5px] text-slate-600 truncate">
+            Matrícula: <strong className="font-mono tabular-nums">{member.manualNumber || 'S/N'}</strong> · {teamLabel}
+          </p>
+        </div>
+        <div className="text-right shrink-0 text-[9px] font-mono tabular-nums">
+          <div className="font-bold text-slate-900">{member.identityCardNumber || 'B.I. N/I'}</div>
+          <div
+            className={
+              biVal.isExpired
+                ? 'text-rose-700 font-bold'
+                : biVal.isExpiringSoon
+                ? 'text-amber-700 font-bold'
+                : 'text-slate-500'
+            }
+          >
+            {member.identityCardExpiryDate
+              ? `Val.: ${formatDateAO(member.identityCardExpiryDate)}`
+              : 'Sem validade'}
+          </div>
+        </div>
+      </div>
+
+      {/* Área da imagem / PDF do B.I. */}
+      <div className="flex-1 min-h-0 p-2 bg-slate-100/70 flex items-center justify-center overflow-hidden">
+        {!hasDoc ? (
+          <div className="w-full h-full border border-dashed border-slate-300 rounded-lg bg-white flex flex-col items-center justify-center text-slate-400 p-3 text-center">
+            <FileBadge className="w-8 h-8 mb-1.5 opacity-60" />
+            <span className="text-[10px] font-bold uppercase tracking-wider">B.I. não anexado</span>
+            <span className="text-[9px] mt-0.5">Carregue o documento na ficha do membro</span>
+          </div>
+        ) : isLoading ? (
+          <div className="text-[10px] font-semibold text-slate-500">
+            A carregar documento da nuvem...
+          </div>
+        ) : isPdf ? (
+          <div className="w-full h-full flex flex-col">
+            <div className="flex-1 min-h-0 print:hidden">
+              <Base64PdfFrame
+                base64={member.biDocumentBase64!}
+                title={`B.I. ${member.fullName}`}
+                className="w-full h-full rounded border border-slate-200 bg-white"
+              />
+            </div>
+            <div className="hidden print:flex w-full h-full border border-dashed border-slate-400 rounded-lg bg-slate-50 flex-col items-center justify-center text-slate-700 p-4 text-center">
+              <FileText className="w-8 h-8 mb-1.5 text-slate-600" />
+              <span className="text-[10px] font-black uppercase tracking-wider">
+                Anexo em formato PDF
+              </span>
+              <span className="text-[9.5px] font-mono mt-1 break-all">{fileName}</span>
+              <span className="text-[8.5px] text-slate-500 mt-1">
+                Para imprimir o ficheiro PDF completo, descarregue-o na ficha do membro.
+              </span>
+            </div>
+          </div>
+        ) : resolvedSrc ? (
+          <img
+            src={resolvedSrc}
+            alt={`B.I. de ${member.fullName}`}
+            className="w-full h-full object-contain bg-white rounded border border-slate-200"
+          />
+        ) : (
+          <div className="text-[10px] font-semibold text-rose-600 text-center px-3">
+            Não foi possível pré-visualizar o anexo ({fileName}).
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const MemberPhotoPrintTile: React.FC<{
+  member: Member;
+  teamLabel: string;
+  showCutGuides: boolean;
+  photosPerPage: 6 | 9 | 12;
+}> = ({ member, teamLabel, showCutGuides, photosPerPage }) => {
+  const photoSrc = member.photoUrl || member.photoDocumentBase64;
+  const categoryLabel =
+    {
+      aspirante: 'Aspirante',
+      embaixador: 'Embaixador',
+      lider: 'Líder',
+    }[member.category] || member.category;
+
+  return (
+    <div
+      className={`print-break-inside-avoid rounded-lg bg-white text-slate-900 flex flex-col items-center overflow-hidden ${
+        showCutGuides
+          ? 'border-2 border-dashed border-slate-400 p-2'
+          : 'border border-slate-200 p-2'
+      }`}
+    >
+      <div
+        className={`w-full aspect-[3/4] rounded overflow-hidden bg-slate-100 border border-slate-200 flex items-center justify-center ${
+          photosPerPage === 12 ? 'max-w-[34mm]' : photosPerPage === 9 ? 'max-w-[44mm]' : 'max-w-[54mm]'
+        }`}
+      >
+        {photoSrc ? (
+          <CloudImage
+            src={photoSrc}
+            alt={member.fullName}
+            className="w-full h-full object-cover"
+            fallback={
+              <div className="flex flex-col items-center justify-center text-slate-400 p-2 text-center">
+                <User className="w-7 h-7 stroke-1" />
+                <span className="text-[8px] font-bold uppercase mt-1">Sem Foto</span>
+              </div>
+            }
+          />
+        ) : (
+          <div className="flex flex-col items-center justify-center text-slate-400 p-2 text-center">
+            <User className="w-7 h-7 stroke-1" />
+            <span className="text-[8px] font-bold uppercase mt-1">Sem Foto</span>
+          </div>
+        )}
+      </div>
+
+      <div className="w-full text-center mt-1.5 min-w-0">
+        <p
+          className={`font-black uppercase text-slate-900 leading-tight line-clamp-2 ${
+            photosPerPage === 12 ? 'text-[8.5px]' : 'text-[9.5px]'
+          }`}
+        >
+          {member.fullName}
+        </p>
+        <p className="text-[8px] font-mono text-slate-600 truncate tabular-nums mt-0.5">
+          {member.manualNumber || 'S/N'} · {categoryLabel}
+        </p>
+        <p className="text-[7.5px] text-slate-500 truncate">{teamLabel}</p>
+      </div>
+    </div>
+  );
+};
 
 function getEmergencyDisplay(member: Member): string {
   const rawEmergency = member.emergencyContact?.name?.trim();
@@ -55,8 +228,13 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
   const clubEmail = settings.email || '';
   const currentYear = settings.currentYear || getAngolaCurrentYear();
 
-  const [mode, setMode] = useState<'cards' | 'sheets'>(defaultMode);
+  const [mode, setMode] = useState<BatchPrintMode>(defaultMode);
   const [includeBackSide, setIncludeBackSide] = useState(true);
+  const [biPerPage, setBiPerPage] = useState<2 | 4>(2);
+  const [onlyWithBi, setOnlyWithBi] = useState(false);
+  const [photosPerPage, setPhotosPerPage] = useState<6 | 9 | 12>(9);
+  const [onlyWithPhoto, setOnlyWithPhoto] = useState(false);
+  const [showCutGuides, setShowCutGuides] = useState(true);
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
 
   // Mantém a versão mais recente de cada membro a partir do estado global
@@ -122,13 +300,35 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
   }, [liveMembers, state.users, currentYear]);
 
   // Agrupamento estrito de 2 cartões completos (frente e verso) por folha impressa
-  const cardPages = useMemo(() => {
-    const pages: Member[][] = [];
-    for (let i = 0; i < liveMembers.length; i += 2) {
-      pages.push(liveMembers.slice(i, i + 2));
-    }
-    return pages;
-  }, [liveMembers]);
+  const cardPages = useMemo(() => paginateItemsForPrint(liveMembers, 2), [liveMembers]);
+
+  // Agrupamento para páginas de Bilhetes de Identidade (2 ou 4 por folha)
+  const biCount = useMemo(
+    () => liveMembers.filter((m) => memberHasBiDocument(m)).length,
+    [liveMembers]
+  );
+  const biMembers = useMemo(
+    () => (onlyWithBi ? liveMembers.filter((m) => memberHasBiDocument(m)) : liveMembers),
+    [liveMembers, onlyWithBi]
+  );
+  const biPages = useMemo(
+    () => paginateItemsForPrint(biMembers, biPerPage),
+    [biMembers, biPerPage]
+  );
+
+  // Agrupamento para páginas de Fotografias (6, 9 ou 12 por folha)
+  const photoCount = useMemo(
+    () => liveMembers.filter((m) => memberHasPhotoDocument(m)).length,
+    [liveMembers]
+  );
+  const photoMembers = useMemo(
+    () => (onlyWithPhoto ? liveMembers.filter((m) => memberHasPhotoDocument(m)) : liveMembers),
+    [liveMembers, onlyWithPhoto]
+  );
+  const photoPages = useMemo(
+    () => paginateItemsForPrint(photoMembers, photosPerPage),
+    [photoMembers, photosPerPage]
+  );
 
   if (liveMembers.length === 0) return null;
 
@@ -155,41 +355,67 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
             <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0" />
             <div className="min-w-0">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-100 truncate">
-                Impressão em Lote · Cartões e Fichas
+                Impressão em Lote · Cartões, B.I. e Fotos
               </h3>
               <p className="text-[11px] text-slate-400 tabular-nums">
                 {liveMembers.length} {liveMembers.length === 1 ? 'membro selecionado' : 'membros selecionados'}
-                {mode === 'cards' && ` · ${cardPages.length} ${cardPages.length === 1 ? 'folha' : 'folhas'} (máx. 2 cartões por folha)`}
+                {mode === 'cards' && ` · ${cardPages.length} ${cardPages.length === 1 ? 'folha' : 'folhas'} (máx. 2 cartões/folha)`}
+                {mode === 'bi_docs' && ` · ${biMembers.length} B.I. (${biCount} com anexo) · ${biPages.length} ${biPages.length === 1 ? 'folha' : 'folhas'}`}
+                {mode === 'photos' && ` · ${photoMembers.length} fotos (${photoCount} com foto) · ${photoPages.length} ${photoPages.length === 1 ? 'folha' : 'folhas'}`}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Seletor de Modo */}
-            <div className="inline-flex rounded-lg bg-slate-800 p-0.5 border border-slate-700">
+            <div className="inline-flex flex-wrap rounded-lg bg-slate-800 p-0.5 border border-slate-700">
               <button
                 type="button"
                 onClick={() => setMode('cards')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   mode === 'cards'
                     ? 'bg-blue-600 text-white'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
                 <CreditCard className="w-3.5 h-3.5" />
-                <span>Cartões Digitais</span>
+                <span>Cartões</span>
               </button>
               <button
                 type="button"
                 onClick={() => setMode('sheets')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   mode === 'sheets'
                     ? 'bg-blue-600 text-white'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
                 <FileText className="w-3.5 h-3.5" />
-                <span>Fichas de Membros</span>
+                <span>Fichas</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('bi_docs')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  mode === 'bi_docs'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <FileBadge className="w-3.5 h-3.5" />
+                <span>B.I. (Lote)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('photos')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  mode === 'photos'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>Fotos (Lote)</span>
               </button>
             </div>
 
@@ -201,6 +427,82 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
               >
                 {includeBackSide ? 'Frente e Verso' : 'Apenas Frente'}
               </button>
+            )}
+
+            {mode === 'bi_docs' && (
+              <>
+                <div className="inline-flex rounded-lg bg-slate-800 p-0.5 border border-slate-700 text-[11px]">
+                  {([2, 4] as const).map((count) => (
+                    <button
+                      key={count}
+                      type="button"
+                      onClick={() => setBiPerPage(count)}
+                      className={`px-2 py-1 rounded font-semibold cursor-pointer ${
+                        biPerPage === count
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {count}/folha
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOnlyWithBi((prev) => !prev)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                    onlyWithBi
+                      ? 'bg-emerald-600 text-white border-emerald-500'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                  }`}
+                >
+                  Apenas com B.I. ({biCount})
+                </button>
+              </>
+            )}
+
+            {mode === 'photos' && (
+              <>
+                <div className="inline-flex rounded-lg bg-slate-800 p-0.5 border border-slate-700 text-[11px]">
+                  {([6, 9, 12] as const).map((count) => (
+                    <button
+                      key={count}
+                      type="button"
+                      onClick={() => setPhotosPerPage(count)}
+                      className={`px-2 py-1 rounded font-semibold cursor-pointer ${
+                        photosPerPage === count
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {count}/folha
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOnlyWithPhoto((prev) => !prev)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                    onlyWithPhoto
+                      ? 'bg-emerald-600 text-white border-emerald-500'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                  }`}
+                >
+                  Apenas com foto ({photoCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCutGuides((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                    showCutGuides
+                      ? 'bg-blue-700 text-white border-blue-500'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                  }`}
+                >
+                  <Scissors className="w-3.5 h-3.5" />
+                  <span>Guias</span>
+                </button>
+              </>
             )}
 
             <button
@@ -323,8 +625,18 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                             <div className="px-3.5 py-2 print:px-5 print:py-3.5 flex items-center gap-3 print:gap-4.5 z-10 flex-1 min-h-0">
                               <div className="relative shrink-0">
                                 <div className="w-[74px] h-[94px] print:w-[96px] print:h-[122px] rounded-xl bg-slate-800 border-2 border-amber-400/80 overflow-hidden flex items-center justify-center">
-                                  {m.photoUrl ? (
-                                    <img src={m.photoUrl} alt={m.fullName} className="w-full h-full object-cover" />
+                                  {m.photoUrl || m.photoDocumentBase64 ? (
+                                    <CloudImage
+                                      src={m.photoUrl || m.photoDocumentBase64}
+                                      alt={m.fullName}
+                                      className="w-full h-full object-cover"
+                                      fallback={
+                                        <div className="flex flex-col items-center justify-center text-slate-400 p-1.5 text-center">
+                                          <User className="w-7 h-7 print:w-10 print:h-10 stroke-1" />
+                                          <span className="text-[7px] print:text-[8.5px] uppercase tracking-wider mt-0.5 font-semibold">Sem Foto</span>
+                                        </div>
+                                      }
+                                    />
                                   ) : (
                                     <div className="flex flex-col items-center justify-center text-slate-400 p-1.5 text-center">
                                       <User className="w-7 h-7 print:w-10 print:h-10 stroke-1" />
@@ -490,7 +802,7 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                 </div>
               ))}
             </div>
-          ) : (
+          ) : mode === 'sheets' ? (
             /* MODO FICHAS CADASTRAIS DE MEMBROS */
             <div className="space-y-6 print:space-y-0">
               {liveMembers.map((m) => {
@@ -545,8 +857,18 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                     {/* Bloco Principal com Fotografia e Resumo */}
                     <div className="flex flex-col sm:flex-row gap-4 items-start bg-slate-50 p-4 rounded-xl border border-slate-200">
                       <div className="w-24 h-28 rounded-lg bg-white border border-slate-300 overflow-hidden shrink-0 flex items-center justify-center">
-                        {m.photoUrl ? (
-                          <img src={m.photoUrl} alt={m.fullName} className="w-full h-full object-cover" />
+                        {m.photoUrl || m.photoDocumentBase64 ? (
+                          <CloudImage
+                            src={m.photoUrl || m.photoDocumentBase64}
+                            alt={m.fullName}
+                            className="w-full h-full object-cover"
+                            fallback={
+                              <div className="flex flex-col items-center justify-center text-slate-400">
+                                <User className="w-8 h-8" />
+                                <span className="text-[9px] uppercase font-bold mt-1">Sem Foto</span>
+                              </div>
+                            }
+                          />
                         ) : (
                           <div className="flex flex-col items-center justify-center text-slate-400">
                             <User className="w-8 h-8" />
@@ -734,6 +1056,127 @@ export const BatchMemberPrintModal: React.FC<BatchMemberPrintModalProps> = ({
                   </div>
                 );
               })}
+            </div>
+          ) : mode === 'bi_docs' ? (
+            /* MODO BILHETES DE IDENTIDADE (B.I.) AGRUPADOS EM FOLHAS */
+            <div className="space-y-6 print:space-y-0">
+              {biPages.length === 0 ? (
+                <div className="print-paper-surface bg-white text-slate-600 rounded-xl border border-slate-200 p-10 text-center text-xs">
+                  Nenhum dos membros selecionados possui ficheiro de B.I. anexado. Desative o filtro &ldquo;Apenas com B.I.&rdquo; para ver os espaços em branco.
+                </div>
+              ) : (
+                biPages.map((pageMembers, pageIndex) => (
+                  <div
+                    key={`bi-page-${pageIndex}`}
+                    className="print-paper-surface [&:not(:last-child)]:print:break-after-page bg-white text-slate-900 rounded-xl border border-slate-200 shadow-xs p-5 sm:p-6 print:shadow-none print:border-none print:rounded-none print:p-0 space-y-4 print:space-y-3"
+                  >
+                    <div className="flex items-center justify-between border-b-2 border-slate-800 pb-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src="/assets/aistudio/logo.png"
+                          alt="Emblema do Clube"
+                          className="w-9 h-9 object-contain shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <h2 className="text-xs font-black uppercase tracking-wider text-slate-900 truncate">
+                            {clubName}
+                          </h2>
+                          <p className="text-[10px] text-slate-600">
+                            Dossier em Lote · Bilhetes de Identidade (B.I.) · Folha {pageIndex + 1} de {biPages.length}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="text-right text-[9.5px] font-mono text-slate-600 tabular-nums shrink-0">
+                        <div>{pageMembers.length} de {biPerPage} por folha · Total: {biMembers.length}</div>
+                        <div>Ano {currentYear} · {todayFormatted}</div>
+                      </div>
+                    </div>
+
+                    <div
+                      className={`grid gap-3.5 ${
+                        biPerPage === 4 ? 'grid-cols-1 sm:grid-cols-2 print:grid-cols-2' : 'grid-cols-1'
+                      }`}
+                    >
+                      {pageMembers.map((member) => {
+                        const teamLabel = isDirectionMember(member, state.users)
+                          ? 'Direção do Clube'
+                          : getMemberTeamLabel(member, state.users);
+                        return (
+                          <MemberBiPrintCard
+                            key={member.id}
+                            member={member}
+                            teamLabel={teamLabel}
+                            compact={biPerPage === 4}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          ) : (
+            /* MODO FOTOGRAFIAS AGRUPADAS EM FOLHAS */
+            <div className="space-y-6 print:space-y-0">
+              {photoPages.length === 0 ? (
+                <div className="print-paper-surface bg-white text-slate-600 rounded-xl border border-slate-200 p-10 text-center text-xs">
+                  Nenhum dos membros selecionados possui fotografia anexada. Desative o filtro &ldquo;Apenas com foto&rdquo; para imprimir a grelha completa.
+                </div>
+              ) : (
+                photoPages.map((pageMembers, pageIndex) => (
+                  <div
+                    key={`photo-page-${pageIndex}`}
+                    className="print-paper-surface [&:not(:last-child)]:print:break-after-page bg-white text-slate-900 rounded-xl border border-slate-200 shadow-xs p-5 sm:p-6 print:shadow-none print:border-none print:rounded-none print:p-0 space-y-4 print:space-y-3"
+                  >
+                    <div className="flex items-center justify-between border-b-2 border-slate-800 pb-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src="/assets/aistudio/logo.png"
+                          alt="Emblema do Clube"
+                          className="w-9 h-9 object-contain shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <h2 className="text-xs font-black uppercase tracking-wider text-slate-900 truncate">
+                            {clubName}
+                          </h2>
+                          <p className="text-[10px] text-slate-600">
+                            Folha de Fotografias em Lote ({photosPerPage} por folha) · Folha {pageIndex + 1} de {photoPages.length}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="text-right text-[9.5px] font-mono text-slate-600 tabular-nums shrink-0">
+                        <div>{pageMembers.length} foto(s) nesta folha · Total: {photoMembers.length}</div>
+                        <div>Ano {currentYear} · {todayFormatted}</div>
+                      </div>
+                    </div>
+
+                    <div
+                      className={`grid gap-3 ${
+                        photosPerPage === 12
+                          ? 'grid-cols-2 sm:grid-cols-4 print:grid-cols-4'
+                          : photosPerPage === 9
+                          ? 'grid-cols-2 sm:grid-cols-3 print:grid-cols-3'
+                          : 'grid-cols-2 sm:grid-cols-3 print:grid-cols-3'
+                      }`}
+                    >
+                      {pageMembers.map((member) => {
+                        const teamLabel = isDirectionMember(member, state.users)
+                          ? 'Direção do Clube'
+                          : getMemberTeamLabel(member, state.users);
+                        return (
+                          <MemberPhotoPrintTile
+                            key={member.id}
+                            member={member}
+                            teamLabel={teamLabel}
+                            showCutGuides={showCutGuides}
+                            photosPerPage={photosPerPage}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           )}
         </div>

@@ -88,6 +88,21 @@ export interface UserAccount {
   deactivatedByArchive?: boolean;
 }
 
+export type JuniorTrainingRoleType = 'tesoureiro' | 'secretario' | 'diretor_associado' | 'diretor';
+
+export interface JuniorTrainingGrant {
+  id: string;
+  roleType: JuniorTrainingRoleType;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  grantedByUserId: string;
+  grantedByName: string;
+  expiresAt: string; // AAAA-MM-DDTHH:mm:ss.sssZ
+  createdAt: string;
+  active: boolean;
+}
+
 export type MemberCategory = 
   | 'embaixador'
   | 'lider' 

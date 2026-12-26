@@ -22,6 +22,7 @@ import {
   Link2Off,
   ShieldCheck,
   Cloud,
+  GraduationCap,
 } from 'lucide-react';
 import { useClub } from '../../context/ClubContext';
 import { UserAccount, RoleType, ModuleName } from '../../types';
@@ -38,6 +39,8 @@ import { isPendingMemberAccountConfirmation, isInstitutionalAccountRecord } from
 import { firebaseStatus } from '../../services/firebaseConfig';
 import { Modal } from '../common/Modal';
 import { IntegrityCheckResult } from '../../services/memberIntegrityService';
+import { JuniorTrainingManagerPanel } from '../admin/JuniorTrainingManagerPanel';
+import { getActiveJuniorGrantsForUser, isJuniorGrantActive } from '../../utils/juniorTraining';
 
 interface AuditAndAdminModuleProps {
   requestedTab?: { tab: string; ts: number } | null;
@@ -78,13 +81,19 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
   const [isTestingCloudSync, setIsTestingCloudSync] = useState(false);
   const [integrityModalResult, setIntegrityModalResult] = useState<IntegrityCheckResult | null>(null);
 
+  const canManageJunior =
+    currentUser.role === 'diretor' || currentUser.role === 'admin_tecnico' || can('audit', 'ADMIN');
+  const activeJuniorCount = (state.juniorTrainingGrants || []).filter((g) =>
+    isJuniorGrantActive(g)
+  ).length;
+
   const [activeTab, setActiveTab] = useState<
-    'accounts' | 'audit' | 'rbac' | 'backup' | 'firebase' | 'tests'
+    'accounts' | 'junior' | 'audit' | 'rbac' | 'backup' | 'firebase' | 'tests'
   >('accounts');
 
   useEffect(() => {
     if (!requestedTab?.tab) return;
-    const valid = ['accounts', 'audit', 'rbac', 'backup', 'firebase', 'tests'];
+    const valid = ['accounts', 'junior', 'audit', 'rbac', 'backup', 'firebase', 'tests'];
     if (valid.includes(requestedTab.tab)) {
       setActiveTab(requestedTab.tab as typeof activeTab);
     }
@@ -423,6 +432,24 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
             </span>
           )}
         </button>
+        {canManageJunior && (
+          <button
+            onClick={() => setActiveTab('junior')}
+            className={`px-4 py-2.5 font-semibold transition-colors border-b-2 -mb-px flex items-center gap-2 ${
+              activeTab === 'junior'
+                ? 'border-blue-900 text-blue-900'
+                : 'border-transparent text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            <GraduationCap className="w-4 h-4" />
+            <span>Modos Júnior</span>
+            {activeJuniorCount > 0 && (
+              <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-emerald-600 text-white">
+                {activeJuniorCount}
+              </span>
+            )}
+          </button>
+        )}
         {currentUser.role === 'admin_tecnico' && (
           <>
             <button
@@ -917,6 +944,11 @@ export const AuditAndAdminModule: React.FC<AuditAndAdminModuleProps> = ({ reques
           </div>
           </div>
         </div>
+      )}
+
+      {/* CONTEÚDO 1B: Modos Júnior (Formação Temporária) */}
+      {activeTab === 'junior' && canManageJunior && (
+        <JuniorTrainingManagerPanel onFeedback={showFeedback} />
       )}
 
       {/* CONTEÚDO 2: Registo de Auditoria Inalterável */}

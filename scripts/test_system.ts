@@ -12,7 +12,17 @@ import {
 } from '../src/services/storageService';
 import {
   MemberEnrollmentRequest,
+  JuniorTrainingGrant,
 } from '../src/types';
+import {
+  canGrantJuniorRole,
+  isJuniorGrantActive,
+  getActiveJuniorGrantsForUser,
+  formatRemainingJuniorDuration,
+  memberHasBiDocument,
+  memberHasPhotoDocument,
+  paginateItemsForPrint,
+} from '../src/utils/juniorTraining';
 import { createAuditLog } from '../src/services/auditService';
 import {
   hasPermission,
@@ -10271,6 +10281,117 @@ function runTests() {
       shouldEnforceInactivityTimeout({ id: 'USR-MEM', role: 'membro' }, true) === false &&
       shouldEnforceInactivityTimeout({ id: 'USR-MEM', role: 'membro' }, false) === true,
     "Apenas contas de administrador (e sessões não memorizadas) mantêm o bloqueio de 5 minutos por inatividade"
+  );
+
+  // =========================================================================
+  // TESTE 104: Modos Júnior (permissões, validade) e paginação de impressão em lote
+  // =========================================================================
+  console.log("\n[TESTE 104] Modos Júnior e paginação agrupada de B.I./fotografias");
+  assert(
+    canGrantJuniorRole('diretor', 'tesoureiro') === true &&
+      canGrantJuniorRole('diretor', 'secretario') === true &&
+      canGrantJuniorRole('diretor', 'diretor_associado') === true &&
+      canGrantJuniorRole('diretor', 'diretor') === false &&
+      canGrantJuniorRole('admin_tecnico', 'diretor') === true &&
+      canGrantJuniorRole('secretario', 'tesoureiro') === false &&
+      canGrantJuniorRole('membro', 'secretario') === false,
+    "Diretor gere Tesoureiro/Secretário/Diretor-associado Júnior; apenas Admin gere Diretor Júnior"
+  );
+
+  const now104 = Date.now();
+  const futureIso104 = new Date(now104 + 2 * 24 * 60 * 60 * 1000 + 3 * 60 * 60 * 1000).toISOString();
+  const pastIso104 = new Date(now104 - 60 * 60 * 1000).toISOString();
+  const sampleGrants104: JuniorTrainingGrant[] = [
+    {
+      id: 'JGR-ACTIVE',
+      roleType: 'tesoureiro',
+      userId: 'U-104',
+      userName: 'Formando Um',
+      userEmail: 'u104@clube.ao',
+      grantedByUserId: 'DIR-1',
+      grantedByName: 'Diretor',
+      expiresAt: futureIso104,
+      createdAt: new Date(now104).toISOString(),
+      active: true,
+    },
+    {
+      id: 'JGR-EXPIRED',
+      roleType: 'secretario',
+      userId: 'U-104',
+      userName: 'Formando Um',
+      userEmail: 'u104@clube.ao',
+      grantedByUserId: 'DIR-1',
+      grantedByName: 'Diretor',
+      expiresAt: pastIso104,
+      createdAt: new Date(now104 - 86400000).toISOString(),
+      active: true,
+    },
+    {
+      id: 'JGR-REVOKED',
+      roleType: 'diretor_associado',
+      userId: 'U-104',
+      userName: 'Formando Um',
+      userEmail: 'u104@clube.ao',
+      grantedByUserId: 'DIR-1',
+      grantedByName: 'Diretor',
+      expiresAt: futureIso104,
+      createdAt: new Date(now104).toISOString(),
+      active: false,
+    },
+  ];
+  const activeForUser104 = getActiveJuniorGrantsForUser(sampleGrants104, 'U-104', now104);
+  assert(
+    activeForUser104.length === 1 &&
+      activeForUser104[0].id === 'JGR-ACTIVE' &&
+      isJuniorGrantActive(sampleGrants104[0], now104) === true &&
+      isJuniorGrantActive(sampleGrants104[1], now104) === false &&
+      isJuniorGrantActive(sampleGrants104[2], now104) === false,
+    "getActiveJuniorGrantsForUser devolve apenas autorizações ativas e não expiradas"
+  );
+  assert(
+    formatRemainingJuniorDuration(futureIso104, now104).includes('2d') &&
+      formatRemainingJuniorDuration(pastIso104, now104) === 'Expirado',
+    "formatRemainingJuniorDuration formata corretamente tempo restante e estado expirado"
+  );
+
+  const biPages104 = paginateItemsForPrint([1, 2, 3, 4, 5], 2);
+  const photoPages104 = paginateItemsForPrint([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 6);
+  assert(
+    biPages104.length === 3 &&
+      biPages104[0].length === 2 &&
+      biPages104[1].length === 2 &&
+      biPages104[2].length === 1 &&
+      photoPages104.length === 2 &&
+      photoPages104[0].length === 6 &&
+      photoPages104[1].length === 4,
+    "paginateItemsForPrint agrupa corretamente B.I. (2/folha) e fotografias (6/folha)"
+  );
+
+  const dummyMemberBase104 = {
+    id: 'M-104',
+    manualNumber: '104',
+    fullName: 'Membro Teste 104',
+    biDocumentBase64: 'cloud-blob:bi-104',
+    photoUrl: 'cloud-blob:photo-104',
+  } as any;
+  assert(
+    memberHasBiDocument(dummyMemberBase104) === true &&
+      memberHasBiDocument({ ...dummyMemberBase104, biDocumentBase64: '   ' }) === false &&
+      memberHasPhotoDocument(dummyMemberBase104) === true &&
+      memberHasPhotoDocument({ ...dummyMemberBase104, photoUrl: '', photoDocumentBase64: 'cloud-blob:doc-photo' }) === true &&
+      memberHasPhotoDocument({ ...dummyMemberBase104, photoUrl: '', photoDocumentBase64: '' }) === false,
+    "memberHasBiDocument e memberHasPhotoDocument detetam anexos válidos incluindo referências da nuvem"
+  );
+
+  const shell104 = createCleanCloudShellState();
+  const cleaned104 = cleanSystemStorageSpace({
+    ...shell104,
+    juniorTrainingGrants: sampleGrants104,
+  });
+  assert(
+    (cleaned104.juniorTrainingGrants || []).length === 1 &&
+      cleaned104.juniorTrainingGrants![0].id === 'JGR-ACTIVE',
+    "cleanSystemStorageSpace preserva apenas autorizações Júnior ativas e não expiradas"
   );
 
   console.log("\n=== RESULTADO FINAL DOS TESTES ===");

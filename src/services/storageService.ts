@@ -47,6 +47,7 @@ import {
   QuotaPaymentAgreement,
   MemberQuotaExemption,
   MemberTemporaryLeave,
+  JuniorTrainingGrant,
 } from '../types';
 import {
   INITIAL_ACCOUNTS,
@@ -104,6 +105,7 @@ export interface ClubDatabaseState {
   chaplaincyRequests: ChaplaincyRequest[];
   suggestions: MemberSuggestion[];
   messages: Message[];
+  juniorTrainingGrants?: JuniorTrainingGrant[];
   associateDirectives?: AssociateDirective[];
   teamEvaluations?: TeamEvaluation[];
   quotaWaivers?: QuotaDebtWaiver[];
@@ -183,6 +185,7 @@ export function createCleanCloudShellState(): ClubDatabaseState {
     teamNotes: [],
     teamAwards: [],
     accountTransfers: [],
+    juniorTrainingGrants: [],
     settings: {
       ...INITIAL_SETTINGS,
       departments: [],
@@ -405,6 +408,7 @@ export function resetToCleanAdminOnlyState(customAdmin?: Partial<UserAccount>): 
     teamNotes: [],
     teamAwards: [],
     accountTransfers: [],
+    juniorTrainingGrants: [],
     updatedAt: now,
   };
 
@@ -569,6 +573,9 @@ export function cleanSystemStorageSpace(
       (req) => req.status === 'pendente'
     ),
     requests: [],
+    juniorTrainingGrants: (currentState.juniorTrainingGrants || []).filter(
+      (grant) => grant && grant.active && Date.parse(grant.expiresAt) > Date.now()
+    ),
     currentUser: currentState.currentUser,
     updatedAt: now,
   };

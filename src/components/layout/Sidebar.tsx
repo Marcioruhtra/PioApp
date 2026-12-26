@@ -30,6 +30,11 @@ import { evaluateIdentityCardValidity } from '../../utils/date';
 import { getUnresolvedRejectedPortalRequests } from '../../services/memberRequestService';
 import { getUnresolvedRejectedProofs } from '../../services/quotaService';
 import { hasMemberConfirmedRead, isMemberMessageRecipient } from '../../utils/messageUtils';
+import {
+  formatRemainingJuniorDuration,
+  getActiveJuniorGrantsForUser,
+} from '../../utils/juniorTraining';
+import { JuniorTrainingSandboxModal } from '../admin/JuniorTrainingSandboxModal';
 
 interface SidebarProps {
   activeModule: ModuleName;
@@ -59,6 +64,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
 }) => {
   const { currentUser, can, state } = useClub();
+  const [isJuniorSandboxOpen, setIsJuniorSandboxOpen] = React.useState(false);
+
+  const activeJuniorGrants = getActiveJuniorGrantsForUser(
+    state.juniorTrainingGrants,
+    currentUser.id
+  );
+  const nextJuniorExpiryLabel = activeJuniorGrants[0]
+    ? formatRemainingJuniorDuration(activeJuniorGrants[0].expiresAt)
+    : '';
 
   const isDirectorOrAdmin = currentUser.role === 'diretor' || currentUser.role === 'admin_tecnico';
   const unviewedSuggestions = isDirectorOrAdmin
@@ -292,6 +306,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
             );
           })}
 
+          {/* Modo Formação Júnior (visível apenas quando o utilizador tem acesso ativo) */}
+          {activeJuniorGrants.length > 0 && (
+            <div className="pt-3 mt-3 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsJuniorSandboxOpen(true);
+                  onCloseMobile();
+                }}
+                title={collapsed ? `Formação Júnior (${nextJuniorExpiryLabel})` : undefined}
+                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-semibold text-emerald-200 hover:text-white bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-700/40 transition-colors group relative"
+              >
+                <GraduationCap className="w-5 h-5 shrink-0 text-emerald-400 group-hover:text-emerald-200" />
+                {!collapsed && (
+                  <div className="flex-1 text-left truncate flex items-center justify-between gap-2">
+                    <span className="truncate">Formação Júnior</span>
+                    <span className="px-1.5 py-0.5 text-[10px] font-bold bg-emerald-500/20 text-emerald-200 rounded border border-emerald-400/30 whitespace-nowrap">
+                      {nextJuniorExpiryLabel}
+                    </span>
+                  </div>
+                )}
+                {collapsed && (
+                  <div className="absolute left-full ml-2 px-2 py-1 bg-slate-950 text-white text-xs rounded shadow-lg whitespace-nowrap opacity-0 pointer-events-none group-hover:opacity-100 transition-opacity z-50">
+                    Formação Júnior ({nextJuniorExpiryLabel})
+                  </div>
+                )}
+              </button>
+            </div>
+          )}
+
           {/* Botão de Terminar Sessão / Log Out no final da Navegação Institucional */}
           <div className="pt-3 mt-3 border-t border-slate-800">
             <button
@@ -345,6 +389,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
       </aside>
+      {activeJuniorGrants.length > 0 && (
+        <JuniorTrainingSandboxModal
+          isOpen={isJuniorSandboxOpen}
+          onClose={() => setIsJuniorSandboxOpen(false)}
+          grants={activeJuniorGrants}
+        />
+      )}
     </>
   );
 };

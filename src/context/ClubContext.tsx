@@ -67,7 +67,10 @@ import {
   MemberTemporaryLeave,
   TemporaryLeaveCategory,
   ReentryFinancialMode,
+  JuniorTrainingGrant,
+  JuniorTrainingRoleType,
 } from '../types';
+import { canGrantJuniorRole } from '../utils/juniorTraining';
 import { offloadLargeBlobsFromCloudState } from '../services/cloudBlobService';
 import {
   ClubDatabaseState,
@@ -1011,6 +1014,12 @@ interface ClubContextValue {
   updateViceTreasurerPermissions: (
     updates: Partial<ViceTreasurerDelegationConfig>
   ) => { success: boolean; error?: string };
+  grantJuniorTrainingAccess: (
+    userId: string,
+    roleType: JuniorTrainingRoleType,
+    durationDays: number
+  ) => { success: boolean; error?: string };
+  revokeJuniorTrainingAccess: (grantId: string) => { success: boolean; error?: string };
   batchUpdateMembersCategory: (
     memberIds: string[],
     category: MemberCategory
@@ -1411,6 +1420,9 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         : [],
       accountTransfers: Array.isArray(remoteData.accountTransfers)
         ? remoteData.accountTransfers
+        : [],
+      juniorTrainingGrants: Array.isArray(remoteData.juniorTrainingGrants)
+        ? remoteData.juniorTrainingGrants
         : [],
       settings: postFinalizedSettings,
       currentUser: nextCurrentUser,
@@ -16675,6 +16687,123 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
+  const grantJuniorTrainingAccess = (
+    userId: string,
+    roleType: JuniorTrainingRoleType,
+    durationDays: number
+  ) => {
+    const isAdminActor = currentUser.role === 'admin_tecnico' || can('audit', 'ADMIN');
+    if (!canGrantJuniorRole(currentUser.role, roleType, isAdminActor)) {
+      return {
+        success: false,
+        error:
+          roleType === 'diretor'
+            ? 'Apenas o Administrador Técnico pode conceder acesso ao modo Diretor Júnior.'
+            : 'Apenas o Diretor do Clube ou o Administrador Técnico podem conceder acesso aos modos Júnior.',
+      };
+    }
+
+    const latestState = stateRef.current;
+    const targetUser = latestState.users.find((u) => u.id === userId);
+    if (!targetUser) {
+      return { success: false, error: 'Utilizador não encontrado.' };
+    }
+    if (isInstitutionalAccountRecord(targetUser)) {
+      return {
+        success: false,
+        error: 'A conta Institucional não pode receber modos de formação Júnior.',
+      };
+    }
+
+    const clampedDays = Math.min(365, Math.max(1, Math.round(Number(durationDays) || 1)));
+    const nowISO = getNowISOString();
+    const expiresMs = Date.now() + clampedDays * 24 * 60 * 60 * 1000;
+    const expiresAt = new Date(expiresMs).toISOString();
+
+    const newGrant: JuniorTrainingGrant = {
+      id: `JGR-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      roleType,
+      userId: targetUser.id,
+      userName: targetUser.name,
+      userEmail: targetUser.email,
+      grantedByUserId: currentUser.id,
+      grantedByName: currentUser.name,
+      expiresAt,
+      createdAt: nowISO,
+      active: true,
+    };
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'audit',
+      'CONCESSAO_MODO_JUNIOR',
+      `Acesso ${roleType} Júnior concedido a ${targetUser.name} por ${clampedDays} dia(s).`,
+      targetUser.id,
+      targetUser.email
+    );
+
+    commitState(
+      (prev) => {
+        const filteredGrants = (prev.juniorTrainingGrants || []).filter(
+          (g) => !(g.userId === targetUser.id && g.roleType === roleType)
+        );
+        return {
+          ...prev,
+          juniorTrainingGrants: [newGrant, ...filteredGrants],
+          auditLogs: [auditEntry, ...prev.auditLogs],
+          updatedAt: nowISO,
+        };
+      },
+      { saveLocal: true, pushCloud: true }
+    );
+
+    return { success: true };
+  };
+
+  const revokeJuniorTrainingAccess = (grantId: string) => {
+    const isAdminActor = currentUser.role === 'admin_tecnico' || can('audit', 'ADMIN');
+    const isDirectorActor = currentUser.role === 'diretor';
+    if (!isDirectorActor && !isAdminActor) {
+      return { success: false, error: 'Apenas o Diretor ou Administrador podem revogar acessos de formação Júnior.' };
+    }
+
+    const nowISO = getNowISOString();
+    const targetGrant = (stateRef.current.juniorTrainingGrants || []).find((g) => g.id === grantId);
+    if (!targetGrant) {
+      return { success: false, error: 'Autorização de formação Júnior não encontrada.' };
+    }
+    if (!canGrantJuniorRole(currentUser.role, targetGrant.roleType, isAdminActor)) {
+      return { success: false, error: 'Apenas o Administrador Técnico pode revogar acesso ao modo Diretor Júnior.' };
+    }
+
+    const auditEntry = createAuditLog(
+      currentUser.id,
+      currentUser.name,
+      currentUser.role,
+      'audit',
+      'REVOGACAO_MODO_JUNIOR',
+      `Acesso Júnior revogado (${targetGrant.roleType} — ${targetGrant.userName}).`,
+      targetGrant.userId,
+      targetGrant.userName || 'Júnior'
+    );
+
+    commitState(
+      (prev) => ({
+        ...prev,
+        juniorTrainingGrants: (prev.juniorTrainingGrants || []).map((g) =>
+          g.id === grantId ? { ...g, active: false } : g
+        ),
+        auditLogs: [auditEntry, ...prev.auditLogs],
+        updatedAt: nowISO,
+      }),
+      { saveLocal: true, pushCloud: true }
+    );
+
+    return { success: true };
+  };
+
   const createSelfServiceMemberAccount = async (
     memberId: string,
     password: string,
@@ -19394,6 +19523,8 @@ export const ClubProvider: React.FC<{ children: React.ReactNode }> = ({ children
         grantViceSecretaryMinutePermission,
         requestViceSecretaryMinutePermission,
         updateViceTreasurerPermissions,
+        grantJuniorTrainingAccess,
+        revokeJuniorTrainingAccess,
         batchUpdateMembersCategory,
         batchUpdateMembersDocumentationStatus,
         batchRenewMembersAnnual,

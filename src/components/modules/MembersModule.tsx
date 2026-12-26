@@ -248,6 +248,10 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
     currentUser.role === 'secretario' ||
     currentUser.role === 'vice_secretario';
   const canManageTeams = isDirector || isAssociateDirector || isSecretary || isAdmin;
+  const canPrintBatch =
+    isAdmin ||
+    isSecretary ||
+    (isDirector && can('members', 'PRINT'));
   const canEdit = can('members', 'EDIT') || isSecretary || isViceSecretary || isAdmin || isDirector || isAssociateDirector;
   const canEditCategory = isAdmin || isSecretary || isDirector || isAssociateDirector;
   const canApproveEnrollments = can('members', 'APPROVE_ENROLLMENT');
@@ -362,7 +366,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
   const [batchPrintState, setBatchPrintState] = useState<{
     members: Member[];
-    defaultMode: 'cards' | 'sheets';
+    defaultMode: 'cards' | 'sheets' | 'bi_docs' | 'photos';
   } | null>(null);
   const [batchActionModal, setBatchActionModal] = useState<
     'unit' | 'category' | 'documentation' | null
@@ -1688,7 +1692,7 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               </button>
             )}
 
-          {(filteredMembers.length > 0 || selectedMembersList.length > 0) && (
+          {(canPrintBatch && (filteredMembers.length > 0 || selectedMembersList.length > 0)) && (
             <button
               type="button"
               onClick={() =>
@@ -1700,13 +1704,13 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title={
                 selectedMembersList.length > 0
-                  ? `Imprimir cartões ou fichas dos ${selectedMembersList.length} membro(s) selecionado(s)`
-                  : `Imprimir cartões ou fichas dos ${filteredMembers.length} membro(s) filtrados`
+                  ? `Imprimir bilhetes de identidade / fotografias em lote dos ${selectedMembersList.length} membro(s) selecionado(s)`
+                  : `Imprimir bilhetes de identidade / fotografias em lote dos ${filteredMembers.length} membro(s) filtrados`
               }
             >
               <Printer className="w-3.5 h-3.5" />
               <span>
-                Impressão em Lote (
+                Imprimir Bilhetes / Fotos (
                 <span className="tabular-nums">
                   {selectedMembersList.length > 0
                     ? selectedMembersList.length
@@ -2143,19 +2147,52 @@ export const MembersModule: React.FC<MembersModuleProps> = ({ requestedTab }) =>
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    setBatchPrintState({
-                      members: selectedMembersList,
-                      defaultMode: 'cards',
-                    })
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Imprimir Cartões / Fichas</span>
-                </button>
+                {canPrintBatch && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBatchPrintState({
+                          members: selectedMembersList,
+                          defaultMode: 'bi_docs',
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-blue-900 border border-blue-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Imprimir cópias de B.I. agrupadas por folha"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>B.I. em Lote</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBatchPrintState({
+                          members: selectedMembersList,
+                          defaultMode: 'photos',
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-blue-900 border border-blue-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Imprimir fotografias agrupadas por folha"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Fotos em Lote</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBatchPrintState({
+                          members: selectedMembersList,
+                          defaultMode: 'cards',
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Imprimir bilhetes de identidade e fotografias em lote dos membros selecionados"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Cartões / Fichas</span>
+                    </button>
+                  </>
+                )}
 
                 <button
                   type="button"
